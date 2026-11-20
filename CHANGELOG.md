@@ -24,7 +24,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 
 - **BREAKING: `GET /api/providers` returns `{ providers, error }`.** The list was a bare array. `error` says why `models.json` did not load, and each provider has `custom`, `api` and `baseUrl`, and each model its `contextWindow`. A client of the old shape must read `providers`.
 - **Setup prints sandbox access.** `setup claude` and `setup codex` print how a sandboxed session reads the memory files: the Read rule for Claude Code, and the views folder for a Codex sandbox that limits reads. Setup does not change a permission setting.
-- **Startup limits apply at load time.** Dreaming stores memory without an L1 size limit. The startup preview fits the load budget while the full list remains available as a read-only Markdown view.
+- **Startup limits apply at load time.** Dreaming stores memory without an L1 size limit. The startup preview fits the load budget while the full list remains available as a read-only Markdown view. Startup prepares missing project and global indexes before linking to them.
 - **Model judgment for preferences.** Let the Dreaming models decide generality, withdrawal and preference matching from evidence and context. Remove the backend's semantic keyword lists, negation patterns and word matching; retain source, citation, scope and revision validation. When global preferences exist, new trusted user statements from eligible sessions outside a project reach the global model for review.
 
 ### Fixed

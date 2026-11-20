@@ -16,7 +16,12 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve as resolvePath } from "node:path";
 
-import { projectTranscriptDir, type MemoryPaths } from "../core/paths.ts";
+import {
+    globalViewPaths,
+    projectTranscriptDir,
+    projectViewPaths,
+    type MemoryPaths,
+} from "../core/paths.ts";
 import type { Item, ItemKind, Project, SessionRow, SourceRef } from "../core/types.ts";
 import { errorMessage, firstSentence, nowIso, safeSegment, writeFileAtomic } from "../core/util.ts";
 import { projectGitRoots } from "../dreaming/branches.ts";
@@ -599,7 +604,18 @@ export function regenerateProjection(
     );
 }
 
-/** Ensure an overflow link has the same complete contents as the startup preview. */
+function startupGeneration(
+    store: Store,
+    paths: MemoryPaths,
+    projectId: string | null,
+): string | null {
+    const dir = currentGeneration(paths);
+    if (!dir || projectionStale(store) || !existsSync(globalViewPaths(paths).index)) return null;
+    if (projectId && !existsSync(projectViewPaths(paths, projectId).index)) return null;
+    return dir;
+}
+
+/** Keep the startup links readable and an overflow view in sync with its preview. */
 export function projectStartupContext(
     store: Store,
     paths: MemoryPaths,
@@ -608,19 +624,14 @@ export function projectStartupContext(
     options: ProjectionOptions = {},
 ): L1Result {
     const result = assemble();
-    if (!result.fullView) return result;
+    if (!result.fullView && startupGeneration(store, paths, result.projectId)) return result;
     return markOnFailure(store, () =>
         withProjectionLock(paths, () => {
             const { fullView, ...preview } = assemble();
+            const dir =
+                startupGeneration(store, paths, preview.projectId) ??
+                regenerateLocked(store, paths, config, options).dir;
             if (fullView) {
-                let dir = currentGeneration(paths);
-                if (
-                    !dir ||
-                    projectionStale(store) ||
-                    !existsSync(join(dirname(fullView.path), "index.md"))
-                ) {
-                    dir = regenerateLocked(store, paths, config, options).dir;
-                }
                 writeFileAtomic(
                     join(dir, relative(paths.views, fullView.path)),
                     fullView.text,

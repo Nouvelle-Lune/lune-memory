@@ -2,11 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-/**
- * Read-only git queries. Each call has a short timeout and never prompts. A failed call gives
- * null, so a missing git or a broken repo never stops an import.
- */
-export function git(cwd: string, args: string[]): string | null {
+function readGit(cwd: string, args: string[]): string {
     try {
         return execFileSync("git", ["-C", cwd, ...args], {
             encoding: "utf8",
@@ -15,6 +11,15 @@ export function git(cwd: string, args: string[]): string | null {
             env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
             maxBuffer: 16 * 1024 * 1024,
         }).trimEnd();
+    } catch (error) {
+        throw new Error(`Git ${args.join(" ")} failed in ${cwd}`, { cause: error });
+    }
+}
+
+/** Read-only Git queries where a missing Git or repository must not stop an import. */
+export function git(cwd: string, args: string[]): string | null {
+    try {
+        return readGit(cwd, args);
     } catch {
         return null;
     }
@@ -70,16 +75,24 @@ export function currentBranch(root: string): string | null {
     return git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) || null;
 }
 
+function worktreeGitDir(root: string): string | null {
+    const path = join(root, ".git");
+    try {
+        const stat = statSync(path);
+        if (stat.isDirectory()) return path;
+        if (!stat.isFile()) return null;
+        const link = /^gitdir:\s*(.+)$/mu.exec(readFileSync(path, "utf8"))?.[1]?.trim();
+        return link ? resolve(root, link) : null;
+    } catch {
+        return null;
+    }
+}
+
 /** Branch in the HEAD file of a work tree: a name, null when detached, undefined when unknown. */
 function headFile(root: string): string | null | undefined {
     try {
-        let gitDir = join(root, ".git");
-        if (statSync(gitDir).isFile()) {
-            // A linked worktree or a submodule: `.git` names the real git dir.
-            const link = /^gitdir:\s*(.+)$/mu.exec(readFileSync(gitDir, "utf8"))?.[1]?.trim();
-            if (!link) return undefined;
-            gitDir = resolve(root, link);
-        }
+        const gitDir = worktreeGitDir(root);
+        if (!gitDir) return undefined;
         const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
         const ref = /^ref:\s*refs\/heads\/(.+)$/u.exec(head)?.[1];
         if (ref) return ref;
@@ -155,19 +168,35 @@ function mainlineRefs(root: string): string[] {
     return [...new Set(refs)].filter((ref) => existing.has(ref));
 }
 
-/** Branches checked out in a worktree of the repo. */
-function worktreeBranches(root: string): Set<string> {
+const WORKTREE_LIST = ["worktree", "list", "--porcelain", "-z"];
+
+/** A recorded root can be a worktree or a Git common directory. */
+export function gitCommonDirectory(root: string): string | null {
+    const gitDir = worktreeGitDir(root) ?? root;
+    if (!existsSync(join(gitDir, "HEAD"))) return null;
+    const pointer = join(gitDir, "commondir");
+    const common = existsSync(pointer)
+        ? resolve(gitDir, readFileSync(pointer, "utf8").trim())
+        : gitDir;
+    return existsSync(join(common, "objects")) ? realpath(common) : null;
+}
+
+function worktreeBranches(worktrees: string, root: string, commonDir: string): Set<string> {
     const out = new Set<string>();
-    const worktrees = git(root, ["worktree", "list", "--porcelain", "-z"]);
-    for (const entry of worktrees?.split("\0\0") ?? []) {
+    const rootGitDir = worktreeGitDir(root);
+    const primary = rootGitDir && realpath(rootGitDir) === commonDir ? root : null;
+    for (const entry of worktrees.split("\0\0")) {
         const [worktree, ...fields] = entry.split("\0");
-        const path = worktree?.slice("worktree ".length);
-        // Git can keep prunable records and locked records for directories that are gone.
-        if (!path || !existsSync(path) || fields.some((field) => field.startsWith("prunable"))) {
-            continue;
+        const reported = worktree?.slice("worktree ".length);
+        if (!reported || fields.some((field) => field.startsWith("prunable"))) continue;
+        // With --separate-git-dir, Git can report the metadata directory for the primary checkout.
+        const path = primary && realpath(reported) === commonDir ? primary : reported;
+        const prefix = "branch refs/heads/";
+        const branch = fields.find((field) => field.startsWith(prefix))?.slice(prefix.length);
+        // A locked record can point to a directory that was removed or reused.
+        if (branch && headFile(path) === branch && gitCommonDirectory(path) === commonDir) {
+            out.add(branch);
         }
-        const ref = fields.find((field) => field.startsWith("branch refs/heads/"));
-        if (ref) out.add(ref.slice("branch refs/heads/".length));
     }
     return out;
 }
@@ -175,11 +204,15 @@ function worktreeBranches(root: string): Set<string> {
 /** Existing branches checked out in live worktrees across the project clones. */
 export function checkedOutBranches(roots: readonly string[]): Set<string> {
     const branches = new Set<string>();
-    for (const root of new Set(roots)) {
-        const checkedOut = worktreeBranches(root);
+    const checkedClones = new Set<string>();
+    for (const root of roots) {
+        const commonDir = gitCommonDirectory(root);
+        if (!commonDir || checkedClones.has(commonDir)) continue;
+        checkedClones.add(commonDir);
+        const checkedOut = worktreeBranches(readGit(root, WORKTREE_LIST), root, commonDir);
         if (!checkedOut.size) continue;
-        const refs = git(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]);
-        for (const branch of refs?.split("\n") ?? []) {
+        const refs = readGit(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]);
+        for (const branch of refs.split("\n")) {
             if (checkedOut.has(branch)) branches.add(branch);
         }
     }
@@ -233,10 +266,11 @@ function cloneBranchStates(
     root: string,
     branches: readonly string[],
 ): Map<string, BranchState> | null {
-    if (git(root, ["rev-parse", "--git-dir"]) === null) return null;
+    const commonDir = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (!commonDir) return null;
     const out = new Map<string, BranchState>();
     const mainline = mainlineRefs(root);
-    const checkedOut = worktreeBranches(root);
+    const checkedOut = worktreeBranches(git(root, WORKTREE_LIST) ?? "", root, realpath(commonDir));
     for (const branch of branches) {
         const tip = branchTip(root, branch);
         if (!tip) {

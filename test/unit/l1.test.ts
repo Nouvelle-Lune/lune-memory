@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
@@ -11,7 +21,7 @@ import {
     type MemoryPaths,
 } from "../../src/core/paths.ts";
 import { MEMORY_CONTEXT_TAG, type Item } from "../../src/core/types.ts";
-import { L1_MAX_BYTES, L1_MAX_LINES, buildL1 } from "../../src/memory/l1.ts";
+import { L1_MAX_BYTES, L1_MAX_LINES, assembleL1, buildL1 } from "../../src/memory/l1.ts";
 import { ProjectResolver } from "../../src/projects/resolver.ts";
 import { Store } from "../../src/store/db.ts";
 import { putItem } from "../../src/store/rows.ts";
@@ -84,6 +94,23 @@ function addWorktree(branch: string): string {
     const path = join(root, `worktree-${repos}-${worktrees}`);
     git(repo, "worktree", "add", "--quiet", "-b", branch, path, "main");
     return path;
+}
+
+/** A `git` earlier on PATH that fails only for `query` and delegates every other call. */
+function installFailingGit(dir: string, realGit: string, query: string): void {
+    const script = join(dir, "git");
+    writeFileSync(
+        script,
+        [
+            "#!/bin/sh",
+            'case "$*" in',
+            `  *${query}*) echo "injected git failure" >&2; exit 128;;`,
+            "esac",
+            `exec "${realGit}" "$@"`,
+            "",
+        ].join("\n"),
+    );
+    chmodSync(script, 0o755);
 }
 
 describe("buildL1", () => {
@@ -585,6 +612,145 @@ describe("buildL1 branches", () => {
         assert.deepEqual(entryTitles(deletedRef.text), ["Live work", "Main work"]);
         assert.ok(!deletedRef.text.includes("Stale work"));
     });
+
+    it("leaves out a locked branch whose worktree directory was replaced", () => {
+        const locked = addWorktree("feat/locked");
+        git(repo, "worktree", "lock", locked);
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+        add({
+            id: "i-locked",
+            kind: "working_state",
+            title: "Locked work",
+            body: "Locked.",
+            branch: "feat/locked",
+            updatedAt: at(2),
+        });
+
+        // Git keeps a locked registration when its directory is gone. A new empty directory at the
+        // old path must not turn the stale registration back into a checked-out branch.
+        rmSync(locked, { recursive: true, force: true });
+        mkdirSync(locked);
+        const registration = git(repo, "worktree", "list", "--porcelain");
+        assert.ok(registration.includes("branch refs/heads/feat/locked"));
+        assert.match(registration, /^locked$/mu);
+        assert.doesNotMatch(registration, /^prunable/mu);
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+
+        assert.deepEqual(entryTitles(result.text), ["Main work"]);
+        assert.ok(!result.text.includes("Locked work"));
+    });
+
+    it("keeps the primary branch visible when the git dir is separate", () => {
+        const checkout = createRepo(join(root, `separate-${repos}`));
+        const metadata = join(root, `git-dir-${repos}`);
+        git(checkout, "init", "--quiet", `--separate-git-dir=${metadata}`);
+        assert.equal(
+            git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+            metadata,
+        );
+        const resolver = new ProjectResolver(store);
+        const resolution = resolver.resolve(checkout);
+        assert.ok(resolution);
+        addItem(store, {
+            projectId: resolution.projectId,
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+
+        const result = assembleL1(store, paths, resolver, checkout, { sessionId: "s1" });
+
+        assert.equal(result.branch, "main");
+        assert.deepEqual(entryTitles(result.text), ["Main work"]);
+    });
+
+    it("ignores a historical worktree path reused by another repository", () => {
+        const primary = createRepo(join(root, `primary-${repos}`));
+        const linked = join(root, `linked-${repos}`);
+        git(primary, "worktree", "add", "--quiet", "-b", "feat/old", linked, "main");
+        const resolver = new ProjectResolver(store);
+        const first = resolver.resolve(linked);
+        assert.ok(first);
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Old link work",
+            body: "Old.",
+            branch: "feat/old",
+            updatedAt: at(2),
+        });
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Primary work",
+            body: "Now.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+
+        git(primary, "worktree", "lock", linked);
+        rmSync(linked, { recursive: true, force: true });
+        // The old worktree pathname now names an unrelated repository on the same branch.
+        mkdirSync(linked);
+        git(linked, "init", "--quiet", "--initial-branch=feat/old");
+        writeFileSync(join(linked, "README.md"), "# unrelated\n");
+        git(linked, "add", "-A");
+        git(linked, "commit", "--quiet", "-m", "unrelated");
+        assert.equal(git(linked, "symbolic-ref", "--short", "HEAD"), "feat/old");
+
+        const result = assembleL1(store, paths, resolver, primary, { sessionId: "s1" });
+
+        assert.equal(result.branch, "main");
+        assert.deepEqual(entryTitles(result.text), ["Primary work"]);
+        assert.ok(!result.text.includes("Old link work"));
+    });
+
+    it("raises an error when a cached project cannot read worktrees or refs", () => {
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+        const resolver = new ProjectResolver(store);
+        assert.ok(resolver.resolve(repo));
+        const baseline = assembleL1(store, paths, resolver, repo, { sessionId: "s1" });
+        assert.ok(baseline.text.includes("Main work"));
+
+        const bin = join(root, `git-bin-${repos}`);
+        mkdirSync(bin);
+        const realGit = execFileSync("sh", ["-c", "command -v git"], {
+            encoding: "utf8",
+        }).trim();
+        const savedPath = process.env.PATH;
+        try {
+            for (const query of ["worktree list", "for-each-ref"]) {
+                installFailingGit(bin, realGit, query);
+                process.env.PATH = `${bin}:${savedPath ?? ""}`;
+
+                assert.throws(
+                    () => assembleL1(store, paths, resolver, repo, { sessionId: "s1" }),
+                    Error,
+                    `a failed ${query} query must not look like a branch without work`,
+                );
+            }
+        } finally {
+            if (savedPath === undefined) delete process.env.PATH;
+            else process.env.PATH = savedPath;
+        }
+    });
 });
 
 describe("MemoryService.l1 full view", () => {
@@ -707,6 +873,35 @@ describe("MemoryService.l1 full view", () => {
             assert.ok(!complete.includes("MainBranchState"));
             assert.ok(complete.includes("LongNote"));
             assert.equal(entryTitles(complete).length, 13);
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it("projects a newly discovered repo whose fitting L1 follows a Global Memory projection", async () => {
+        const env = await createMemoryEnv();
+        try {
+            addItem(env.store, {
+                scope: "global",
+                kind: "preference",
+                title: "GlobalRule",
+                body: "Rule.",
+                updatedAt: at(1),
+            });
+            env.service.regenerate();
+            const globalIndex = globalViewPaths(env.service.paths).index;
+            assert.ok(existsSync(globalIndex));
+
+            const projectRepo = createRepo(env.folder("app"));
+            const result = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+
+            assert.ok(result.projectId);
+            const view = projectViewPaths(env.service.paths, result.projectId);
+            assert.equal(result.overBudget, false);
+            assert.ok(!result.text.includes("The full startup memory is at"));
+            assert.ok(existsSync(view.index));
+            const globalMemory = readFileSync(globalIndex, "utf8");
+            assert.ok(globalMemory.includes(`projects/${result.projectId}/index|app`));
         } finally {
             env.cleanup();
         }
