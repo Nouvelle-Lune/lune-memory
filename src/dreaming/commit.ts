@@ -554,14 +554,21 @@ class ProjectCommit {
 
     private update(op: UpdateOp): void {
         const before = this.target(op.id);
+        const cited = [...op.events.map(eventSource), ...this.fromSources(op.from)];
         const sources = uniqueSources([
             ...before.sources,
-            ...op.events.map(eventSource),
-            ...this.fromSources(op.from),
+            ...cited,
             ...this.linkSources(op.links, before.kind, before.id),
         ]);
         const events = this.evidence(sources, before.kind);
         if (!events.length) reject(`item ${before.id} would have no evidence`);
+        const general =
+            before.kind === "preference" ? (op.general ?? before.general) : before.general;
+        if (general !== before.general && !hasUserEvent(this.evidence(cited, before.kind))) {
+            reject(
+                `changing the scope of preference ${before.id} needs a live user statement in its update evidence`,
+            );
+        }
         const title = op.title ?? before.title;
         const body = op.body ?? before.body;
         const branch =
@@ -576,6 +583,7 @@ class ProjectCommit {
             contentHash: contentHash(title, body),
             trust: clampTrust(op.trust ?? before.trust, events, before.kind),
             status: before.status === "source-missing" ? "active" : before.status,
+            general,
             sources,
             updatedRun: this.runId,
             updatedAt: this.at,

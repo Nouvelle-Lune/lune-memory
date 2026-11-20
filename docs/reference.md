@@ -440,6 +440,11 @@ keywords, negation patterns or word overlap. A promotion needs a model judgment 
 backed by trusted user evidence, or trusted user evidence in two or more projects. The backend
 checks the sources, references, scopes and evidence revisions before committing the result.
 
+The Organizer can change the scope of an existing preference when the update cites a live
+user statement. A preference that now applies across projects can be promoted in the same
+Dreaming pass. A global update keeps the project preferences it cites in `from` active,
+including any project exceptions.
+
 When global preferences exist, new trusted user statements from eligible sessions outside a
 project go to the global model. It can keep the preferences unchanged, update them or retire
 them according to the user's meaning. A project session contributes through project preference

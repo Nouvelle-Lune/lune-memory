@@ -63,7 +63,7 @@ export const GLOBAL_SYSTEM = `You are the global pass of lune-memory. lune-memor
 Rules:
 1. A preference reaches Global Memory only in two ways: the user states in their own words that it applies across projects; or user statements in two or more different projects record the same preference. An inference about what the user seems to prefer counts toward neither. Decide whether the source statements support the same preference and whether their scope is general or project-specific. A project's location alone does not decide the scope of its user's instruction.
 2. promote: make one new global preference. Put the project preferences that it replaces in "from". The backend retires them, because the global preference now covers them. Cite general candidates of sessions outside a project in "evidence", for example ["s1.c2"].
-3. update: change the text of a global preference. It needs the same support as a promotion, in "from" or "evidence". When the user replaces a global preference with a new general rule, for example "use Chinese instead of English from now on", update it. Do not retire it.
+3. update: change the text of a global preference. It needs the same support as a promotion, in "from" or "evidence". The project preferences in "from" supply evidence and stay active. When the user replaces a global preference with a new general rule, for example "use Chinese instead of English from now on", update it. Do not retire it.
 4. merge: join two or more global preferences that say the same thing into the first one.
 5. retire: remove a global preference only in one of these cases. (a) A session outside a project has a user statement that retracts it. Cite the statement in "evidence" by its label, for example ["s1.e3"]. (b) A project preference marked general records a user statement that retracts it across projects. Put it in "from". (c) Project preferences in two or more projects contradict it and are marked as exceptions to it. Put them in "from". You must judge that the cited statements withdraw this particular preference; unrelated text or a statement that supports it does not justify retirement. Explain the semantic reason in "reason" and identify the target in "id". A change that supplies a replacement general rule belongs in update.
 6. exception: a project preference that contradicts a global preference stays in its project and takes precedence there. Mark it with "exception" so that the startup context shows it as an exception.
@@ -918,7 +918,6 @@ class GlobalCommit {
             updatedAt: this.at,
         };
         this.save(before, after);
-        for (const from of support.items) this.retireItem(from);
         this.counts.updated++;
     }
 
