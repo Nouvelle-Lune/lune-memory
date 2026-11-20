@@ -674,6 +674,52 @@ describe("buildL1 branches", () => {
         assert.deepEqual(entryTitles(result.text), ["Main work"]);
     });
 
+    it("keeps a discovered separate git dir primary visible from its worktrees", () => {
+        const primary = createRepo(join(root, `primary-${repos}`));
+        const metadata = join(root, `git-dir-${repos}`);
+        git(primary, "init", "--quiet", `--separate-git-dir=${metadata}`);
+        const linked = join(root, `linked-${repos}`);
+        git(primary, "worktree", "add", "--quiet", "-b", "feat/linked", linked, "main");
+
+        // The project is first discovered through the linked checkout.
+        const resolver = new ProjectResolver(store);
+        const first = resolver.resolve(linked);
+        assert.ok(first);
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Linked work",
+            body: "Linked.",
+            branch: "feat/linked",
+            updatedAt: at(2),
+        });
+
+        const fromPrimary = assembleL1(store, paths, resolver, primary, { sessionId: "s1" });
+        assert.equal(fromPrimary.branch, "main");
+        assert.deepEqual(entryTitles(fromPrimary.text), ["Linked work", "Main work"]);
+
+        const back = assembleL1(store, paths, new ProjectResolver(store), linked, {
+            sessionId: "s2",
+        });
+        assert.equal(back.branch, "feat/linked");
+        assert.deepEqual(entryTitles(back.text), ["Linked work", "Main work"]);
+
+        rmSync(primary, { recursive: true, force: true });
+        const after = assembleL1(store, paths, new ProjectResolver(store), linked, {
+            sessionId: "s3",
+        });
+        assert.equal(after.branch, "feat/linked");
+        assert.deepEqual(entryTitles(after.text), ["Linked work"]);
+    });
+
     it("ignores a historical worktree path reused by another repository", () => {
         const primary = createRepo(join(root, `primary-${repos}`));
         const linked = join(root, `linked-${repos}`);

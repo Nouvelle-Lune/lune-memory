@@ -4,7 +4,7 @@ import { globalViewPaths, projectViewPaths, type MemoryPaths } from "../core/pat
 import { MEMORY_CONTEXT_TAG, type Item } from "../core/types.ts";
 import { byteLength, firstSentence, lineCount } from "../core/util.ts";
 import { projectGitRoots } from "../dreaming/branches.ts";
-import { checkedOutBranches } from "../projects/git.ts";
+import { checkedOutBranches, gitCommonDirectory, type RepoInfo } from "../projects/git.ts";
 import type { ProjectResolver } from "../projects/resolver.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems } from "../store/rows.ts";
@@ -17,6 +17,7 @@ const RECENT_LIMIT = 10;
 export interface L1Target {
     projectId: string | null;
     branch: string | null;
+    repo?: RepoInfo | null;
 }
 
 export interface L1Options {
@@ -165,8 +166,16 @@ export function buildL1(
     options: L1Options = {},
 ): BuiltL1 {
     const projectId = target.projectId ? (getProject(store, target.projectId)?.id ?? null) : null;
-    const liveBranches = checkedOutBranches(projectId ? projectGitRoots(store, projectId) : []);
-    const branch = target.branch && liveBranches.has(target.branch) ? target.branch : null;
+    const roots = projectId ? projectGitRoots(store, projectId) : [];
+    const { repo } = target;
+    const currentCheckout = repo && gitCommonDirectory(repo.root) === repo.commonDir;
+    if (projectId && repo && currentCheckout && !roots.includes(repo.root))
+        roots.unshift(repo.root);
+    const liveBranches = checkedOutBranches(roots);
+    const branch =
+        (!repo || currentCheckout) && target.branch && liveBranches.has(target.branch)
+            ? target.branch
+            : null;
     const globals = new Map(
         listItems(store, { scope: "global", kind: ["preference"], status: ["active"] }).map(
             (item) => [item.id, item],
@@ -224,7 +233,11 @@ export function assembleL1(
     return buildL1(
         store,
         paths,
-        { projectId: resolution?.projectId ?? null, branch: resolution?.branch ?? null },
+        {
+            projectId: resolution?.projectId ?? null,
+            branch: resolution?.branch ?? null,
+            repo: resolution?.repo,
+        },
         options,
     );
 }

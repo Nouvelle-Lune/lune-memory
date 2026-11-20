@@ -319,6 +319,10 @@ working states when the session has no current branch. Each entry gives the titl
 one-sentence excerpt and a link to the item. Entries with `tool` or `inference` trust show
 that label, and a project exception names its global preference.
 
+If Git reports only an external metadata directory for the primary worktree, L1 uses the
+configured or previously seen checkout path to verify the worktree. Opening a session in
+that checkout lets Lune Memory see its path.
+
 The injected text fits within 200 lines and 25 KiB, including the wrapper and any overflow
 link. L1 stops adding entries when the next one would exceed either limit. When the complete
 list exceeds either limit, L1 includes a link to the complete read-only Markdown list under

@@ -181,20 +181,29 @@ export function gitCommonDirectory(root: string): string | null {
     return existsSync(join(common, "objects")) ? realpath(common) : null;
 }
 
+export function isPrimaryWorktree(root: string, commonDir: string): boolean {
+    const gitDir = worktreeGitDir(root);
+    return gitDir !== null && realpath(gitDir) === commonDir;
+}
+
 function worktreeBranches(worktrees: string, root: string, commonDir: string): Set<string> {
     const out = new Set<string>();
-    const rootGitDir = worktreeGitDir(root);
-    const primary = rootGitDir && realpath(rootGitDir) === commonDir ? root : null;
     for (const entry of worktrees.split("\0\0")) {
         const [worktree, ...fields] = entry.split("\0");
         const reported = worktree?.slice("worktree ".length);
         if (!reported || fields.some((field) => field.startsWith("prunable"))) continue;
-        // With --separate-git-dir, Git can report the metadata directory for the primary checkout.
-        const path = primary && realpath(reported) === commonDir ? primary : reported;
         const prefix = "branch refs/heads/";
         const branch = fields.find((field) => field.startsWith(prefix))?.slice(prefix.length);
+        if (!branch) continue;
+        let path: string | null = reported;
+        if (realpath(reported) === commonDir) {
+            // Git can list an external Git directory here. Only a known or configured checkout can verify it.
+            path = isPrimaryWorktree(root, commonDir)
+                ? root
+                : git(commonDir, ["rev-parse", "--show-toplevel"]);
+        }
         // A locked record can point to a directory that was removed or reused.
-        if (branch && headFile(path) === branch && gitCommonDirectory(path) === commonDir) {
+        if (path && headFile(path) === branch && gitCommonDirectory(path) === commonDir) {
             out.add(branch);
         }
     }
@@ -203,12 +212,15 @@ function worktreeBranches(worktrees: string, root: string, commonDir: string): S
 
 /** Existing branches checked out in live worktrees across the project clones. */
 export function checkedOutBranches(roots: readonly string[]): Set<string> {
-    const branches = new Set<string>();
-    const checkedClones = new Set<string>();
+    const clones = new Map<string, string>();
     for (const root of roots) {
         const commonDir = gitCommonDirectory(root);
-        if (!commonDir || checkedClones.has(commonDir)) continue;
-        checkedClones.add(commonDir);
+        if (commonDir && (!clones.has(commonDir) || isPrimaryWorktree(root, commonDir))) {
+            clones.set(commonDir, root);
+        }
+    }
+    const branches = new Set<string>();
+    for (const [commonDir, root] of clones) {
         const checkedOut = worktreeBranches(readGit(root, WORKTREE_LIST), root, commonDir);
         if (!checkedOut.size) continue;
         const refs = readGit(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]);
