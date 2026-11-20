@@ -47,29 +47,29 @@ each scheduled import, and `regenerate` writes them at once.
 `config.json` holds the settings. The settings page, `lune-memory config set` and `PUT
 /api/config` change it. An invalid value falls back to its default.
 
-| Key                           | Default                | Meaning                                                                                                                                                            |
-| ----------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `harnesses.pi.enabled`        | `false`                | Import Pi sessions                                                                                                                                                 |
-| `harnesses.pi.root`           | `~/.pi/agent/sessions` | Folder with Pi session files                                                                                                                                       |
-| `harnesses.claude.enabled`    | `false`                | Import Claude Code sessions                                                                                                                                        |
-| `harnesses.claude.root`       | `~/.claude/projects`   | Folder with Claude Code sessions; follows `CLAUDE_CONFIG_DIR`                                                                                                      |
-| `harnesses.codex.enabled`     | `false`                | Import Codex sessions                                                                                                                                              |
-| `harnesses.codex.root`        | `~/.codex/sessions`    | Folder with Codex sessions; follows `CODEX_HOME`                                                                                                                   |
-| `importSeconds`               | `60`                   | Seconds between imports in the daemon, at least 5                                                                                                                  |
-| `autoStart`                   | `true`                 | Start the daemon when a hook, the MCP server or Pi needs it                                                                                                        |
-| `retentionDays`               | `0`                    | Days to keep imported sessions; 0 keeps everything                                                                                                                 |
-| `generations`                 | `3`                    | Markdown generations to keep, 1 to 20                                                                                                                              |
-| `dreaming.enabled`            | `true`                 | Run scheduled passes; a manual pass runs in any case                                                                                                               |
-| `dreaming.model`              | `null`                 | Model as `provider/id`; no model means no pass                                                                                                                     |
-| `dreaming.thinking`           | `low`                  | Thinking level of the model calls                                                                                                                                  |
-| `dreaming.idleHours`          | `6`                    | Idle time after the last change before a session takes part                                                                                                        |
-| `dreaming.maxSessionsPerPass` | `8`                    | Sessions in one pass, 1 to 100                                                                                                                                     |
-| `dreaming.maxCharsPerSession` | `80000`                | Event characters of one session in one pass, at least 1000                                                                                                         |
-| `dreaming.maxAttempts`        | `3`                    | Failed passes for one session revision, failed global passes in a row, or passes that shorten an over-budget summary, before Dreaming waits for a change, 1 to 100 |
-| `dreaming.concurrency`        | `3`                    | Analyzer calls at the same time, 1 to 16                                                                                                                           |
-| `dreaming.scanMinutes`        | `10`                   | Minutes between scheduled scans, at least 1                                                                                                                        |
-| `dreaming.historyDays`        | `30`                   | On the first run, older sessions go to L4 only                                                                                                                     |
-| `dreaming.maxRetries`         | `2`                    | Provider retries for one model call, 0 to 10                                                                                                                       |
+| Key                           | Default                | Meaning                                                                                                              |
+| ----------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `harnesses.pi.enabled`        | `false`                | Import Pi sessions                                                                                                   |
+| `harnesses.pi.root`           | `~/.pi/agent/sessions` | Folder with Pi session files                                                                                         |
+| `harnesses.claude.enabled`    | `false`                | Import Claude Code sessions                                                                                          |
+| `harnesses.claude.root`       | `~/.claude/projects`   | Folder with Claude Code sessions; follows `CLAUDE_CONFIG_DIR`                                                        |
+| `harnesses.codex.enabled`     | `false`                | Import Codex sessions                                                                                                |
+| `harnesses.codex.root`        | `~/.codex/sessions`    | Folder with Codex sessions; follows `CODEX_HOME`                                                                     |
+| `importSeconds`               | `60`                   | Seconds between imports in the daemon, at least 5                                                                    |
+| `autoStart`                   | `true`                 | Start the daemon when a hook, the MCP server or Pi needs it                                                          |
+| `retentionDays`               | `0`                    | Days to keep imported sessions; 0 keeps everything                                                                   |
+| `generations`                 | `3`                    | Markdown generations to keep, 1 to 20                                                                                |
+| `dreaming.enabled`            | `true`                 | Run scheduled passes; a manual pass runs in any case                                                                 |
+| `dreaming.model`              | `null`                 | Model as `provider/id`; no model means no pass                                                                       |
+| `dreaming.thinking`           | `low`                  | Thinking level of the model calls                                                                                    |
+| `dreaming.idleHours`          | `6`                    | Idle time after the last change before a session takes part                                                          |
+| `dreaming.maxSessionsPerPass` | `8`                    | Sessions in one pass, 1 to 100                                                                                       |
+| `dreaming.maxCharsPerSession` | `80000`                | Event characters of one session in one pass, at least 1000                                                           |
+| `dreaming.maxAttempts`        | `3`                    | Failed passes for one session revision or failed global passes in a row before Dreaming waits for a change, 1 to 100 |
+| `dreaming.concurrency`        | `3`                    | Analyzer calls at the same time, 1 to 16                                                                             |
+| `dreaming.scanMinutes`        | `10`                   | Minutes between scheduled scans, at least 1                                                                          |
+| `dreaming.historyDays`        | `30`                   | On the first run, older sessions go to L4 only                                                                       |
+| `dreaming.maxRetries`         | `2`                    | Provider retries for one model call, 0 to 10                                                                         |
 
 A `~` at the start of a harness root expands to the home folder. A change to `importSeconds` or
 `scanMinutes` resets the daemon timers at once.
@@ -312,30 +312,23 @@ A file that did not change is not imported again.
 
 ## Session summary (L1)
 
-The summary has these sections, in this order:
+L1 starts with links to the project index and Global Memory. It lists up to 10 active memory
+items in descending order of `updated_at`. Eligible items include global and current-project
+preferences, working states of branches checked out in live worktrees, and project-wide
+working states when the session has no current branch. Each entry gives the title, scope, a
+one-sentence excerpt and a link to the item. Entries with `tool` or `inference` trust show
+that label, and a project exception names its global preference.
 
-1. Global preferences
-2. Project overview and project preferences
-3. Working state of the current branch
-4. Other active branches
-5. Recent sessions not yet in memory, at most 10
-6. How to use this memory: trust labels, view paths and the tools
+The injected text fits within 200 lines and 25 KiB, including the wrapper and any overflow
+link. L1 stops adding entries when the next one would exceed either limit. When the complete
+list exceeds either limit, L1 includes a link to the complete read-only Markdown list under
+`views/`. The API reports this condition in `overBudget`. Its `lines` and `bytes` fields
+measure the injected text. SQLite stores the memory and its evidence in full.
 
-The budget is 200 lines and 25 KB on each branch. Sections 1 to 4 are the stable part. Dreaming
-rejects a change that makes the stable part of a branch grow past the budget less a reserve. The
-reserve is measured from the real paths of the memory folder: 10 recent sessions, the count line
-and the guidance. A longer memory folder path makes the reserve larger. When a session starts,
-the recent sessions that fit the budget are listed, and a last line counts the others. The
-stable part and the guidance are never cut. When they alone are over the budget, the summary
-goes in full, and the hook writes a warning to stderr or Pi shows a warning. Dreaming then asks
-the Organizer to shorten the project index, the project preferences and the working state, and to
-move detail into wiki, decision and lesson items. It does this for at most `maxAttempts` passes in
-a row, even when the project has no new sessions, and starts the count again when the stable part
-fits. `dream --force` ignores the limit. Global preferences are not changed by this task, so a
-project can stay over the budget because of them.
-
-An item that the user did not state carries its trust, `tool` or `inference`, and an item that is
-not active carries its status.
+The Project Index maps topics to wiki pages and lists links to its notes. The Global Memory
+index at `views/global/index.md` includes the global notes and a directory of other projects
+and their indexes. `memory_location` also resolves those paths for a supplied `cwd`. Use
+`transcript_search` when you need details from a past session.
 
 ## Projects
 
@@ -363,7 +356,8 @@ Dreaming reads the state of each branch from Git. In one clone, a branch is dele
 or remote-tracking ref has its name, merged when no worktree has it checked out and its tip is in
 a mainline branch, and open in all other cases. Across the clones of a project, open wins over
 merged and merged wins over deleted. A clone folder that is no longer a repository does not
-count. `main`, `master`, `dev`, `develop` and `trunk` are mainline branches and stay open.
+count. Existing `main`, `master`, `dev`, `develop` and `trunk` branches stay open. Git worktree
+records for missing directories or records marked prunable do not keep branches open.
 
 `merge` moves the sessions, items and locators of one project into another and hides the source.
 `split` moves one locator and its sessions to a project of its own and marks those sessions

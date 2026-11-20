@@ -1,4 +1,3 @@
-import type { MemoryPaths } from "../core/paths.ts";
 import {
     TRUST_RANK,
     type EventRow,
@@ -8,7 +7,6 @@ import {
     type Trust,
 } from "../core/types.ts";
 import { newId, nowIso } from "../core/util.ts";
-import { grownStableBranch, stableL1Size } from "../memory/l1.ts";
 import { contentHash } from "../memory/notes.ts";
 import type { Store } from "../store/db.ts";
 import {
@@ -42,33 +40,6 @@ import {
 import type { Usage } from "./model.ts";
 import type { CreateOp, MergeOp, OrganizerOp, RetireOp, UpdateOp } from "./organizer.ts";
 import { reviewEarlier } from "./review.ts";
-
-/** A commit that would make the stable part of L1 larger than its budget. It rolls back. */
-export class BudgetError extends Error {
-    readonly lines: number;
-    readonly bytes: number;
-    readonly branch: string | null;
-
-    constructor(size: {
-        lines: number;
-        bytes: number;
-        branch: string | null;
-        maxLines: number;
-        maxBytes: number;
-    }) {
-        const where = size.branch ? ` for branch ${size.branch}` : "";
-        super(
-            `The startup context${where} would be ${size.lines} lines and ${size.bytes} bytes, ` +
-                `which is over the budget of ${size.maxLines} lines and ${size.maxBytes} bytes. ` +
-                "Make it shorter: merge or retire items, and keep the Project Index and the " +
-                "Working State short.",
-        );
-        this.name = "BudgetError";
-        this.lines = size.lines;
-        this.bytes = size.bytes;
-        this.branch = size.branch;
-    }
-}
 
 export interface CommitCounts {
     created: number;
@@ -803,21 +774,15 @@ export function markProcessed(
 
 /**
  * Validate and commit the Organizer operations of one project in one transaction. A rejected
- * operation becomes a warning. A commit that makes the stable L1 grow over its budget throws a
- * `BudgetError` and changes nothing.
+ * operation becomes a warning.
  */
-export function commitProject(
-    store: Store,
-    paths: MemoryPaths,
-    input: ProjectCommitInput,
-): CommitResult {
+export function commitProject(store: Store, input: ProjectCommitInput): CommitResult {
     const sessions = input.results.map((result) => sessionLabel(result.snapshot));
     return store.tx(() => {
         const project = getProject(store, input.projectId);
         if (!project || project.mergedInto)
             throw new Error(`Project ${input.projectId} is no longer live`);
         for (const result of input.results) assertSnapshotOwnership(store, result.snapshot);
-        const before = stableL1Size(store, paths, input.projectId);
         const runId = startRun(store, {
             pass: input.pass,
             kind: "project",
@@ -843,10 +808,6 @@ export function commitProject(
                 commit.pendingReview.has(sessionLabel(result.snapshot)),
             );
         }
-        const after = stableL1Size(store, paths, input.projectId);
-        const grown = grownStableBranch(before, after);
-        if (grown)
-            throw new BudgetError({ ...grown, maxLines: after.maxLines, maxBytes: after.maxBytes });
         finishRun(store, runId, {
             status: "ok",
             warnings: commit.warnings,

@@ -12,7 +12,6 @@ import {
     createOp,
     decisionCandidate,
     dreamingItems,
-    oversizedBody,
     runCount,
     sessionOf,
     viewsContain,
@@ -270,71 +269,6 @@ test("out-of-schema operations are dropped or rejected with warnings and create 
     assert.match(warnings, /Rejected create: "Cites nothing" has no evidence/u);
     assert.match(warnings, /Rejected retire: item no-such-item is not an item of this project/u);
     assert.equal(dreamingItems(env, "p1").length, 0);
-});
-
-test("a commit over the startup-context budget rolls back every operation, after one retry with feedback", async (t) => {
-    const env = createDreamEnv(t);
-    seedDecision(env);
-    const oversized = {
-        summary: "too big",
-        ops: [
-            createOp(TITLE, ["s1.c1"]),
-            {
-                op: "create",
-                kind: "index",
-                title: "Index",
-                body: oversizedBody(),
-                evidence: ["s1.c1"],
-            },
-        ],
-    };
-    env.route({ analyzer: analyzerReply([decisionCandidate(TITLE)]), organizer: oversized });
-
-    const summary = await env.pass();
-
-    assert.equal(summary.status, "failed");
-    assert.deepEqual(env.calledRoles(), ["analyzer", "organizer", "organizer"]);
-    assert.match(env.calls[2]?.user ?? "", /The backend rejected your previous reply/u);
-    assert.match(env.calls[2]?.user ?? "", /over the budget/u);
-    assert.match(summary.projects[0]?.error ?? "", /over the budget/u);
-    // The valid create in the same commit is not kept either.
-    assert.equal(dreamingItems(env, "p1").length, 0);
-    assert.equal(runCount(env, "project", "ok"), 0);
-    assert.equal(runCount(env, "project", "failed"), 1);
-    assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, null);
-    assert.equal(summary.projection, null);
-});
-
-test("an Organizer retry after a budget error can succeed", async (t) => {
-    const env = createDreamEnv(t);
-    seedDecision(env);
-    env.route({
-        analyzer: analyzerReply([decisionCandidate(TITLE)]),
-        organizer: [
-            {
-                summary: "too big",
-                ops: [
-                    {
-                        op: "create",
-                        kind: "index",
-                        title: "I",
-                        body: oversizedBody(),
-                        evidence: ["s1.c1"],
-                    },
-                ],
-            },
-            { summary: "short", ops: [createOp(TITLE, ["s1.c1"])] },
-        ],
-    });
-
-    const summary = await env.pass();
-
-    assert.equal(summary.status, "ok");
-    assert.deepEqual(env.calledRoles(), ["analyzer", "organizer", "organizer"]);
-    assert.deepEqual(
-        dreamingItems(env, "p1").map((item) => item.title),
-        [TITLE],
-    );
 });
 
 test("a revision that fails maxAttempts times stops until force or a new revision", async (t) => {

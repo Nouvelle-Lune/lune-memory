@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { runGlobalPass } from "../../src/dreaming/global.ts";
 import { createDreamingModel } from "../../src/dreaming/model.ts";
-import { stableL1Sections } from "../../src/memory/l1.ts";
+import { buildL1 } from "../../src/memory/l1.ts";
 import { revertRun } from "../../src/memory/revert.ts";
 import { getItem, listItems, startRun } from "../../src/store/rows.ts";
 import {
@@ -79,7 +79,7 @@ function seedPreference(
 
 function runGlobal(env: DreamEnv) {
     const model = createDreamingModel(env.config.dreaming, env.paths, { models: env.models });
-    return runGlobalPass(env.store, env.paths, model, {
+    return runGlobalPass(env.store, model, {
         pass: "p-test",
         trigger: "test",
         results: [],
@@ -216,45 +216,22 @@ test("a reply without JSON fails the global run and changes nothing", async (t) 
     assert.equal(getItem(env.store, "pref1")?.status, "active");
 });
 
-test("a budget error is retried once with feedback, and the retry can commit", async (t) => {
+test("a global preference far over the startup-context budget is promoted without a retry", async (t) => {
     const env = createDreamEnv(t);
     seedPreference(env, "pref1", "p1", { general: true });
-    env.route({
-        global: [
-            { summary: "big", ops: [promote(["pref1"], { body: oversizedBody() })] },
-            { summary: "short", ops: [promote(["pref1"])] },
-        ],
-    });
+    const body = oversizedBody();
+    env.route({ global: { summary: "big", ops: [promote(["pref1"], { body })] } });
 
     const actual = await runGlobal(env);
 
     assert.equal(actual.status, "ok");
-    assert.equal(env.calls.length, 2);
-    assert.match(env.calls[1]?.user ?? "", /The backend rejected your previous reply/u);
-    assert.match(env.calls[1]?.user ?? "", /over the budget/u);
+    assert.equal(env.calls.length, 1);
     const globals = listItems(env.store, { scope: "global", kind: ["preference"] });
     assert.deepEqual(
         globals.map((item) => item.body),
-        ["Reply in English everywhere."],
+        [body],
     );
-});
-
-test("a second budget error fails the run after exactly one retry and rolls back", async (t) => {
-    const env = createDreamEnv(t);
-    seedPreference(env, "pref1", "p1", { general: true });
-    env.route({
-        global: { summary: "big", ops: [promote(["pref1"], { body: oversizedBody() })] },
-    });
-
-    const actual = await runGlobal(env);
-
-    assert.equal(actual.status, "failed");
-    assert.match(actual.error ?? "", /over the budget/u);
-    assert.equal(env.calls.length, 2);
-    assert.equal(listItems(env.store, { scope: "global" }).length, 0);
-    assert.equal(getItem(env.store, "pref1")?.status, "active");
-    assert.equal(runCount(env, "global", "ok"), 0);
-    assert.equal(runCount(env, "global", "failed"), 1);
+    assert.equal(runCount(env, "global", "ok"), 1);
 });
 
 test("a pass that creates a project preference runs the global pass once, then goes idle", async (t) => {
@@ -827,7 +804,7 @@ test("a global update keeps the project exception it cites and adds its statemen
     const after = getItem(env.store, "pref1");
     assert.equal(after?.status, "active");
     assert.deepEqual(after?.sources, before?.sources);
-    const l1 = stableL1Sections(env.store, env.paths, "p1", null).join("\n");
+    const l1 = buildL1(env.store, env.paths, { projectId: "p1", branch: null }).text;
     assert.ok(l1.includes(exceptionTitle));
     assert.match(l1, /Exception in this project to the global preference: Answer in English\./u);
 });

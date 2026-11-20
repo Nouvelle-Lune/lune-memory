@@ -14,25 +14,19 @@ import {
     symlinkSync,
     writeSync,
 } from "node:fs";
-import { basename, dirname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, join, relative, resolve as resolvePath } from "node:path";
 
-import {
-    globalViewPaths,
-    projectTranscriptDir,
-    projectViewPaths,
-    type MemoryPaths,
-} from "../core/paths.ts";
+import { projectTranscriptDir, type MemoryPaths } from "../core/paths.ts";
 import type { Item, ItemKind, Project, SessionRow, SourceRef } from "../core/types.ts";
-import {
-    errorMessage,
-    firstSentence,
-    nowIso,
-    safeSegment,
-    slugify,
-    writeFileAtomic,
-} from "../core/util.ts";
+import { errorMessage, firstSentence, nowIso, safeSegment, writeFileAtomic } from "../core/util.ts";
+import { projectGitRoots } from "../dreaming/branches.ts";
+import { checkedOutBranches } from "../projects/git.ts";
 import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
+import { fullL1View, l1Entries, type FullL1View, type L1Result } from "./l1.ts";
+import { isShown, itemFileName, itemFolder, SHOWN_STATUSES } from "./view-items.ts";
+
+export { itemFileName } from "./view-items.ts";
 
 /**
  * The Markdown projection. SQLite is the only store. The views are a read-only projection of
@@ -41,7 +35,6 @@ import { getEvent, getProject, getSession, listItems, listProjects } from "../st
  */
 
 const FILE_MODE = 0o600;
-const SHOWN_STATUSES = ["active", "provisional", "source-missing"] as const;
 const RECENT_SESSIONS = 20;
 const LOCK_TIMEOUT_MS = 10_000;
 const LOCK_STALE_MS = 60_000;
@@ -75,35 +68,6 @@ export interface ProjectionResult {
     dir: string;
     /** Number of Markdown files written. */
     files: number;
-}
-
-/** File name of an item page, without `.md`. The id keeps names unique. */
-export function itemFileName(item: Pick<Item, "id" | "title">): string {
-    return `${slugify(item.title)}-${safeSegment(item.id)}`;
-}
-
-/** Folder of an item page, relative to a view root. Null for an item that has no own page. */
-function itemFolder(item: Item): "notes" | "wiki" | null {
-    if (item.kind === "index") return null;
-    if (item.scope === "project" && item.kind === "wiki") return "wiki";
-    return "notes";
-}
-
-function isShown(item: Item): boolean {
-    return (SHOWN_STATUSES as readonly string[]).includes(item.status);
-}
-
-/** Path of an item page in the current views. Null for a retired item. */
-export function itemViewPath(paths: MemoryPaths, item: Item): string | null {
-    if (!isShown(item)) return null;
-    if (item.scope === "global") {
-        return join(globalViewPaths(paths).notes, `${itemFileName(item)}.md`);
-    }
-    if (!item.projectId) return null;
-    const view = projectViewPaths(paths, item.projectId);
-    const folder = itemFolder(item);
-    if (!folder) return view.index;
-    return join(folder === "wiki" ? view.wiki : view.notes, `${itemFileName(item)}.md`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -351,7 +315,7 @@ function renderProjectIndex(
     if (sessions.length) {
         lines.push(...sessions.map((session) => sessionLine(session, project.id)));
         const more = sessionCount(ctx.store, project.id) - sessions.length;
-        if (more > 0) lines.push(`- ${more} older sessions. Use transcript_search to find them.`);
+        if (more > 0) lines.push(`- ${more} older sessions.`);
         lines.push("");
     }
     return lines.join("\n");
@@ -485,6 +449,22 @@ function writeScope(
         : renderGlobalIndex(ctx, items, extra.projects);
     writeFileAtomic(join(root, "index.md"), index, FILE_MODE);
     files++;
+    const branches =
+        project && items.some((item) => item.kind === "working_state" && item.branch !== null)
+            ? checkedOutBranches(projectGitRoots(store, project.id))
+            : new Set<string>();
+    for (const projectWide of project ? [false, true] : [true]) {
+        const entries = l1Entries(
+            paths,
+            extra.globalPrefs,
+            project ? items : [],
+            branches,
+            projectWide,
+        );
+        const full = fullL1View(paths, project?.id ?? null, projectWide, entries);
+        writeFileAtomic(join(root, basename(full.path)), full.text, FILE_MODE);
+        files++;
+    }
     if (project) linkTranscripts(paths, root, project.id);
     return files;
 }
@@ -619,6 +599,39 @@ export function regenerateProjection(
     );
 }
 
+/** Ensure an overflow link has the same complete contents as the startup preview. */
+export function projectStartupContext(
+    store: Store,
+    paths: MemoryPaths,
+    config: { generations: number },
+    assemble: () => L1Result & { fullView?: FullL1View },
+    options: ProjectionOptions = {},
+): L1Result {
+    const result = assemble();
+    if (!result.fullView) return result;
+    return markOnFailure(store, () =>
+        withProjectionLock(paths, () => {
+            const { fullView, ...preview } = assemble();
+            if (fullView) {
+                let dir = currentGeneration(paths);
+                if (
+                    !dir ||
+                    projectionStale(store) ||
+                    !existsSync(join(dirname(fullView.path), "index.md"))
+                ) {
+                    dir = regenerateLocked(store, paths, config, options).dir;
+                }
+                writeFileAtomic(
+                    join(dir, relative(paths.views, fullView.path)),
+                    fullView.text,
+                    FILE_MODE,
+                );
+            }
+            return preview;
+        }),
+    );
+}
+
 /** Meta key with the error of the last failed projection write. Empty when the views are current. */
 const STALE_KEY = "projection_stale";
 
@@ -707,7 +720,11 @@ function projectItemLocked(
 ): void {
     const current = currentGeneration(paths);
     // Views behind SQLite after an earlier failure need all items, not only this one.
-    if (!current || projectionStale(store)) {
+    if (
+        !current ||
+        projectionStale(store) ||
+        (item.scope === "global" && item.kind === "preference" && item.status === "retired")
+    ) {
         regenerateLocked(store, paths, config, options);
         return;
     }

@@ -143,12 +143,6 @@ export function createPiExtension(options: PiExtensionOptions = {}): (pi: Extens
                 .then((result) => {
                     if (id !== request) return;
                     section = l1SectionText(result.text);
-                    if (result.overBudget) {
-                        warn(
-                            ctx,
-                            `the memory context is ${result.lines} lines and ${result.bytes} bytes, which is over its budget. It was added in full.`,
-                        );
-                    }
                 })
                 .catch((error: unknown) => {
                     if (id !== request) return;

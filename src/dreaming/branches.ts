@@ -17,6 +17,31 @@ export interface BranchRefresh {
     reopened: string[];
 }
 
+export function projectGitRoots(store: Store, projectId: string): string[] {
+    const project = getProject(store, projectId);
+    if (!project) return [];
+    // Every clone that the project has seen: a branch can live in one clone only.
+    return [
+        ...(project.root ? [project.root] : []),
+        ...store
+            .all(
+                "SELECT value FROM project_locators WHERE project_id = ? AND kind = 'git_common_dir' ORDER BY value",
+                projectId,
+            )
+            .map((row) => text(row, "value")),
+    ];
+}
+
+/** Open branches of a project, in the order they were first seen. */
+export function openBranches(store: Store, projectId: string): string[] {
+    return store
+        .all(
+            "SELECT name FROM branches WHERE project_id = ? AND status = 'open' ORDER BY first_seen, name",
+            projectId,
+        )
+        .map((row) => text(row, "name"));
+}
+
 /**
  * Check the Git state of the branches of one project, with no model call. It checks open
  * branches, and closed branches that got new session changes after they closed, because a
@@ -28,18 +53,7 @@ export function refreshBranches(
     now: number = Date.now(),
 ): BranchRefresh {
     const result: BranchRefresh = { checked: 0, closed: [], reopened: [] };
-    const project = getProject(store, projectId);
-    if (!project) return result;
-    // Every clone that the project has seen: a branch can live in one clone only.
-    const roots = [
-        ...(project.root ? [project.root] : []),
-        ...store
-            .all(
-                "SELECT value FROM project_locators WHERE project_id = ? AND kind = 'git_common_dir' ORDER BY value",
-                projectId,
-            )
-            .map((row) => text(row, "value")),
-    ];
+    const roots = projectGitRoots(store, projectId);
     if (!roots.length) return result;
     const rows = store.all(
         `SELECT b.name, b.status, b.closed_at FROM branches b

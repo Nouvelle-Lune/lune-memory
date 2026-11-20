@@ -94,6 +94,25 @@ describe("protocol", () => {
         ]);
     });
 
+    it("gives the approved memory guidance and note_write description", async () => {
+        const initialize = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+        assert.equal(
+            initialize.result.instructions,
+            "Lune Memory keeps the memory of earlier work across Pi, Claude Code and Codex " +
+                "sessions. Use note_write to save a durable fact, decision or lesson. The memory " +
+                "files are a read-only view. Use memory_location to find them.",
+        );
+        const listed = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+        const write = listed.result.tools.find(
+            (tool: { name: string }) => tool.name === "note_write",
+        );
+        assert.equal(
+            write.description,
+            "Save a durable fact, decision, lesson or open item for later sessions. The note is " +
+                "saved as provisional. Write what holds and why, not a log of this session.",
+        );
+    });
+
     it("answers ping and gives no answer to a notification", async () => {
         assert.deepEqual((await rpc({ jsonrpc: "2.0", id: 7, method: "ping" })).result, {});
         assert.equal(await rpc({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
@@ -172,8 +191,10 @@ describe("tools/call", () => {
     it("writes a note with trust inference by the connection writer", async () => {
         const answer = await call("note_write", { title: "Use pnpm", body: "The repo uses pnpm." });
         assert.equal(answer.result.isError, false);
-        assert.match(answer.result.content[0].text, /^Saved note n-/u);
-        assert.match(answer.result.content[0].text, /trust inference/u);
+        assert.match(
+            answer.result.content[0].text,
+            /^Saved note n-[^:]+: "Use pnpm" \(note, provisional, [^)]+, trust inference\)\.$/u,
+        );
 
         const items = service.store.all(
             "SELECT trust, status, writer_harness, writer_session FROM items",

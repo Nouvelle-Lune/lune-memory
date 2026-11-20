@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 /**
@@ -134,7 +134,7 @@ export function normalizeRemote(url: string): string | null {
     return path ? `${host}/${path}` : null;
 }
 
-/** Branches that count as the mainline. A mainline branch is never closed. */
+/** Conventional mainline branch names. */
 export const MAINLINE_NAMES = ["main", "master", "dev", "develop", "trunk"];
 
 export type BranchState = "open" | "merged" | "deleted";
@@ -158,10 +158,32 @@ function mainlineRefs(root: string): string[] {
 /** Branches checked out in a worktree of the repo. */
 function worktreeBranches(root: string): Set<string> {
     const out = new Set<string>();
-    for (const line of (git(root, ["worktree", "list", "--porcelain"]) ?? "").split("\n")) {
-        if (line.startsWith("branch refs/heads/")) out.add(line.slice("branch refs/heads/".length));
+    const worktrees = git(root, ["worktree", "list", "--porcelain", "-z"]);
+    for (const entry of worktrees?.split("\0\0") ?? []) {
+        const [worktree, ...fields] = entry.split("\0");
+        const path = worktree?.slice("worktree ".length);
+        // Git can keep prunable records and locked records for directories that are gone.
+        if (!path || !existsSync(path) || fields.some((field) => field.startsWith("prunable"))) {
+            continue;
+        }
+        const ref = fields.find((field) => field.startsWith("branch refs/heads/"));
+        if (ref) out.add(ref.slice("branch refs/heads/".length));
     }
     return out;
+}
+
+/** Existing branches checked out in live worktrees across the project clones. */
+export function checkedOutBranches(roots: readonly string[]): Set<string> {
+    const branches = new Set<string>();
+    for (const root of new Set(roots)) {
+        const checkedOut = worktreeBranches(root);
+        if (!checkedOut.size) continue;
+        const refs = git(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]);
+        for (const branch of refs?.split("\n") ?? []) {
+            if (checkedOut.has(branch)) branches.add(branch);
+        }
+    }
+    return branches;
 }
 
 /** Tip of a branch: the local ref, else a remote-tracking ref. Null when no ref exists. */
@@ -204,8 +226,8 @@ export function branchStates(
 
 /**
  * State of each branch in one clone. A branch is deleted when no local or remote ref has its
- * name. It is merged when no worktree has it checked out and its tip is in a mainline ref. A
- * mainline branch stays open. Null when `root` is not a repo.
+ * name. It is merged when no live worktree has it checked out and its tip is in a mainline ref.
+ * An existing mainline branch stays open. Null when `root` is not a repo.
  */
 function cloneBranchStates(
     root: string,
@@ -216,13 +238,13 @@ function cloneBranchStates(
     const mainline = mainlineRefs(root);
     const checkedOut = worktreeBranches(root);
     for (const branch of branches) {
-        if (MAINLINE_NAMES.includes(branch) || checkedOut.has(branch)) {
-            out.set(branch, "open");
-            continue;
-        }
         const tip = branchTip(root, branch);
         if (!tip) {
             out.set(branch, "deleted");
+            continue;
+        }
+        if (MAINLINE_NAMES.includes(branch) || checkedOut.has(branch)) {
+            out.set(branch, "open");
             continue;
         }
         const merged = mainline.some(
