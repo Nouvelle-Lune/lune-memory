@@ -5,7 +5,8 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { pidAlive } from "../../src/core/util.ts";
+import { lineCount, pidAlive } from "../../src/core/util.ts";
+import { L1_MAX_BYTES, L1_MAX_LINES } from "../../src/memory/l1.ts";
 import { runCli, sandbox, type CliRun, type TempSandbox } from "../harness/cli.ts";
 import { Store } from "../../src/store/db.ts";
 import { putItem } from "../../src/store/rows.ts";
@@ -224,19 +225,24 @@ describe("hook", () => {
         assert.match(output.additionalContext, /This session id is hook-session\./u);
     });
 
-    it("writes the full context and a warning on stderr when the context is over its budget", async (t) => {
+    it("caps the context at the startup budget and links the complete context, with nothing on stderr", async (t) => {
         const box = sandbox(t);
         const store = Store.open(box.paths.db);
-        putItem(
-            store,
-            makeItem({
-                scope: "global",
-                projectId: null,
-                kind: "preference",
-                title: "Huge",
-                body: Array.from({ length: 300 }, (_, i) => `rule ${i}`).join("\n"),
-            }),
-        );
+        // The complete context is over the budget, so the preview is capped and links the rest.
+        for (let i = 0; i < 220; i++) {
+            const n = String(i).padStart(3, "0");
+            putItem(
+                store,
+                makeItem({
+                    id: `pref-${n}`,
+                    scope: "global",
+                    projectId: null,
+                    kind: "preference",
+                    title: `Preference ${n}`,
+                    body: "Reply in English in every project.",
+                }),
+            );
+        }
         store.close();
 
         const actual = await run(
@@ -246,14 +252,24 @@ describe("hook", () => {
         );
 
         assert.equal(actual.code, 0);
+        assert.equal(actual.stderr, "");
         const context: string = parse(actual.stdout).hookSpecificOutput.additionalContext;
-        assert.ok(context.includes("rule 0\n"));
-        assert.ok(context.includes("rule 299"));
-        assert.ok(context.includes("## How to use this memory"));
-        assert.match(
-            actual.stderr,
-            /^lune-memory hook: the memory context is \d+ lines and \d+ bytes, which is over its budget/u,
+        assert.ok(lineCount(context) <= L1_MAX_LINES, `${lineCount(context)} lines`);
+        assert.ok(
+            Buffer.byteLength(context) <= L1_MAX_BYTES,
+            `${Buffer.byteLength(context)} bytes`,
         );
+        const itemLines = context.match(/^- \[Preference \d{3}\]/gmu) ?? [];
+        assert.equal(itemLines.length, 10, "the preview lists the 10 newest items");
+        assert.ok(context.includes("Preference 000"));
+        assert.equal(context.includes("Preference 010"), false);
+        const link = /The full startup memory is at \[this location\]\(<([^>]+)>\)\./u.exec(
+            context,
+        );
+        assert.ok(link, context);
+        assert.ok(existsSync(link[1]!), `the link points at a file: ${link[1]}`);
+        const complete = readFileSync(link[1]!, "utf8");
+        assert.equal((complete.match(/^- \[Preference \d{3}\]/gmu) ?? []).length, 220);
     });
 
     it("writes no budget warning when the context fits", async (t) => {

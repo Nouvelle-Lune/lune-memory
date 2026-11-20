@@ -51,6 +51,7 @@ import {
 import {
     currentGeneration,
     projectionStale,
+    projectStartupContext,
     projectItem,
     regenerateProjection,
 } from "./memory/projection.ts";
@@ -285,13 +286,13 @@ export class MemoryService {
         sessionId?: string | null;
         announceSession?: boolean;
     }): L1Result {
-        return assembleL1(this.store, this.paths, this.resolver, input.cwd ?? null, {
-            harness: input.harness ?? null,
-            sessionId: input.sessionId ?? null,
-            ...(input.announceSession !== undefined
-                ? { announceSession: input.announceSession }
-                : {}),
-        });
+        return projectStartupContext(
+            this.store,
+            this.paths,
+            this.config,
+            () => assembleL1(this.store, this.paths, this.resolver, input.cwd ?? null, input),
+            { now: this.now },
+        );
     }
 
     /**

@@ -37,9 +37,9 @@ its API key there. Without a model, import and search work, but no Dreaming pass
 
 - **Share memory across harnesses.** Sessions from Pi, Claude Code and Codex in the same
   repository go to one project. Clones with the same remote and Git worktrees share it too.
-- **Start each session with context.** A summary of at most 200 lines (L1) goes into each new
-  session: your preferences, the project overview, the working state of the current branch and
-  the recent sessions that Dreaming has not processed yet.
+- **Start each session with context.** L1 lists up to 10 recently updated preferences and working
+  states. The startup text fits within 200 lines and 25 KiB and links to the project wiki and notes.
+  If the complete list exceeds either limit, L1 also links to the complete list.
 - **Search every earlier session.** `transcript_search` finds events in all imported sessions
   with full-text search, with filters for project, harness, session and time.
 - **Keep notes during the work.** The agent writes notes, decisions and lessons with `note_write`.
@@ -55,12 +55,12 @@ its API key there. Without a model, import and search work, but no Dreaming pass
 
 ## Memory layers
 
-| Layer | Content                                                    | How the agent gets it                      |
-| ----- | ---------------------------------------------------------- | ------------------------------------------ |
-| L1    | Preferences, project overview, working state, open threads | Injected at session start                  |
-| L2    | Project wiki: an index and topic pages                     | Linked from L1; Markdown files in `views/` |
-| L3    | Notes, decisions, lessons, facts and open items            | `note_write`, Markdown files in `views/`   |
-| L4    | Transcripts of every imported session                      | `transcript_search`, Markdown in `views/`  |
+| Layer | Content                                         | How the agent gets it                      |
+| ----- | ----------------------------------------------- | ------------------------------------------ |
+| L1    | Recent preferences and working states           | Injected at session start                  |
+| L2    | Project wiki: an index and topic pages          | Linked from L1; Markdown files in `views/` |
+| L3    | Notes, decisions, lessons, facts and open items | `note_write`, Markdown files in `views/`   |
+| L4    | Transcripts of every imported session           | `transcript_search`, Markdown in `views/`  |
 
 The SQLite database is the source of truth. The `views` folder is a read-only Markdown projection
 that each change rebuilds. Earlier generations stay for restore.

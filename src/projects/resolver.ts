@@ -1,12 +1,18 @@
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, resolve as resolvePath, sep } from "node:path";
+import { basename, dirname, join, resolve as resolvePath, sep } from "node:path";
 
 import { MemoryOperationError } from "../core/errors.ts";
 import type { Harness, LocatorKind, Project } from "../core/types.ts";
 import { hash8, nowIso } from "../core/util.ts";
 import { text, textOrNull, type Store } from "../store/db.ts";
 import { getProject, liveProjectId, sessionOwnershipKey } from "../store/rows.ts";
-import { currentBranch, repoInfo, type RepoInfo } from "./git.ts";
+import {
+    currentBranch,
+    gitCommonDirectory,
+    isPrimaryWorktree,
+    repoInfo,
+    type RepoInfo,
+} from "./git.ts";
 
 export interface Resolution {
     projectId: string;
@@ -165,8 +171,20 @@ export class ProjectResolver {
             // A repo that moved keeps its project, and the root follows it. A project with no
             // root, for example after a split, gets the root of the repo.
             const root = getProject(this.store, projectId)?.root;
-            if (!root || (root !== repo.root && !existsSync(root))) {
-                this.store.run("UPDATE projects SET root = ? WHERE id = ?", repo.root, projectId);
+            if (root !== repo.root) {
+                // A linked worktree can only recover an external primary checkout once it is known.
+                const externalPrimary =
+                    root &&
+                    repo.commonDir !== join(repo.root, ".git") &&
+                    isPrimaryWorktree(repo.root, repo.commonDir) &&
+                    gitCommonDirectory(root) === repo.commonDir;
+                if (!root || !existsSync(root) || externalPrimary) {
+                    this.store.run(
+                        "UPDATE projects SET root = ? WHERE id = ?",
+                        repo.root,
+                        projectId,
+                    );
+                }
             }
         }
         this.addLocator("git_common_dir", repo.commonDir, projectId);

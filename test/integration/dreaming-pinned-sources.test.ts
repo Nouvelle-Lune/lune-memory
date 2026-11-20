@@ -344,7 +344,7 @@ function seedGlobalPreference(env: DreamEnv, id: string, general: boolean): void
 
 function runGlobal(env: DreamEnv) {
     const model = createDreamingModel(env.config.dreaming, env.paths, { models: env.models });
-    return runGlobalPass(env.store, env.paths, model, {
+    return runGlobalPass(env.store, model, {
         pass: "p-test",
         trigger: "test",
         results: [],

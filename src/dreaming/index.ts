@@ -4,24 +4,18 @@ import type { MemoryConfig } from "../core/config.ts";
 import type { MemoryPaths } from "../core/paths.ts";
 import type { Item } from "../core/types.ts";
 import { errorMessage, mapLimit, newId, takePidLock } from "../core/util.ts";
-import { openBranches, stableL1Size } from "../memory/l1.ts";
 import { regenerateProjection } from "../memory/projection.ts";
 import type { Store } from "../store/db.ts";
-import { getProject, listItems, listProjects } from "../store/rows.ts";
+import { getProject, listItems } from "../store/rows.ts";
 import { analyzeSessions, type AnalyzerInput, type AnalyzerResult } from "./analyzer.ts";
 import {
+    openBranches,
     pendingClosedBranches,
     projectsWithBranches,
     refreshBranches,
     type ClosedBranch,
 } from "./branches.ts";
-import {
-    BudgetError,
-    commitProject,
-    recordFailure,
-    sessionLabel,
-    type CommitCounts,
-} from "./commit.ts";
+import { commitProject, recordFailure, sessionLabel, type CommitCounts } from "./commit.ts";
 import { findEligible, markTrivial, type SessionSnapshot } from "./eligibility.ts";
 import { addPins, pinItemSources, type EventPins } from "./evidence.ts";
 import { globalWork, runGlobalPass, workOptions, type GlobalPassResult } from "./global.ts";
@@ -157,46 +151,10 @@ interface ProjectWork {
     closed: ClosedBranch[];
     /** Items of the closed branches. The Organizer can keep what is still useful. */
     closedItems: Map<string, Item[]>;
-    /** The startup context of the project is over its budget, and the Organizer must shorten it. */
-    shrink?: boolean;
-}
-
-const SHRINK_ATTEMPTS = "dreaming_shrink:";
-
-const SHRINK_NOTICE =
-    "The startup context of this project is over its budget. Shorten the project index, the " +
-    "project preferences and the working state that are shown above. Move detail into wiki, " +
-    "decision or lesson items, and retire or merge items that repeat each other. Do not add " +
-    "anything to the startup context.";
-
-/**
- * Projects whose startup context is over its budget (§3). The Organizer shortens it, with at most
- * `maxAttempts` passes in a row. A project that fits again starts with a new count, and a manual
- * pass ignores the limit.
- */
-function overBudgetProjects(
-    store: Store,
-    paths: MemoryPaths,
-    config: MemoryConfig,
-    options: DreamOptions,
-): string[] {
-    const found: string[] = [];
-    for (const project of listProjects(store)) {
-        if (options.projectId !== undefined && options.projectId !== project.id) continue;
-        const key = `${SHRINK_ATTEMPTS}${project.id}`;
-        if (stableL1Size(store, paths, project.id).fits) {
-            if (store.getMeta(key) !== null) store.run("DELETE FROM meta WHERE key = ?", key);
-            continue;
-        }
-        const attempts = Number(store.getMeta(key) ?? "0");
-        if (!options.force && attempts >= config.dreaming.maxAttempts) continue;
-        found.push(project.id);
-    }
-    return found;
 }
 
 function needsOrganizer(work: ProjectWork): boolean {
-    if (work.results.length || work.shrink) return true;
+    if (work.results.length) return true;
     return [...work.closedItems.values()].some((items) => items.length > 0);
 }
 
@@ -309,10 +267,6 @@ async function runLocked(
         }
     }
 
-    for (const projectId of overBudgetProjects(store, paths, config, options)) {
-        projectWork(projectId).shrink = true;
-    }
-
     const needModel =
         found.eligible.length > 0 ||
         [...work.values()].some(needsOrganizer) ||
@@ -417,7 +371,7 @@ async function runLocked(
 
     const projects = [...work.values()].filter((entry) => model || !needsOrganizer(entry));
     const outcomes = await mapLimit(projects, config.dreaming.concurrency, (entry) =>
-        runProject(store, paths, model, entry, {
+        runProject(store, model, entry, {
             pass,
             trigger,
             now,
@@ -440,7 +394,7 @@ async function runLocked(
 
     const retry = workOptions({ maxAttempts: config.dreaming.maxAttempts, force: options.force });
     if (model || !globalWork(store, globalResults, retry).model) {
-        const global = await runGlobalPass(store, paths, model, {
+        const global = await runGlobalPass(store, model, {
             pass,
             trigger,
             results: globalResults,
@@ -520,7 +474,6 @@ interface ProjectContext {
 /** Organize and commit one project. A failure is recorded as a failed run, not thrown. */
 async function runProject(
     store: Store,
-    paths: MemoryPaths,
     model: DreamingModel | null,
     work: ProjectWork,
     context: ProjectContext,
@@ -544,84 +497,67 @@ async function runProject(
     try {
         const project = getProject(store, work.projectId);
         if (!project) throw new Error(`Project ${work.projectId} does not exist`);
-        let feedback: string | undefined;
-        for (let attempt = 0; ; attempt++) {
-            let ops: OrganizerOp[] = [];
-            const itemPins = new Map(context.itemPins);
-            const warnings = work.results.flatMap((entry) => entry.warnings);
-            if (needsOrganizer(work)) {
-                if (!model) throw new Error("The Organizer needs a model, and none is configured");
-                if (work.shrink && attempt === 0) {
-                    const key = `${SHRINK_ATTEMPTS}${project.id}`;
-                    store.setMeta(key, String(Number(store.getMeta(key) ?? "0") + 1));
-                }
-                const input: OrganizerInput = {
+        let ops: OrganizerOp[] = [];
+        const itemPins = new Map(context.itemPins);
+        const warnings = work.results.flatMap((entry) => entry.warnings);
+        if (needsOrganizer(work)) {
+            if (!model) throw new Error("The Organizer needs a model, and none is configured");
+            const input: OrganizerInput = {
+                projectId: project.id,
+                projectName: project.name,
+                results: work.results,
+                items: listItems(store, {
+                    scope: "project",
                     projectId: project.id,
-                    projectName: project.name,
-                    results: work.results,
-                    items: listItems(store, {
-                        scope: "project",
-                        projectId: project.id,
-                        status: [...ORGANIZER_STATUSES],
-                    }),
-                    globals: listItems(store, {
-                        scope: "global",
-                        kind: ["preference"],
-                        status: ["active"],
-                    }),
-                    openBranches: openBranches(store, project.id),
-                    closedBranches: work.closed.map((branch) => ({
-                        ...branch,
-                        items: work.closedItems.get(branch.name) ?? [],
-                    })),
-                    l1: stableL1Size(store, paths, project.id),
-                    ...(work.shrink ? { notice: SHRINK_NOTICE } : {}),
-                    ...(feedback ? { feedback } : {}),
-                };
-                // The model judges these items with their evidence as it is now.
-                addPins(
-                    itemPins,
-                    pinItemSources(store, [
-                        ...input.items,
-                        ...input.globals,
-                        ...input.closedBranches.flatMap((branch) => branch.items),
-                    ]),
-                );
-                called = true;
-                const plan = await organizeProject(model, input, context.signal);
-                addUsage(usage, plan.usage);
-                addUsage(organizerUsage, plan.usage);
-                warnings.push(...plan.warnings);
-                result.summary = plan.summary;
-                if (plan.error) throw new Error(`Organizer: ${plan.error}`);
-                ops = plan.ops;
-            }
-            try {
-                const committed = commitProject(store, paths, {
-                    pass: context.pass,
-                    projectId: project.id,
-                    trigger: context.trigger,
-                    model: model?.ref ?? null,
-                    results: work.results,
-                    ops,
-                    closedBranches: work.closed,
-                    usage,
-                    warnings,
-                    itemPins,
-                    now: context.now,
-                });
-                result.status = "ok";
-                result.runId = committed.runId;
-                result.counts = committed.counts;
-                result.warnings = committed.warnings;
-                return { result, called, usage: organizerUsage };
-            } catch (error) {
-                if (!(error instanceof BudgetError) || attempt > 0 || !needsOrganizer(work)) {
-                    throw error;
-                }
-                feedback = error.message;
-            }
+                    status: [...ORGANIZER_STATUSES],
+                }),
+                globals: listItems(store, {
+                    scope: "global",
+                    kind: ["preference"],
+                    status: ["active"],
+                }),
+                openBranches: openBranches(store, project.id),
+                closedBranches: work.closed.map((branch) => ({
+                    ...branch,
+                    items: work.closedItems.get(branch.name) ?? [],
+                })),
+            };
+            // The model judges these items with their evidence as it is now.
+            addPins(
+                itemPins,
+                pinItemSources(store, [
+                    ...input.items,
+                    ...input.globals,
+                    ...input.closedBranches.flatMap((branch) => branch.items),
+                ]),
+            );
+            called = true;
+            const plan = await organizeProject(model, input, context.signal);
+            addUsage(usage, plan.usage);
+            addUsage(organizerUsage, plan.usage);
+            warnings.push(...plan.warnings);
+            result.summary = plan.summary;
+            if (plan.error) throw new Error(`Organizer: ${plan.error}`);
+            ops = plan.ops;
         }
+        const committed = commitProject(store, {
+            pass: context.pass,
+            projectId: project.id,
+            trigger: context.trigger,
+            model: model?.ref ?? null,
+            results: work.results,
+            ops,
+            closedBranches: work.closed,
+            usage,
+            warnings,
+            itemPins,
+            now: context.now,
+        });
+        result.status = "ok";
+        result.runId = committed.runId;
+        result.counts = committed.counts;
+        result.warnings = committed.warnings;
+        return { result, called, usage: organizerUsage };
     } catch (error) {
         result.error = errorMessage(error);
         result.runId = recordFailure(store, {

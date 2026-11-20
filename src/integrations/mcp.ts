@@ -32,8 +32,7 @@ const INTERNAL_ERROR = -32603;
 
 const INSTRUCTIONS = [
     "Lune Memory keeps the memory of earlier work across Pi, Claude Code and Codex sessions.",
-    "Use transcript_search to find earlier sessions, then read the transcript lines of a hit for the detail.",
-    "Use note_write to save a durable fact, decision or lesson. Dreaming reviews notes later.",
+    "Use note_write to save a durable fact, decision or lesson.",
     "The memory files are a read-only view. Use memory_location to find them.",
 ].join(" ");
 
@@ -185,8 +184,8 @@ export const MCP_TOOLS = [
         name: "note_write",
         title: "Write a memory note",
         description:
-            "Save a durable fact, decision, lesson or open item for later sessions. The note is provisional " +
-            "until Dreaming reviews it. Write what holds and why, not a log of this session.",
+            "Save a durable fact, decision, lesson or open item for later sessions. The note is saved as provisional. " +
+            "Write what holds and why, not a log of this session.",
         inputSchema: {
             type: "object",
             properties: {
@@ -358,7 +357,7 @@ export async function callMcpTool(
                     ...(sources ? { sources } : {}),
                 };
                 const item = await context.backend.noteWrite(note);
-                return textResult(`${formatNote(item, "Saved")} Dreaming reviews it later.`);
+                return textResult(formatNote(item, "Saved"));
             }
             case "note_update": {
                 const item = await context.backend.noteUpdate(reqText(input, "id"), {

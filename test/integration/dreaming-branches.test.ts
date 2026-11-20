@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 import { refreshBranches } from "../../src/dreaming/branches.ts";
@@ -23,6 +25,27 @@ function branchRow(env: DreamEnv, name: string) {
     return env.store.get(
         "SELECT status, closed_at, handled_run FROM branches WHERE project_id = 'p1' AND name = ?",
         name,
+    );
+}
+
+/**
+ * A branch created in a linked worktree whose directory was then removed outside Git. Git keeps
+ * the registration and reports it as prunable, which is the state left by a deleted worktree.
+ */
+function staleWorktree(env: DreamEnv, repo: GitFixture, branch: string): void {
+    const path = join(env.home, "linked worktree");
+    repo.run("worktree", "add", "-q", "-b", branch, path, "main");
+    rmSync(path, { recursive: true, force: true });
+    assert.match(staleWorktreeRecord(repo, branch), /^prunable /mu);
+}
+
+/** Registration that `git worktree list` still reports for a worktree directory that is gone. */
+function staleWorktreeRecord(repo: GitFixture, branch: string): string {
+    return (
+        repo
+            .run("worktree", "list", "--porcelain")
+            .split("\n\n")
+            .find((entry) => entry.includes(`branch refs/heads/${branch}`)) ?? ""
     );
 }
 
@@ -204,4 +227,55 @@ test("an open branch whose ref is gone closes as deleted, and a mainline branch 
     assert.deepEqual(actual.closed, ["feat/missing"]);
     assert.equal(branchRow(env, "feat/missing")?.status, "deleted");
     assert.equal(branchRow(env, "main")?.status, "open");
+});
+
+test("a stale worktree registration does not keep a merged branch open", (t) => {
+    const env = createDreamEnv(t);
+    const repo = repoProject(env);
+    staleWorktree(env, repo, "feat/linked");
+    env.addBranch("p1", "feat/linked");
+
+    const actual = refreshBranches(env.store, "p1");
+
+    assert.deepEqual(actual.closed, ["feat/linked"]);
+    assert.equal(branchRow(env, "feat/linked")?.status, "merged");
+});
+
+test("a branch whose ref is deleted closes as deleted despite its stale worktree registration", (t) => {
+    const env = createDreamEnv(t);
+    const repo = repoProject(env);
+    staleWorktree(env, repo, "feat/linked");
+    repo.run("update-ref", "-d", "refs/heads/feat/linked");
+    // The ref deletion leaves the worktree registration in place.
+    assert.match(staleWorktreeRecord(repo, "feat/linked"), /^prunable /mu);
+    env.addBranch("p1", "feat/linked");
+
+    const actual = refreshBranches(env.store, "p1");
+
+    assert.deepEqual(actual.closed, ["feat/linked"]);
+    assert.equal(branchRow(env, "feat/linked")?.status, "deleted");
+});
+
+test("a live worktree still keeps its branch open", (t) => {
+    const env = createDreamEnv(t);
+    const repo = repoProject(env);
+    // The branch points at the mainline tip, so only the live checkout keeps it open.
+    repo.run("worktree", "add", "-q", "-b", "feat/live", join(env.home, "live worktree"), "main");
+    env.addBranch("p1", "feat/live");
+
+    const actual = refreshBranches(env.store, "p1");
+
+    assert.deepEqual(actual.closed, []);
+    assert.equal(branchRow(env, "feat/live")?.status, "open");
+});
+
+test("a branch with no ref does not stay open just because its name is a mainline name", (t) => {
+    const env = createDreamEnv(t);
+    repoProject(env);
+    env.addBranch("p1", "develop");
+
+    const actual = refreshBranches(env.store, "p1");
+
+    assert.deepEqual(actual.closed, ["develop"]);
+    assert.equal(branchRow(env, "develop")?.status, "deleted");
 });

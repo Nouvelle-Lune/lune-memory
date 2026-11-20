@@ -1,39 +1,59 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
-import { memoryPaths, transcriptFile, type MemoryPaths } from "../../src/core/paths.ts";
-import { MEMORY_CONTEXT_TAG, type Item } from "../../src/core/types.ts";
 import {
-    L1_MAX_BYTES,
-    L1_MAX_LINES,
-    L1_RECENT_LIMIT,
-    assembleL1,
-    grownStableBranch,
-    l1Reserve,
-    stableL1Grew,
-    stableL1Size,
-    type StableL1Branch,
-    type StableL1Size,
-} from "../../src/memory/l1.ts";
+    globalViewPaths,
+    memoryPaths,
+    projectViewPaths,
+    type MemoryPaths,
+} from "../../src/core/paths.ts";
+import { MEMORY_CONTEXT_TAG, type Item } from "../../src/core/types.ts";
+import { L1_MAX_BYTES, L1_MAX_LINES, assembleL1, buildL1 } from "../../src/memory/l1.ts";
 import { ProjectResolver } from "../../src/projects/resolver.ts";
 import { Store } from "../../src/store/db.ts";
-import { listItems, putItem } from "../../src/store/rows.ts";
-import { createRepo, makeItem, seedSession } from "../harness/memory.ts";
+import { putItem } from "../../src/store/rows.ts";
+import { createMemoryEnv, createRepo, git, makeItem } from "../harness/memory.ts";
+
+/** A stable timestamp that keeps fixture order independent of the clock. */
+const at = (seconds: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+
+/** Titles of the entry lines, in the order of the text. */
+function entryTitles(text: string): string[] {
+    return text
+        .split("\n")
+        .filter((line) => line.startsWith("- ["))
+        .map((line) => /^- \[([^\]]+)\]\(/u.exec(line)?.[1] ?? "");
+}
+
+function addItem(store: Store, overrides: Partial<Item>): Item {
+    const item = makeItem(overrides);
+    putItem(store, item);
+    return item;
+}
 
 let root: string;
-let repo: string;
 let paths: MemoryPaths;
 let store: Store;
-let resolver: ProjectResolver;
+let repo: string;
 let projectId: string;
+let repos = 0;
+let worktrees = 0;
 
 before(() => {
-    root = realpathSync(mkdtempSync(join(tmpdir(), "lune-memory-test-")));
-    repo = createRepo(join(root, "repo"));
-    paths = memoryPaths(join(root, "home"));
+    root = realpathSync(mkdtempSync(join(tmpdir(), "lune-memory-l1-")));
 });
 
 after(() => {
@@ -41,9 +61,11 @@ after(() => {
 });
 
 beforeEach(() => {
+    repos++;
+    repo = createRepo(join(root, `repo-${repos}`));
+    paths = memoryPaths(join(root, "home"));
     store = Store.open(":memory:");
-    resolver = new ProjectResolver(store);
-    const resolution = resolver.resolve(repo);
+    const resolution = new ProjectResolver(store).resolve(repo);
     assert.ok(resolution);
     projectId = resolution.projectId;
 });
@@ -53,480 +75,881 @@ afterEach(() => {
 });
 
 function add(overrides: Partial<Item>): Item {
-    const item = makeItem({ projectId, ...overrides });
-    putItem(store, item);
-    return item;
+    return addItem(store, { projectId, ...overrides });
 }
 
-describe("assembleL1", () => {
-    it("contains the stable sections, recent sessions and guidance for a project", () => {
+/** A project preference that makes an exception to the global preference `i-rule`. */
+function addException(overrides: Partial<Item>): Item {
+    return add({
+        kind: "preference",
+        body: `${overrides.title ?? "Rule"} body.`,
+        sources: [{ kind: "item", itemId: "i-rule" }],
+        ...overrides,
+    });
+}
+
+/** A branch checked out in a new linked worktree of the fixture repo. */
+function addWorktree(branch: string): string {
+    worktrees++;
+    const path = join(root, `worktree-${repos}-${worktrees}`);
+    git(repo, "worktree", "add", "--quiet", "-b", branch, path, "main");
+    return path;
+}
+
+/** A `git` earlier on PATH that fails only for `query` and delegates every other call. */
+function installFailingGit(dir: string, realGit: string, query: string): void {
+    const script = join(dir, "git");
+    writeFileSync(
+        script,
+        [
+            "#!/bin/sh",
+            'case "$*" in',
+            `  *${query}*) echo "injected git failure" >&2; exit 128;;`,
+            "esac",
+            `exec "${realGit}" "$@"`,
+            "",
+        ].join("\n"),
+    );
+    chmodSync(script, 0o755);
+}
+
+describe("buildL1", () => {
+    it("shows the approved startup wording with scoped entries and their pages", () => {
+        addWorktree("feat/side");
         add({
+            id: "i-global",
             scope: "global",
             projectId: null,
             kind: "preference",
             title: "Be brief",
-            body: "Short answers.",
+            body: "Answer in one sentence.",
+            updatedAt: at(1),
         });
-        add({ kind: "index", title: "Index", body: "Project overview text." });
         add({
+            id: "i-tabs",
             kind: "preference",
             title: "Use tabs",
             body: "Indent with four spaces.",
-            trust: "tool",
+            updatedAt: at(2),
         });
-        add({ kind: "working_state", title: "Now", body: "Fixing the parser.", branch: "main" });
         add({
+            id: "i-chinese",
+            kind: "preference",
+            title: "Answer in Chinese",
+            body: "Reply in Chinese.",
+            updatedAt: at(3),
+            sources: [{ kind: "item", itemId: "i-global" }],
+        });
+        add({
+            id: "i-lexer",
             kind: "working_state",
-            title: "Side",
-            body: "Refactor started. More later.",
-            branch: "feat-a",
+            title: "Lexer",
+            body: "Fixing the lexer.",
+            branch: "main",
+            updatedAt: at(4),
         });
-        store.run(
-            "INSERT INTO branches(project_id, name, status, first_seen) VALUES (?, 'feat-a', 'open', 'x')",
-            projectId,
-        );
-        seedSession(store, { id: "other", projectId, harness: "claude", events: [{ text: "hi" }] });
-
-        const l1 = assembleL1(store, paths, resolver, repo, { harness: "pi", sessionId: "me" });
-
-        assert.equal(l1.projectId, projectId);
-        assert.equal(l1.branch, "main");
-        assert.equal(l1.overBudget, false);
-        assert.ok(l1.text.startsWith(`<${MEMORY_CONTEXT_TAG}>\n# Lune Memory\n`));
-        assert.ok(l1.text.endsWith(`</${MEMORY_CONTEXT_TAG}>\n`));
-        for (const expected of [
-            "## Global preferences\n- Be brief: Short answers.",
-            "## Project: repo\nProject overview text.",
-            "## Project preferences\n- Use tabs: Indent with four spaces. (trust tool)",
-            "## Working State of branch main\n### Now\nFixing the parser.",
-            "## Other active branches\n- feat-a: Refactor started. Read more:",
-            "## Recent sessions not yet in memory\n- claude ",
-            "## How to use this memory",
-            "This session id is me.",
-        ]) {
-            assert.ok(l1.text.includes(expected), `missing: ${expected}`);
-        }
-    });
-
-    it("says what is missing when Dreaming has written nothing yet", () => {
-        const l1 = assembleL1(store, paths, resolver, repo);
-
-        assert.ok(l1.text.includes("No Project Index yet."));
-        assert.ok(l1.text.includes("No Working State recorded for this branch yet."));
-        assert.ok(!l1.text.includes("This session id is"));
-    });
-
-    it("leaves out the session announcement on request and lists other sessions only", () => {
-        seedSession(store, { id: "me", projectId, events: [{ text: "mine" }] });
-        seedSession(store, { id: "other", projectId, harness: "codex", events: [{ text: "x" }] });
-
-        const l1 = assembleL1(store, paths, resolver, repo, {
-            harness: "pi",
-            sessionId: "me",
-            announceSession: false,
-        });
-
-        assert.ok(!l1.text.includes("This session id is"));
-        const recent = l1.text.split("## Recent sessions not yet in memory")[1] ?? "";
-        assert.ok(recent.includes("- codex "));
-        assert.ok(!recent.includes("- pi "));
-    });
-
-    it("lists at most ten unprocessed sessions and counts the rest, skipping processed ones", () => {
-        for (let i = 0; i < L1_RECENT_LIMIT + 3; i++) {
-            seedSession(store, { id: `s${i}`, projectId, events: [{ text: "x" }] });
-        }
-        seedSession(store, { id: "done", projectId, processed: true, events: [{ text: "x" }] });
-
-        const l1 = assembleL1(store, paths, resolver, repo);
-
-        const lines = l1.text.split("\n").filter((line) => line.startsWith("- pi "));
-        assert.equal(lines.length, L1_RECENT_LIMIT);
-        assert.ok(l1.text.includes("- 3 more. Use transcript_search to find them."));
-    });
-
-    it("gives only global preferences and the sessions of the cwd outside any project", () => {
-        const plain = join(root, "plain");
         add({
+            id: "i-exporter",
+            kind: "working_state",
+            title: "Exporter",
+            body: "Starting the CSV writer.",
+            branch: "feat/side",
+            updatedAt: at(5),
+        });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+        const globalNotes = globalViewPaths(paths).notes;
+        const notes = projectViewPaths(paths, projectId).notes;
+        const entries = [
+            `- [Exporter](<${join(notes, "exporter-i-exporter.md")}>) (Working State of branch feat/side) — Starting the CSV writer.`,
+            `- [Lexer](<${join(notes, "lexer-i-lexer.md")}>) (Working State of branch main) — Fixing the lexer.`,
+            `- [Answer in Chinese](<${join(notes, "answer-in-chinese-i-chinese.md")}>) (Project preference) — Reply in Chinese.\n  Exception in this project to the global preference: Be brief.`,
+            `- [Use tabs](<${join(notes, "use-tabs-i-tabs.md")}>) (Project preference) — Indent with four spaces.`,
+            `- [Be brief](<${join(globalNotes, "be-brief-i-global.md")}>) (Global preference) — Answer in one sentence.`,
+        ];
+        const expected = [
+            `<${MEMORY_CONTEXT_TAG}>`,
+            "# Lune Memory",
+            "",
+            "The user's current request takes precedence over past memory.",
+            "Trust labels identify user statements, tool results, and agent inferences.",
+            "The memory files are read-only. The wiki and notes provide more context when the current task needs it.",
+            `[Project wiki and notes](<${projectViewPaths(paths, projectId).index}>)`,
+            `[Global memory and project directory](<${globalViewPaths(paths).index}>)`,
+            "If you need details from a past session, you can use `transcript_search` to look them up.",
+            "Save a durable fact, decision or lesson with the `note_write` tool.",
+            "This session id is s1. Give it as `session_id` to the note tools so that only this session can change its notes.",
+            "",
+            "## Memory items",
+            ...entries,
+            `</${MEMORY_CONTEXT_TAG}>`,
+            "",
+        ].join("\n");
+
+        const actual = result.text;
+
+        assert.equal(actual, expected);
+        assert.deepEqual(
+            [result.lines, result.bytes],
+            [expected.split("\n").length - 1, Buffer.byteLength(expected)],
+        );
+        // The approved wording removes the session list and the old how-to-use section.
+        for (const obsolete of [
+            "## Recent sessions not yet in memory",
+            "## How to use this memory",
+            "Search past sessions with the transcript_search tool",
+            "Trust labels: user means",
+            "This is a record of earlier work",
+        ]) {
+            assert.ok(!actual.includes(obsolete), `still present: ${obsolete}`);
+        }
+    });
+
+    it("lists only active preferences and the states of checked-out branches", () => {
+        addWorktree("feat/live");
+        const other = new ProjectResolver(store).resolve(createRepo(join(root, `other-${repos}`)));
+        assert.ok(other);
+        addItem(store, {
+            projectId: other.projectId,
+            kind: "preference",
+            title: "Other project",
+            body: "Other.",
+            updatedAt: at(50),
+        });
+        add({
+            id: "i-global",
             scope: "global",
             projectId: null,
             kind: "preference",
             title: "Global",
-            body: "Pref.",
+            body: "Global rule.",
+            updatedAt: at(1),
         });
-        seedSession(store, { id: "u1", cwd: plain, events: [{ text: "x" }] });
-        seedSession(store, { id: "u2", cwd: join(root, "elsewhere"), events: [{ text: "x" }] });
-
-        const l1 = assembleL1(store, paths, resolver, plain);
-
-        assert.equal(l1.projectId, null);
-        assert.ok(l1.text.includes("## Global preferences"));
-        assert.ok(!l1.text.includes("## Project:"));
-        assert.ok(l1.text.includes("## Recent sessions not yet in memory"));
-        assert.equal(l1.text.split("\n").filter((line) => line.startsWith("- pi ")).length, 1);
-    });
-});
-
-describe("stableL1Size", () => {
-    it("fits when the stable part stays within the budget less the reserve", () => {
-        add({ kind: "index", title: "Index", body: "Short overview." });
-
-        const size = stableL1Size(store, paths, projectId);
-
-        assert.equal(size.fits, true);
-    });
-
-    it("does not fit when the lines exceed the budget less the reserve", () => {
-        const allowed = stableL1Size(store, paths, projectId).maxLines;
-        const index = (count: number): string =>
-            Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
-        // Project heading, blank separator and the two-line empty Working State add four lines.
-        add({ kind: "index", title: "Index", body: index(allowed - 4) });
-        const atLimit = stableL1Size(store, paths, projectId);
-        store.run("DELETE FROM items");
-        add({ kind: "index", title: "Index", body: index(allowed - 3) });
-
-        const over = stableL1Size(store, paths, projectId);
-
-        assert.deepEqual([atLimit.lines, atLimit.fits], [allowed, true]);
-        assert.deepEqual([over.lines, over.fits], [allowed + 1, false]);
-    });
-
-    it("does not fit when the bytes exceed the budget less the reserve", () => {
-        const allowed = stableL1Size(store, paths, projectId).maxBytes;
-        add({ kind: "index", title: "Index", body: "x".repeat(allowed + 1) });
-
-        const size = stableL1Size(store, paths, projectId);
-
-        assert.ok(size.bytes > allowed);
-        assert.equal(size.fits, false);
-    });
-
-    it("measures the largest branch of the project", () => {
         add({
-            kind: "working_state",
-            title: "Big",
-            body: Array.from({ length: 40 }, (_, i) => `l${i}`).join("\n"),
-            branch: "feat-big",
+            id: "i-project",
+            kind: "preference",
+            title: "Project",
+            body: "Project rule.",
+            updatedAt: at(2),
         });
-        store.run(
-            "INSERT INTO branches(project_id, name, status, first_seen) VALUES (?, 'feat-big', 'open', 'x')",
-            projectId,
-        );
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(3),
+        });
+        add({
+            id: "i-live",
+            kind: "working_state",
+            title: "Live work",
+            body: "Live.",
+            branch: "feat/live",
+            updatedAt: at(4),
+        });
+        add({
+            id: "i-wide",
+            kind: "working_state",
+            title: "Project wide",
+            body: "Wide.",
+            branch: null,
+            updatedAt: at(6),
+        });
+        add({
+            id: "i-draft",
+            kind: "preference",
+            title: "Draft",
+            body: "Draft.",
+            status: "provisional",
+            updatedAt: at(7),
+        });
+        add({
+            id: "i-retired",
+            kind: "preference",
+            title: "Retired",
+            body: "Retired.",
+            status: "retired",
+            updatedAt: at(8),
+        });
+        add({
+            id: "i-decision",
+            kind: "decision",
+            title: "Decision",
+            body: "Decision.",
+            updatedAt: at(9),
+        });
+        add({
+            id: "i-index",
+            kind: "index",
+            title: "Index",
+            body: "Index.",
+            updatedAt: at(10),
+        });
 
-        const size = stableL1Size(store, paths, projectId);
+        const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
 
-        assert.equal(size.branch, "feat-big");
-    });
-});
-
-describe("stableL1Size across branches", () => {
-    function addBranchState(branch: string, body: string): void {
-        add({ kind: "working_state", title: `State ${branch}`, body, branch });
-        store.run(
-            "INSERT INTO branches(project_id, name, status, first_seen) VALUES (?, ?, 'open', 'x')",
-            projectId,
-            branch,
-        );
-    }
-    const manyShort = Array.from({ length: 60 }, (_, i) => `l${i}`).join("\n");
-    const fewLong = Array.from({ length: 3 }, () => "y".repeat(3000)).join("\n");
-
-    it("reports the most lines and the most bytes even when they come from different branches", () => {
-        addBranchState("feat-lines", manyShort);
-        const onlyLines = stableL1Size(store, paths, projectId);
-        store.run("DELETE FROM items WHERE branch = 'feat-lines'");
-        store.run("DELETE FROM branches");
-        addBranchState("feat-bytes", fewLong);
-        const onlyBytes = stableL1Size(store, paths, projectId);
-        store.run("DELETE FROM items WHERE branch = 'feat-bytes'");
-        store.run("DELETE FROM branches");
-        assert.ok(onlyLines.lines > onlyBytes.lines);
-        assert.ok(onlyBytes.bytes > onlyLines.bytes);
-
-        addBranchState("feat-lines", manyShort);
-        addBranchState("feat-bytes", fewLong);
-        const both = stableL1Size(store, paths, projectId);
-
-        // Each branch view also lists the other branch, so the sums can be a little larger.
-        assert.ok(both.lines >= onlyLines.lines);
-        assert.ok(both.bytes >= onlyBytes.bytes);
-        assert.equal(both.fits, true);
-    });
-
-    it("names the first branch that is over a limit, and does not fit", () => {
-        addBranchState("feat-ok", "short");
-        addBranchState(
-            "feat-over",
-            Array.from({ length: L1_MAX_LINES }, (_, i) => `l${i}`).join("\n"),
-        );
-
-        const size = stableL1Size(store, paths, projectId);
-
-        assert.equal(size.fits, false);
-        assert.equal(size.branch, "feat-over");
-    });
-});
-
-describe("stableL1Grew", () => {
-    // Limits of the memory home of these tests. A branch is named "main" unless a test says more.
-    let LINES = 0;
-    let BYTES = 0;
-    beforeEach(() => {
-        const limits = stableL1Size(store, paths, projectId);
-        LINES = limits.maxLines;
-        BYTES = limits.maxBytes;
-    });
-    const sized = (...branches: StableL1Branch[]): StableL1Size => {
-        const lines = Math.max(...branches.map((entry) => entry.lines));
-        const bytes = Math.max(...branches.map((entry) => entry.bytes));
-        return {
-            lines,
-            bytes,
-            branch: branches[0]?.branch ?? null,
-            fits: lines <= LINES && bytes <= BYTES,
-            maxLines: LINES,
-            maxBytes: BYTES,
-            branches,
-        };
-    };
-    const size = (lines: number, bytes: number): StableL1Size =>
-        sized({ branch: "main", lines, bytes });
-
-    it("is false when the stable part fits", () => {
-        assert.equal(stableL1Grew(size(10, 100), size(LINES, BYTES)), false);
-        assert.equal(stableL1Grew(undefined, size(LINES, BYTES)), false);
-    });
-
-    it("is true when the lines are over the limit and grew", () => {
-        assert.equal(stableL1Grew(size(LINES + 1, 100), size(LINES + 2, 100)), true);
-        assert.equal(stableL1Grew(size(10, 100), size(LINES + 1, 100)), true);
-    });
-
-    it("is true when the bytes are over the limit and grew", () => {
-        assert.equal(stableL1Grew(size(10, BYTES + 1), size(10, BYTES + 2)), true);
-    });
-
-    it("is false when a commit leaves an over-limit part the same or smaller", () => {
-        assert.equal(stableL1Grew(size(LINES + 5, 100), size(LINES + 5, 100)), false);
-        assert.equal(stableL1Grew(size(LINES + 5, 100), size(LINES + 3, 100)), false);
-        assert.equal(stableL1Grew(size(10, BYTES + 5), size(10, BYTES + 5)), false);
-    });
-
-    it("is false when lines grow but only the bytes are over the limit", () => {
-        assert.equal(stableL1Grew(size(10, BYTES + 5), size(20, BYTES + 5)), false);
-    });
-
-    it("is false when bytes grow but only the lines are over the limit", () => {
-        assert.equal(stableL1Grew(size(LINES + 5, 100), size(LINES + 5, 900)), false);
-    });
-
-    it("is true when a limit that was fine goes over while the other stays over", () => {
-        assert.equal(stableL1Grew(size(LINES + 5, 100), size(LINES + 5, BYTES + 1)), true);
-    });
-
-    it("is true for a first measurement that is already over a limit", () => {
-        assert.equal(stableL1Grew(undefined, size(LINES + 1, 100)), true);
-        assert.equal(stableL1Grew(undefined, size(10, BYTES + 1)), true);
-    });
-});
-
-describe("grownStableBranch", () => {
-    let LINES = 0;
-    let BYTES = 0;
-    beforeEach(() => {
-        const limits = stableL1Size(store, paths, projectId);
-        LINES = limits.maxLines;
-        BYTES = limits.maxBytes;
-    });
-    const sized = (...branches: StableL1Branch[]): StableL1Size => ({
-        lines: Math.max(...branches.map((entry) => entry.lines)),
-        bytes: Math.max(...branches.map((entry) => entry.bytes)),
-        branch: null,
-        fits: false,
-        maxLines: LINES,
-        maxBytes: BYTES,
-        branches,
-    });
-
-    it("returns a branch that grew over the limit although another branch is over by more", () => {
-        const before = sized(
-            { branch: "a", lines: LINES + 69, bytes: 100 },
-            { branch: "b", lines: 27, bytes: 100 },
-        );
-        const after = sized(
-            { branch: "a", lines: LINES + 69, bytes: 100 },
-            { branch: "b", lines: LINES + 34, bytes: 100 },
-        );
-
-        const grown = grownStableBranch(before, after);
-
-        assert.deepEqual(grown, { branch: "b", lines: LINES + 34, bytes: 100 });
-        assert.equal(stableL1Grew(before, after), true);
-    });
-
-    it("does not return a branch that is over the limit but did not grow", () => {
-        const both = sized(
-            { branch: "a", lines: LINES + 69, bytes: 100 },
-            { branch: "b", lines: 27, bytes: 100 },
-        );
-
-        assert.equal(grownStableBranch(both, both), null);
-        assert.equal(stableL1Grew(both, both), false);
-    });
-
-    it("compares a branch that is new with nothing", () => {
-        const before = sized({ branch: "a", lines: 10, bytes: 100 });
-        const after = sized(
-            { branch: "a", lines: 10, bytes: 100 },
-            { branch: "fresh", lines: LINES + 1, bytes: 100 },
-        );
-
-        assert.equal(grownStableBranch(before, after)?.branch, "fresh");
-        assert.equal(
-            grownStableBranch(before, sized({ branch: "fresh", lines: 5, bytes: 5 })),
-            null,
-        );
-    });
-
-    it("ignores growth in lines while only the bytes are over, and the reverse", () => {
-        const bytesOver = sized({ branch: "a", lines: 10, bytes: BYTES + 5 });
-        const linesGrew = sized({ branch: "a", lines: 20, bytes: BYTES + 5 });
-        const linesOver = sized({ branch: "a", lines: LINES + 5, bytes: 100 });
-        const bytesGrew = sized({ branch: "a", lines: LINES + 5, bytes: 900 });
-
-        assert.equal(grownStableBranch(bytesOver, linesGrew), null);
-        assert.equal(grownStableBranch(linesOver, bytesGrew), null);
-    });
-});
-
-describe("l1Reserve", () => {
-    it("grows with a longer memory home, so the stable limits shrink", () => {
-        const longPaths = memoryPaths(join(root, "x".repeat(300), "home"));
-
-        const short = l1Reserve(paths, projectId);
-        const long = l1Reserve(longPaths, projectId);
-        const shortSize = stableL1Size(store, paths, projectId);
-        const longSize = stableL1Size(store, longPaths, projectId);
-
-        assert.ok(long.bytes > short.bytes);
-        assert.ok(longSize.maxBytes < shortSize.maxBytes);
-        assert.equal(longSize.maxBytes, L1_MAX_BYTES - long.bytes);
-        assert.equal(longSize.maxLines, L1_MAX_LINES - long.lines);
-    });
-});
-
-describe("assembleL1 under the budget", () => {
-    function homeOfLength(length: number): string {
-        let home = join(root, "h");
-        while (home.length < length) {
-            home = join(home, "x".repeat(Math.min(40, length - home.length - 1)));
+        const actual = entryTitles(result.text);
+        const expected = ["Live work", "Main work", "Project", "Global"];
+        assert.deepEqual(actual, expected);
+        for (const excluded of ["Project wide", "Draft", "Retired", "Decision", "Index"]) {
+            assert.ok(!result.text.includes(excluded), `still present: ${excluded}`);
         }
-        return home.slice(0, length);
-    }
+        assert.ok(!result.text.includes("Other project"));
+        assert.equal(result.overBudget, false);
+    });
 
-    function addRecent(count: number, bigPaths: MemoryPaths): void {
-        for (let i = 0; i < count; i++) {
-            const id = `${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`;
-            seedSession(store, {
-                id,
-                harness: "claude",
-                projectId,
-                cwd: repo,
-                branch: "main",
-                transcriptPath: transcriptFile(bigPaths, projectId, "claude", id),
-                events: [{ role: "user", text: "hello" }],
+    it("lists only the ten newest entries and adds no note while the complete L1 fits", () => {
+        for (let i = 0; i < 12; i++) {
+            const global = i % 2 === 1;
+            add({
+                id: `i-${i}`,
+                scope: global ? "global" : "project",
+                projectId: global ? null : projectId,
+                kind: "preference",
+                title: `Entry ${i}`,
+                body: `Body ${i}.`,
+                updatedAt: at(i),
             });
         }
-    }
 
-    /** Fill the project preferences until the stable part is just under the byte limit. */
-    function fillStable(bigPaths: MemoryPaths): void {
-        for (let n = 0; n < 500; n++) {
-            const item = makeItem({
+        const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        const actual = entryTitles(result.text);
+        const expected = Array.from({ length: 10 }, (_, index) => `Entry ${11 - index}`);
+        assert.deepEqual(actual, expected);
+        assert.ok(result.text.includes("(Global preference)"));
+        assert.ok(result.text.includes("(Project preference)"));
+        assert.equal(result.overBudget, false);
+        assert.ok(!result.text.includes("The full startup memory is at"));
+    });
+
+    it("adds the project-wide Working State only when there is no current branch", () => {
+        add({
+            id: "i-wide",
+            kind: "working_state",
+            title: "Project wide",
+            body: "Wide.",
+            branch: null,
+            updatedAt: at(1),
+        });
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(2),
+        });
+
+        const withBranch = buildL1(store, paths, { projectId, branch: "main" });
+        const withoutBranch = buildL1(store, paths, { projectId, branch: null });
+
+        assert.deepEqual(entryTitles(withBranch.text), ["Main work"]);
+        assert.deepEqual(entryTitles(withoutBranch.text), ["Main work", "Project wide"]);
+        assert.ok(withoutBranch.text.includes("(Working State) — Wide."));
+    });
+
+    it("shows only global preferences outside a project", () => {
+        add({
+            id: "i-global",
+            scope: "global",
+            projectId: null,
+            kind: "preference",
+            title: "Global",
+            body: "Global rule.",
+            updatedAt: at(1),
+        });
+        add({
+            id: "i-project",
+            kind: "preference",
+            title: "Project",
+            body: "Project rule.",
+            updatedAt: at(2),
+        });
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+        });
+
+        const result = buildL1(
+            store,
+            paths,
+            { projectId: null, branch: null },
+            { sessionId: "s1" },
+        );
+
+        assert.equal(result.projectId, null);
+        assert.deepEqual(entryTitles(result.text), ["Global"]);
+        assert.ok(!result.text.includes("Project wiki and notes"));
+        assert.ok(!result.text.includes("Project rule"));
+        assert.ok(!result.text.includes("Working State"));
+    });
+
+    it("announces the session id only when the caller asks for it", () => {
+        add({ id: "i-one", kind: "preference", title: "One", body: "One.", updatedAt: at(1) });
+        const announcement =
+            "This session id is s1. Give it as `session_id` to the note tools so that only this session can change its notes.";
+
+        const announced = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+        const silent = buildL1(
+            store,
+            paths,
+            { projectId, branch: "main" },
+            {
+                sessionId: "s1",
+                announceSession: false,
+            },
+        );
+        const missing = buildL1(store, paths, { projectId, branch: "main" });
+
+        assert.ok(announced.text.includes(announcement));
+        assert.ok(!silent.text.includes("This session id is"));
+        assert.ok(!missing.text.includes("This session id is"));
+    });
+});
+
+describe("buildL1 budget", () => {
+    it("keeps a complete L1 of exactly 200 lines and notes the overflow one line later", () => {
+        add({
+            id: "i-rule",
+            scope: "global",
+            projectId: null,
+            kind: "preference",
+            title: "Rule",
+            body: "Follow it.",
+            updatedAt: at(0),
+        });
+        for (let i = 0; i < 9; i++) {
+            addException({ id: `i-e${i}`, title: `E${i}`, updatedAt: at(i + 1) });
+        }
+        // Exactly ten entries, so the preview is the complete L1.
+        const base = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+        assert.equal(base.overBudget, false);
+
+        add({
+            id: "i-short",
+            kind: "preference",
+            title: "Short",
+            body: "Short.",
+            updatedAt: at(100),
+        });
+        const doubleLines = (L1_MAX_LINES - base.lines - 1) / 2;
+        assert.ok(
+            Number.isInteger(doubleLines),
+            `baseline of ${base.lines} lines leaves a remainder`,
+        );
+        for (let i = 0; i < doubleLines; i++) {
+            addException({ id: `i-x${i}`, title: `X${i}`, updatedAt: at(-i - 1) });
+        }
+
+        const atLimit = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        assert.equal(atLimit.overBudget, false);
+        assert.ok(!atLimit.text.includes("The full startup memory is at"));
+
+        add({
+            id: "i-over",
+            kind: "preference",
+            title: "Over",
+            body: "Over.",
+            updatedAt: at(-1000),
+        });
+        const over = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        assert.equal(over.overBudget, true);
+        assert.ok(over.fullView, "an over-budget L1 has a complete view");
+        assert.ok(
+            over.text.includes(
+                `The full startup memory is at [this location](<${over.fullView.path}>).`,
+            ),
+        );
+        assert.deepEqual(
+            [over.lines, over.bytes],
+            [over.text.split("\n").length - 1, Buffer.byteLength(over.text)],
+        );
+        assert.ok(over.lines <= L1_MAX_LINES);
+        assert.ok(over.bytes <= L1_MAX_BYTES);
+        // The line dimension alone overflows here; the bytes stay well below their limit.
+        assert.ok(Buffer.byteLength(over.fullView.text) < L1_MAX_BYTES);
+        assert.deepEqual(entryTitles(over.text), [
+            "Short",
+            "E8",
+            "E7",
+            "E6",
+            "E5",
+            "E4",
+            "E3",
+            "E2",
+            "E1",
+            "E0",
+        ]);
+        assert.ok(over.fullView.text.includes("(Global preference)"));
+        assert.ok(over.fullView.text.includes("X0"));
+    });
+
+    it("keeps a complete L1 of exactly 25 KiB in UTF-8 and notes one more byte", () => {
+        for (let i = 0; i < 9; i++) {
+            add({
+                id: `i-s${i}`,
+                kind: "preference",
+                title: `Short${i}`,
+                body: `Fact ${i}.`,
+                updatedAt: at(i),
+            });
+        }
+        // The slug is already at its 48 character limit, so each added character adds one byte.
+        const padTitle = "a".repeat(60);
+        const pad = add({
+            id: "i-pad",
+            kind: "preference",
+            title: padTitle,
+            body: "Pad.",
+            updatedAt: at(-1),
+        });
+        const base = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+        assert.equal(base.overBudget, false);
+        const extra = L1_MAX_BYTES - base.bytes;
+
+        putItem(store, { ...pad, title: padTitle + "b".repeat(extra) });
+        const exact = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        assert.equal(exact.bytes, L1_MAX_BYTES);
+        assert.equal(exact.overBudget, false);
+        assert.ok(exact.lines < L1_MAX_LINES);
+        assert.ok(!exact.text.includes("The full startup memory is at"));
+
+        putItem(store, { ...pad, title: padTitle + "b".repeat(extra + 1) });
+        const over = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        assert.equal(over.overBudget, true);
+        assert.ok(over.fullView, "an over-budget L1 has a complete view");
+        assert.ok(over.bytes <= L1_MAX_BYTES);
+        // The byte dimension alone overflows here, and the largest entry is left out of the preview.
+        assert.ok(over.lines < L1_MAX_LINES);
+        assert.ok(!over.text.includes(padTitle));
+        assert.ok(over.fullView.text.includes(padTitle));
+    });
+
+    it("measures UTF-8 bytes rather than characters", () => {
+        for (let i = 0; i < 9; i++) {
+            add({
+                id: `i-s${i}`,
+                kind: "preference",
+                title: `Short${i}`,
+                body: `Fact ${i}.`,
+                updatedAt: at(i),
+            });
+        }
+        const hanTitle = "汉".repeat(10_000);
+        add({
+            id: "i-han",
+            kind: "preference",
+            title: hanTitle,
+            body: "Han.",
+            updatedAt: at(-1),
+        });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        assert.ok(hanTitle.length < L1_MAX_BYTES);
+        assert.ok(Buffer.byteLength(hanTitle) > L1_MAX_BYTES);
+        assert.equal(result.overBudget, true);
+        assert.ok(result.fullView);
+        assert.ok(Buffer.byteLength(result.fullView.text) > L1_MAX_BYTES);
+        assert.ok(result.lines < L1_MAX_LINES);
+        assert.ok(result.bytes <= L1_MAX_BYTES);
+        assert.ok(!result.text.includes(hanTitle));
+        assert.ok(result.fullView.text.includes(hanTitle));
+    });
+});
+
+describe("buildL1 branches", () => {
+    it("leaves out a branch whose worktree is gone, before and after its ref is deleted", () => {
+        addWorktree("feat/live");
+        const stale = addWorktree("feat/stale");
+        git(stale, "commit", "--quiet", "--allow-empty", "-m", "unmerged work");
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+        add({
+            id: "i-live",
+            kind: "working_state",
+            title: "Live work",
+            body: "Live.",
+            branch: "feat/live",
+            updatedAt: at(2),
+        });
+        add({
+            id: "i-stale",
+            kind: "working_state",
+            title: "Stale work",
+            body: "Stale.",
+            branch: "feat/stale",
+            updatedAt: at(3),
+        });
+
+        // Removing the directory leaves the registration and the ref behind, as a deleted worktree does.
+        rmSync(stale, { recursive: true, force: true });
+        assert.notEqual(git(repo, "rev-parse", "--verify", "refs/heads/feat/stale"), "");
+
+        const staleRef = buildL1(store, paths, { projectId, branch: "main" });
+        assert.deepEqual(entryTitles(staleRef.text), ["Live work", "Main work"]);
+        assert.ok(!staleRef.text.includes("Stale work"));
+
+        git(repo, "worktree", "prune");
+        git(repo, "branch", "-D", "feat/stale");
+        const deletedRef = buildL1(store, paths, { projectId, branch: "main" });
+
+        assert.deepEqual(entryTitles(deletedRef.text), ["Live work", "Main work"]);
+        assert.ok(!deletedRef.text.includes("Stale work"));
+    });
+
+    it("leaves out a locked branch whose worktree directory was replaced", () => {
+        const locked = addWorktree("feat/locked");
+        git(repo, "worktree", "lock", locked);
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+        add({
+            id: "i-locked",
+            kind: "working_state",
+            title: "Locked work",
+            body: "Locked.",
+            branch: "feat/locked",
+            updatedAt: at(2),
+        });
+
+        // Git keeps a locked registration when its directory is gone. A new empty directory at the
+        // old path must not turn the stale registration back into a checked-out branch.
+        rmSync(locked, { recursive: true, force: true });
+        mkdirSync(locked);
+        const registration = git(repo, "worktree", "list", "--porcelain");
+        assert.ok(registration.includes("branch refs/heads/feat/locked"));
+        assert.match(registration, /^locked$/mu);
+        assert.doesNotMatch(registration, /^prunable/mu);
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+
+        assert.deepEqual(entryTitles(result.text), ["Main work"]);
+        assert.ok(!result.text.includes("Locked work"));
+    });
+
+    it("keeps the primary branch visible when the git dir is separate", () => {
+        const checkout = createRepo(join(root, `separate-${repos}`));
+        const metadata = join(root, `git-dir-${repos}`);
+        git(checkout, "init", "--quiet", `--separate-git-dir=${metadata}`);
+        assert.equal(
+            git(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+            metadata,
+        );
+        const resolver = new ProjectResolver(store);
+        const resolution = resolver.resolve(checkout);
+        assert.ok(resolution);
+        addItem(store, {
+            projectId: resolution.projectId,
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+
+        const result = assembleL1(store, paths, resolver, checkout, { sessionId: "s1" });
+
+        assert.equal(result.branch, "main");
+        assert.deepEqual(entryTitles(result.text), ["Main work"]);
+    });
+
+    it("keeps a discovered separate git dir primary visible from its worktrees", () => {
+        const primary = createRepo(join(root, `primary-${repos}`));
+        const metadata = join(root, `git-dir-${repos}`);
+        git(primary, "init", "--quiet", `--separate-git-dir=${metadata}`);
+        const linked = join(root, `linked-${repos}`);
+        git(primary, "worktree", "add", "--quiet", "-b", "feat/linked", linked, "main");
+
+        // The project is first discovered through the linked checkout.
+        const resolver = new ProjectResolver(store);
+        const first = resolver.resolve(linked);
+        assert.ok(first);
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Linked work",
+            body: "Linked.",
+            branch: "feat/linked",
+            updatedAt: at(2),
+        });
+
+        const fromPrimary = assembleL1(store, paths, resolver, primary, { sessionId: "s1" });
+        assert.equal(fromPrimary.branch, "main");
+        assert.deepEqual(entryTitles(fromPrimary.text), ["Linked work", "Main work"]);
+
+        const back = assembleL1(store, paths, new ProjectResolver(store), linked, {
+            sessionId: "s2",
+        });
+        assert.equal(back.branch, "feat/linked");
+        assert.deepEqual(entryTitles(back.text), ["Linked work", "Main work"]);
+
+        rmSync(primary, { recursive: true, force: true });
+        const after = assembleL1(store, paths, new ProjectResolver(store), linked, {
+            sessionId: "s3",
+        });
+        assert.equal(after.branch, "feat/linked");
+        assert.deepEqual(entryTitles(after.text), ["Linked work"]);
+    });
+
+    it("ignores a historical worktree path reused by another repository", () => {
+        const primary = createRepo(join(root, `primary-${repos}`));
+        const linked = join(root, `linked-${repos}`);
+        git(primary, "worktree", "add", "--quiet", "-b", "feat/old", linked, "main");
+        const resolver = new ProjectResolver(store);
+        const first = resolver.resolve(linked);
+        assert.ok(first);
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Old link work",
+            body: "Old.",
+            branch: "feat/old",
+            updatedAt: at(2),
+        });
+        addItem(store, {
+            projectId: first.projectId,
+            kind: "working_state",
+            title: "Primary work",
+            body: "Now.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+
+        git(primary, "worktree", "lock", linked);
+        rmSync(linked, { recursive: true, force: true });
+        // The old worktree pathname now names an unrelated repository on the same branch.
+        mkdirSync(linked);
+        git(linked, "init", "--quiet", "--initial-branch=feat/old");
+        writeFileSync(join(linked, "README.md"), "# unrelated\n");
+        git(linked, "add", "-A");
+        git(linked, "commit", "--quiet", "-m", "unrelated");
+        assert.equal(git(linked, "symbolic-ref", "--short", "HEAD"), "feat/old");
+
+        const result = assembleL1(store, paths, resolver, primary, { sessionId: "s1" });
+
+        assert.equal(result.branch, "main");
+        assert.deepEqual(entryTitles(result.text), ["Primary work"]);
+        assert.ok(!result.text.includes("Old link work"));
+    });
+
+    it("raises an error when a cached project cannot read worktrees or refs", () => {
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Main.",
+            branch: "main",
+            updatedAt: at(1),
+        });
+        const resolver = new ProjectResolver(store);
+        assert.ok(resolver.resolve(repo));
+        const baseline = assembleL1(store, paths, resolver, repo, { sessionId: "s1" });
+        assert.ok(baseline.text.includes("Main work"));
+
+        const bin = join(root, `git-bin-${repos}`);
+        mkdirSync(bin);
+        const realGit = execFileSync("sh", ["-c", "command -v git"], {
+            encoding: "utf8",
+        }).trim();
+        const savedPath = process.env.PATH;
+        try {
+            for (const query of ["worktree list", "for-each-ref"]) {
+                installFailingGit(bin, realGit, query);
+                process.env.PATH = `${bin}:${savedPath ?? ""}`;
+
+                assert.throws(
+                    () => assembleL1(store, paths, resolver, repo, { sessionId: "s1" }),
+                    Error,
+                    `a failed ${query} query must not look like a branch without work`,
+                );
+            }
+        } finally {
+            if (savedPath === undefined) delete process.env.PATH;
+            else process.env.PATH = savedPath;
+        }
+    });
+});
+
+describe("MemoryService.l1 full view", () => {
+    /** Ten recent entries and two older ones; the long title makes the complete L1 overflow. */
+    function seedOverflow(store: Store, projectId: string): void {
+        for (let i = 0; i < 10; i++) {
+            addItem(store, {
                 projectId,
                 kind: "preference",
-                title: `Pref ${n}`,
-                body: "y".repeat(400),
+                title: `Recent${i}`,
+                body: `Fact ${i}.`,
+                updatedAt: at(10 + i),
             });
-            putItem(store, item);
-            if (!stableL1Size(store, bigPaths, projectId).fits) {
-                store.run("DELETE FROM items WHERE id = ?", item.id);
-                return;
+        }
+        addItem(store, {
+            projectId,
+            kind: "preference",
+            title: "Older",
+            body: "Older.",
+            updatedAt: at(1),
+        });
+        addItem(store, {
+            projectId,
+            kind: "preference",
+            title: `LongNote${"b".repeat(L1_MAX_BYTES)}`,
+            body: "Long.",
+            updatedAt: at(0),
+        });
+    }
+
+    it("writes the complete project view and links to it when the preview overflows", async () => {
+        const env = await createMemoryEnv();
+        try {
+            const projectRepo = createRepo(env.folder("app"));
+            const resolution = env.service.resolver.resolve(projectRepo);
+            assert.ok(resolution);
+            const other = env.service.resolver.resolve(createRepo(env.folder("other")));
+            assert.ok(other);
+            addItem(env.store, {
+                projectId: other.projectId,
+                kind: "preference",
+                title: "OtherProjectMarker",
+                body: "Other.",
+                updatedAt: at(0),
+            });
+            seedOverflow(env.store, resolution.projectId);
+
+            const result = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+
+            const fullView = join(
+                projectViewPaths(env.service.paths, resolution.projectId).root,
+                "l1.md",
+            );
+            assert.equal(result.overBudget, true);
+            assert.ok(
+                result.text.includes(
+                    `The full startup memory is at [this location](<${fullView}>).`,
+                ),
+            );
+            assert.ok(existsSync(fullView));
+            const complete = readFileSync(fullView, "utf8");
+            assert.ok(complete.includes("Older"));
+            assert.ok(complete.includes("LongNote"));
+            assert.ok(!complete.includes("OtherProjectMarker"));
+            assert.ok(!complete.includes("The full startup memory is at"));
+            assert.equal(entryTitles(result.text).length, 10);
+            assert.equal(entryTitles(complete).length, 12);
+            assert.ok(!result.text.includes("LongNote"));
+            // Every page that the preview links points at a file of the new generation.
+            for (const target of [...result.text.matchAll(/\]\(<([^>]+)>\)/gu)].map(
+                (match) => match[1],
+            )) {
+                assert.ok(target && existsSync(target), `missing link target ${target}`);
             }
+        } finally {
+            env.cleanup();
         }
-        assert.fail("the stable part never reached its limit");
-    }
-
-    it("keeps a full stable part and ten of eleven sessions inside the budget with a long home", () => {
-        const bigPaths = memoryPaths(homeOfLength(435));
-        fillStable(bigPaths);
-        addRecent(11, bigPaths);
-
-        const l1 = assembleL1(store, bigPaths, resolver, repo, { sessionId: "z".repeat(36) });
-
-        assert.ok(l1.bytes <= L1_MAX_BYTES);
-        assert.ok(l1.lines <= L1_MAX_LINES);
-        assert.equal(l1.overBudget, false);
-        assert.equal(l1.text.split("\n").filter((line) => line.startsWith("- claude ")).length, 10);
-        assert.ok(l1.text.includes("- 1 more. Use transcript_search to find them."));
     });
 
-    function recentLines(text: string): string[] {
-        return text.split("\n").filter((line) => line.startsWith("- claude "));
-    }
+    it("writes l1-project.md with the project-wide state when no branch is checked out", async () => {
+        const env = await createMemoryEnv();
+        try {
+            const projectRepo = createRepo(env.folder("app"));
+            const resolution = env.service.resolver.resolve(projectRepo);
+            assert.ok(resolution);
+            addItem(env.store, {
+                projectId: resolution.projectId,
+                kind: "working_state",
+                title: "ProjectWideState",
+                body: "Wide.",
+                branch: null,
+                updatedAt: at(50),
+            });
+            addItem(env.store, {
+                projectId: resolution.projectId,
+                kind: "working_state",
+                title: "MainBranchState",
+                body: "Main.",
+                branch: "main",
+                updatedAt: at(40),
+            });
+            seedOverflow(env.store, resolution.projectId);
+            git(projectRepo, "checkout", "--quiet", "--detach");
 
-    /** Add small preferences until fewer than `shown` recent sessions are listed. */
-    function squeezeUntilFewerThan(shown: number, bigPaths: MemoryPaths) {
-        let l1 = assembleL1(store, bigPaths, resolver, repo);
-        for (let n = 0; n < 400 && recentLines(l1.text).length >= shown; n++) {
-            add({ kind: "preference", title: `Fill ${n}`, body: "q".repeat(8) });
-            l1 = assembleL1(store, bigPaths, resolver, repo);
+            const result = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+
+            const fullView = join(
+                projectViewPaths(env.service.paths, resolution.projectId).root,
+                "l1-project.md",
+            );
+            assert.equal(result.branch, null);
+            assert.equal(result.overBudget, true);
+            assert.ok(existsSync(fullView));
+            assert.ok(result.text.includes("ProjectWideState"));
+            assert.ok(!result.text.includes("MainBranchState"));
+            assert.ok(!result.text.includes("LongNote"));
+            assert.ok(result.text.includes(`(<${fullView}>)`));
+            const complete = readFileSync(fullView, "utf8");
+            assert.ok(complete.includes("ProjectWideState"));
+            assert.ok(!complete.includes("MainBranchState"));
+            assert.ok(complete.includes("LongNote"));
+            assert.equal(entryTitles(complete).length, 13);
+        } finally {
+            env.cleanup();
         }
-        return l1;
-    }
-
-    it("cuts the recent list to what fits, counts the rest, and keeps stable part and guidance", () => {
-        const bigPaths = memoryPaths(homeOfLength(435));
-        fillStable(bigPaths);
-        addRecent(11, bigPaths);
-
-        const l1 = squeezeUntilFewerThan(10, bigPaths);
-
-        const listed = recentLines(l1.text);
-        const counted = l1.text.match(/^- (\d+) more\. Use transcript_search to find them\.$/mu);
-        assert.ok(listed.length > 0 && listed.length < 10);
-        assert.ok(counted);
-        assert.equal(listed.length + Number(counted[1]), 11);
-        assert.ok(l1.text.includes("## How to use this memory"));
-        const stored = listItems(store, { kind: ["preference"], status: ["active"] }).length;
-        assert.equal(l1.text.match(/^- (Pref|Fill) \d+/gmu)?.length, stored);
-        assert.ok(l1.bytes <= L1_MAX_BYTES && l1.lines <= L1_MAX_LINES);
-        assert.equal(l1.overBudget, false);
     });
 
-    it("says `N sessions` when none fits and keeps the stable part and guidance whole", () => {
-        addRecent(2, paths);
+    it("projects a newly discovered repo whose fitting L1 follows a Global Memory projection", async () => {
+        const env = await createMemoryEnv();
+        try {
+            addItem(env.store, {
+                scope: "global",
+                kind: "preference",
+                title: "GlobalRule",
+                body: "Rule.",
+                updatedAt: at(1),
+            });
+            env.service.regenerate();
+            const globalIndex = globalViewPaths(env.service.paths).index;
+            assert.ok(existsSync(globalIndex));
 
-        const l1 = squeezeUntilFewerThan(1, paths);
+            const projectRepo = createRepo(env.folder("app"));
+            const result = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
 
-        assert.equal(recentLines(l1.text).length, 0);
-        assert.ok(l1.text.includes("- 2 sessions. Use transcript_search to find them."));
-        assert.ok(l1.text.includes("## How to use this memory"));
-        const stored = listItems(store, { kind: ["preference"], status: ["active"] }).length;
-        assert.equal(l1.text.match(/^- Fill \d+/gmu)?.length, stored);
-        assert.equal(l1.overBudget, false);
-    });
-
-    it("is over budget only when the stable part and the guidance alone are over it", () => {
-        add({ kind: "preference", title: "Huge", body: "w".repeat(L1_MAX_BYTES) });
-        addRecent(2, paths);
-
-        const l1 = assembleL1(store, paths, resolver, repo);
-
-        assert.equal(l1.overBudget, true);
-        assert.ok(l1.text.includes("- Huge\n  www"));
-        assert.ok(l1.text.includes("## How to use this memory"));
-        assert.ok(!l1.text.includes("## Recent sessions not yet in memory"));
+            assert.ok(result.projectId);
+            const view = projectViewPaths(env.service.paths, result.projectId);
+            assert.equal(result.overBudget, false);
+            assert.ok(!result.text.includes("The full startup memory is at"));
+            assert.ok(existsSync(view.index));
+            const globalMemory = readFileSync(globalIndex, "utf8");
+            assert.ok(globalMemory.includes(`projects/${result.projectId}/index|app`));
+        } finally {
+            env.cleanup();
+        }
     });
 });
