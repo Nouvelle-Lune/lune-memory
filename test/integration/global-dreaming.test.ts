@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { runGlobalPass } from "../../src/dreaming/global.ts";
 import { createDreamingModel } from "../../src/dreaming/model.ts";
+import { stableL1Sections } from "../../src/memory/l1.ts";
 import { revertRun } from "../../src/memory/revert.ts";
 import { getItem, listItems, startRun } from "../../src/store/rows.ts";
 import {
@@ -17,12 +18,32 @@ import {
 
 const TITLE = "Answer in English";
 
+/** Event source of the user statement that `seedPreference` creates. */
+function preferenceEvent(id: string) {
+    return {
+        kind: "event" as const,
+        harness: "claude" as const,
+        sessionId: `sess-${id}`,
+        eventKey: `ev-${id}`,
+    };
+}
+
 /** A project preference with a user statement behind it. */
 function seedPreference(
     env: DreamEnv,
     id: string,
     projectId: string,
-    options: { general?: boolean; role?: "user" | "assistant"; title?: string } = {},
+    options: {
+        general?: boolean;
+        role?: "user" | "assistant";
+        title?: string;
+        /** The user statement behind the preference. */
+        statement?: string;
+        /** The stored body of the preference. */
+        body?: string;
+        /** A global preference that this project preference is an exception to. */
+        exceptionTo?: string;
+    } = {},
 ): void {
     if (!env.store.get("SELECT 1 AS n FROM projects WHERE id = ?", projectId)) {
         env.addProject(projectId, `Project ${projectId}`);
@@ -33,7 +54,7 @@ function seedPreference(
         events: [
             {
                 role: options.role ?? "user",
-                text: "Always answer in English.",
+                text: options.statement ?? "Always answer in English.",
                 key: `ev-${id}`,
                 processed: true,
             },
@@ -44,11 +65,14 @@ function seedPreference(
         id,
         kind: "preference",
         title: options.title ?? TITLE,
-        body: "Reply in English in every project.",
+        body: options.body ?? "Reply in English in every project.",
         projectId,
         general: options.general ?? false,
         sources: [
-            { kind: "event", harness: "claude", sessionId: `sess-${id}`, eventKey: `ev-${id}` },
+            preferenceEvent(id),
+            ...(options.exceptionTo
+                ? [{ kind: "item" as const, itemId: options.exceptionTo }]
+                : []),
         ],
     });
 }
@@ -509,4 +533,301 @@ test("a repeated promotion of the same evidence and text in Global Memory is rej
     assert.equal(second.global?.counts.promoted, 0);
     assert.equal(second.global?.counts.rejected, 1);
     assert.equal(listItems(env.store, { scope: "global", kind: ["preference"] }).length, 1);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Preference scope
+
+/** Organizer update that may also carry the preference scope. */
+const updatePreference = (id: string, extra: Record<string, unknown> = {}) => ({
+    op: "update",
+    id,
+    title: null,
+    body: null,
+    evidence: [],
+    from: [],
+    links: [],
+    ...extra,
+});
+
+/** Analyzer candidate for a preference that the user states across projects. */
+function generalCandidate(evidence: string[] = ["e1"], updates: string | null = null) {
+    return {
+        kind: "preference",
+        title: TITLE,
+        body: "Reply in English in every project.",
+        trust: "user",
+        general: true,
+        evidence,
+        updates,
+    };
+}
+
+/** A preference from the first event of session `s1`, whose second event is still new. */
+function seedScopedPreference(env: DreamEnv, text: string, general = false): void {
+    env.addProject("p1", "One");
+    env.addSession({
+        id: "s1",
+        projectId: "p1",
+        revision: 2,
+        processedRevision: 1,
+        events: [
+            { role: "user", text: "Answer in English.", key: "s1-k1", processed: true },
+            { role: "user", text },
+        ],
+    });
+    env.addItem({
+        id: "pref1",
+        kind: "preference",
+        title: TITLE,
+        body: "Reply in English.",
+        projectId: "p1",
+        general,
+        sources: [{ kind: "event", harness: "claude", sessionId: "s1", eventKey: "s1-k1" }],
+    });
+}
+
+test("an organizer update that widens a preference lets the global pass promote it in one project", async (t) => {
+    const env = createDreamEnv(t);
+    seedPreference(env, "pref1", "p1", {
+        statement: "In this project, always answer in English.",
+        body: "Reply in English in this project.",
+    });
+    env.addSession({
+        id: "s1",
+        projectId: "p1",
+        events: [{ role: "user", text: "From now on, answer in English in every project." }],
+    });
+    let scopeAtPromotion: boolean | undefined;
+    let bodyAtPromotion: string | undefined;
+    env.route({
+        analyzer: analyzerReply([generalCandidate()]),
+        organizer: {
+            summary: "widen the scope",
+            ops: [
+                updatePreference("pref1", {
+                    general: true,
+                    body: "Reply in English in every project.",
+                    evidence: ["s1.c1"],
+                }),
+            ],
+        },
+        global: () => {
+            const updated = getItem(env.store, "pref1");
+            scopeAtPromotion = updated?.general;
+            bodyAtPromotion = updated?.body;
+            return { summary: "promoted", ops: [promote(["pref1"])] };
+        },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(scopeAtPromotion, true);
+    assert.equal(bodyAtPromotion, "Reply in English in every project.");
+    assert.equal(summary.projects[0]?.counts?.updated, 1);
+    assert.equal(summary.global?.counts?.promoted, 1);
+    const globals = listItems(env.store, { scope: "global", kind: ["preference"] });
+    assert.equal(globals.length, 1);
+    assert.equal(globals[0]?.general, true);
+    assert.equal(globals[0]?.body, "Reply in English everywhere.");
+    assert.equal(getItem(env.store, "pref1")?.status, "retired");
+});
+
+test("an omitted scope follows a cited general candidate that updates the same preference", async (t) => {
+    const env = createDreamEnv(t);
+    seedScopedPreference(env, "From now on, answer in English in every project.");
+    env.route({
+        analyzer: analyzerReply([generalCandidate(["e2"], "pref1")]),
+        organizer: {
+            summary: "the candidate sets the scope",
+            ops: [
+                updatePreference("pref1", {
+                    body: "Reply in English in every project.",
+                    evidence: ["s1.c1"],
+                }),
+            ],
+        },
+        global: { summary: "", ops: [] },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(getItem(env.store, "pref1")?.general, true);
+    assert.equal(summary.projects[0]?.counts?.updated, 1);
+});
+
+test("an update without a general candidate leaves the scope unchanged", async (t) => {
+    const env = createDreamEnv(t);
+    seedScopedPreference(env, "Answer in English, also in this project.", true);
+    env.route({
+        analyzer: analyzerReply([
+            {
+                kind: "preference",
+                title: TITLE,
+                body: "Reply in English.",
+                trust: "user",
+                general: false,
+                evidence: ["e2"],
+                updates: "pref1",
+            },
+        ]),
+        organizer: {
+            summary: "reword the preference",
+            ops: [
+                updatePreference("pref1", {
+                    body: "Reply in English here.",
+                    evidence: ["s1.c1"],
+                }),
+            ],
+        },
+        global: { summary: "", ops: [] },
+    });
+
+    const summary = await env.pass();
+
+    const preference = getItem(env.store, "pref1");
+    assert.equal(preference?.general, true);
+    assert.equal(preference?.body, "Reply in English here.");
+    assert.equal(summary.projects[0]?.counts?.updated, 1);
+});
+
+test("an explicit false narrows a general preference even when a cited general candidate widens it", async (t) => {
+    const env = createDreamEnv(t);
+    seedScopedPreference(env, "Keep answering in English.", true);
+    env.route({
+        analyzer: analyzerReply([generalCandidate(["e2"], "pref1")]),
+        organizer: {
+            summary: "narrow the scope",
+            ops: [updatePreference("pref1", { general: false, evidence: ["s1.c1"] })],
+        },
+        global: { summary: "promote anyway", ops: [promote(["pref1"])] },
+    });
+
+    const summary = await env.pass();
+
+    const preference = getItem(env.store, "pref1");
+    assert.equal(preference?.general, false);
+    assert.equal(preference?.status, "active");
+    assert.equal(summary.projects[0]?.counts?.updated, 1);
+    assert.equal(summary.global?.counts?.promoted, 0);
+    assert.equal(summary.global?.counts?.rejected, 1);
+    assert.equal(listItems(env.store, { scope: "global" }).length, 0);
+});
+
+test("an update with only inherited user evidence cannot widen a preference", async (t) => {
+    const env = createDreamEnv(t);
+    // The preference's own statement supports it, but this update cites no evidence.
+    seedPreference(env, "pref1", "p1", {
+        statement: "In this project, always answer in English.",
+        body: "Reply in English in this project.",
+    });
+    env.addSession({
+        id: "s1",
+        projectId: "p1",
+        events: [{ role: "user", text: "Keep answering in English here." }],
+    });
+    env.route({
+        analyzer: analyzerReply([]),
+        organizer: {
+            summary: "widen from old sources",
+            ops: [
+                updatePreference("pref1", {
+                    general: true,
+                    body: "Reply in English in every project.",
+                }),
+            ],
+        },
+        global: { summary: "", ops: [] },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "ok");
+    assert.equal(summary.projects[0]?.counts?.rejected, 1);
+    assert.equal(summary.projects[0]?.counts?.updated, 0);
+    const preference = getItem(env.store, "pref1");
+    assert.equal(preference?.general, false);
+    assert.equal(preference?.body, "Reply in English in this project.");
+    assert.equal(preference?.status, "active");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Global update evidence
+
+test("a global update keeps the project exception it cites and adds its statement to the global sources", async (t) => {
+    const env = createDreamEnv(t);
+    const exceptionTitle = "Answer in Chinese in this project";
+    const globalSource = {
+        kind: "event" as const,
+        harness: "claude" as const,
+        sessionId: "outside",
+        eventKey: "outside-k1",
+    };
+    env.addSession({
+        id: "outside",
+        processedRevision: 1,
+        events: [
+            { role: "user", text: "Always answer in English.", key: "outside-k1", processed: true },
+        ],
+    });
+    env.addItem({
+        id: "g-english",
+        scope: "global",
+        projectId: null,
+        kind: "preference",
+        title: TITLE,
+        body: "Reply in English in every project.",
+        general: true,
+        sources: [globalSource],
+    });
+    seedPreference(env, "pref1", "p1", {
+        title: exceptionTitle,
+        statement: "In this project, reply in Chinese.",
+        body: "Reply in Chinese in this project.",
+        exceptionTo: "g-english",
+    });
+    env.addSession({
+        id: "loose",
+        events: [{ role: "user", text: "In every project, answer in English in short sentences." }],
+    });
+    const before = getItem(env.store, "pref1");
+    const newBody = "Reply in English in every project, in short sentences.";
+    env.route({
+        analyzer: analyzerReply([generalCandidate()]),
+        global: {
+            summary: "rewrite the global preference",
+            ops: [
+                {
+                    op: "update",
+                    id: "g-english",
+                    title: null,
+                    body: newBody,
+                    from: ["pref1"],
+                    evidence: ["s1.c1"],
+                },
+            ],
+        },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.global?.counts.updated, 1);
+    const global = getItem(env.store, "g-english");
+    assert.equal(global?.body, newBody);
+    const cited = preferenceEvent("pref1");
+    assert.equal(
+        global?.sources.some(
+            (source) =>
+                source.kind === "event" &&
+                source.sessionId === cited.sessionId &&
+                source.eventKey === cited.eventKey,
+        ),
+        true,
+    );
+    const after = getItem(env.store, "pref1");
+    assert.equal(after?.status, "active");
+    assert.deepEqual(after?.sources, before?.sources);
+    const l1 = stableL1Sections(env.store, env.paths, "p1", null).join("\n");
+    assert.ok(l1.includes(exceptionTitle));
+    assert.match(l1, /Exception in this project to the global preference: Answer in English\./u);
 });

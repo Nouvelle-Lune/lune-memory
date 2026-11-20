@@ -134,7 +134,8 @@ export function itemLine(item: Item, bodyChars: number, review = false): string 
     const branch = item.branch ? ` (branch ${item.branch})` : "";
     const body = bodyChars > 0 ? ` ${excerpt(item.body, bodyChars)}` : "";
     const note = review ? " Review: some of its evidence was removed or left the active path." : "";
-    return `- [${item.id}] ${item.kind}${branch}, trust ${item.trust}, ${item.status}: ${item.title}.${body}${note}`;
+    const scope = item.kind === "preference" && item.general ? ", general" : "";
+    return `- [${item.id}] ${item.kind}${branch}, trust ${item.trust}, ${item.status}${scope}: ${item.title}.${body}${note}`;
 }
 
 /** Labels of the snapshot events: `e1`, `e2` and so on, in session order. */

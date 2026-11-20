@@ -34,5 +34,6 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Global pass retries.** Stop a failing global pass after `maxAttempts` failures in a row, until a project preference changes or new results arrive. A manual pass ignores the limit.
 - **Native session provenance and history.** Recognize quoted memory paths and Claude shell reads, and preserve earlier evidence when unknown text or tool-result content fails import. Honor Codex injected-instruction and subagent markers, restore Claude compaction's preserved context, and roll back Codex tasks as complete turns.
 - **Retry failed imports.** Retry files with an import error on the next scan even when their size, modification time and content are unchanged. Sessions can recover after a parser fix without editing their native files.
+- **Preference scope and global updates.** Dreaming saves the new scope of an existing preference when an update cites a live user statement. A project preference can then become eligible for global promotion. Updating a global preference preserves the project preferences cited as evidence, including project exceptions.
 
 [Unreleased]: https://github.com/Nouvelle-Lune/lune-pi/commits/dev/packages/lune-memory
