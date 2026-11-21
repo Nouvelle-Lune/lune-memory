@@ -119,7 +119,7 @@ function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride
         thinkingLevelMap: override.thinkingLevelMap
             ? { ...model.thinkingLevelMap, ...override.thinkingLevelMap }
             : model.thinkingLevelMap,
-        input: (override.input as ("text" | "image")[] | undefined) ?? model.input,
+        input: override.input ?? model.input,
         inputLimits: mergeInputLimits(model.inputLimits, override.inputLimits),
         cost: override.cost
             ? {
@@ -172,7 +172,7 @@ function modelFromJson(
         baseUrl: normalizeBaseUrl(baseUrl),
         reasoning: definition.reasoning ?? false,
         thinkingLevelMap: definition.thinkingLevelMap,
-        input: (definition.input ?? ["text"]) as ("text" | "image")[],
+        input: definition.input ?? ["text"],
         inputLimits: definition.inputLimits,
         cost: definition.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         promptCache: definition.promptCache,

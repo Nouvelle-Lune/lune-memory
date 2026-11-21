@@ -4,13 +4,21 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 
-import { ProviderCompatSchema } from "@earendil-works/pi-ai/providers/compat-schema";
 import {
-    ModelCostSchema,
-    ModelInputLimitsSchema,
-    ModelInputModalitySchema,
-    ModelPromptCacheSchema,
-    ThinkingLevelMapSchema,
+    ProviderCompatSchema as ProviderCompatJsonSchema,
+    type ProviderCompat,
+} from "@earendil-works/pi-ai/providers/compat-schema";
+import {
+    ModelCostSchema as ModelCostJsonSchema,
+    ModelInputLimitsSchema as ModelInputLimitsJsonSchema,
+    ModelInputModalitySchema as ModelInputModalityJsonSchema,
+    ModelPromptCacheSchema as ModelPromptCacheJsonSchema,
+    ThinkingLevelMapSchema as ThinkingLevelMapJsonSchema,
+    type ModelCost,
+    type ModelInputLimits,
+    type ModelInputModality,
+    type ModelPromptCache,
+    type ThinkingLevelMap,
 } from "@earendil-works/pi-ai/providers/model-schema";
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
@@ -18,6 +26,16 @@ import type { TLocalizedValidationError } from "typebox/error";
 
 import { MemoryOperationError } from "../../core/errors.ts";
 import { errorMessage, writeFileAtomic } from "../../core/util.ts";
+
+// Wrap Pi's JSON Schema values so TypeBox can infer their types in the config schema.
+const ProviderCompatSchema = Type.Unsafe<ProviderCompat>(ProviderCompatJsonSchema);
+const ModelCostSchema = Type.Unsafe<ModelCost>(ModelCostJsonSchema);
+const ModelInputLimitsSchema = Type.Unsafe<ModelInputLimits>(ModelInputLimitsJsonSchema);
+const ModelInputModalitySchema = Type.Unsafe<ModelInputModality>(ModelInputModalityJsonSchema);
+const ModelPromptCacheSchema = Type.Unsafe<ModelPromptCache>(ModelPromptCacheJsonSchema);
+const ThinkingLevelMapSchema = Type.Unsafe<ThinkingLevelMap>(ThinkingLevelMapJsonSchema);
+const { required: _required, ...partialModelCostJsonSchema } = ModelCostJsonSchema;
+const PartialModelCostSchema = Type.Unsafe<Partial<ModelCost>>(partialModelCostJsonSchema);
 
 const SamplingParamsSchema = Type.Record(Type.String(), Type.Unknown());
 const SamplingParamsByThinkingLevelSchema = Type.Object({
@@ -57,7 +75,7 @@ const ModelOverrideSchema = Type.Object({
     thinkingLevelMap: Type.Optional(ThinkingLevelMapSchema),
     input: Type.Optional(Type.Array(ModelInputModalitySchema)),
     inputLimits: Type.Optional(ModelInputLimitsSchema),
-    cost: Type.Optional(Type.Partial(ModelCostSchema)),
+    cost: Type.Optional(PartialModelCostSchema),
     promptCache: Type.Optional(ModelPromptCacheSchema),
     contextWindow: Type.Optional(PositiveTokenCountSchema),
     maxTokens: Type.Optional(PositiveTokenCountSchema),

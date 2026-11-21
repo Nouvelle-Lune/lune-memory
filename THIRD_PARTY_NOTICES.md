@@ -6,11 +6,11 @@ licensed under the MIT License. The adapted code reads and checks `models.json`,
 values and builds the providers of custom endpoints, so lune-memory reads the same file format
 as Pi.
 
-| File                                     | Adapted from                                    |
-| ---------------------------------------- | ----------------------------------------------- |
-| `src/dreaming/providers/models-json.ts`  | `src/core/model-config.ts`, `src/utils/json.ts` |
-| `src/dreaming/providers/config-value.ts` | `src/core/resolve-config-value.ts`              |
-| `src/dreaming/providers/compose.ts`      | `src/core/provider-composer.ts`                 |
+| File                                     | Adapted from                                                                 |
+| ---------------------------------------- | ---------------------------------------------------------------------------- |
+| `src/dreaming/providers/models-json.ts`  | `src/core/model-config.ts`, `src/core/pi-ai-schemas.ts`, `src/utils/json.ts` |
+| `src/dreaming/providers/config-value.ts` | `src/core/resolve-config-value.ts`                                           |
+| `src/dreaming/providers/compose.ts`      | `src/core/provider-composer.ts`                                              |
 
 The license of the upstream repository follows.
 
