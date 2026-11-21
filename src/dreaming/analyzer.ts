@@ -100,7 +100,7 @@ Rules:
 7. Notes. Provisional notes that agents wrote are listed with their ids. Review each one against the events: "keep" when the events support it, "correct" with a new title and body when the events show it is partly wrong, "retract" when the events show it is wrong or obsolete. A "keep" or a "correct" cites the events that support it as evidence. A note with no review, or with no evidence, stays provisional. For a global preference note, also extract a preference candidate with "general": true citing the supporting user statements only when their meaning supports the rule across projects.
 8. Judge the meaning and scope of the user's evidence in context, regardless of language or particular words. Set "general" to true only for a preference that the user states across projects; a project-specific instruction stays local. You decide whether statements support, change or retract the same preference. The backend checks provenance, citations and scope consistency, not natural-language meaning.
 9. Abandoned branches. Events marked "abandoned branch" are on a path that the user left, for example by going back in the conversation or by a retry. They do not show the current state, a decision or a preference. From them, extract only a lesson, a fact or a reference that is still true.
-10. Write in concise plain English. A title has at most 80 characters. A body says what and why in a few sentences.
+10. Write in concise plain English. Aim for titles of 80 characters or fewer, with a maximum of 200 characters. A body says what and why in a few sentences.
 
 Reply with one JSON object and nothing else:
 {
