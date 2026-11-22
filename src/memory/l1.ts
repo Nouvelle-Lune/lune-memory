@@ -30,7 +30,7 @@ export interface L1Result {
     text: string;
     lines: number;
     bytes: number;
-    /** Whether the complete L1 exceeds the startup budget. The returned text already fits. */
+    /** Whether the complete L1 exceeds the line or byte limit. The returned text fits. */
     overBudget: boolean;
     projectId: string | null;
     branch: string | null;
@@ -196,9 +196,10 @@ export function buildL1(
         options.announceSession === false ? null : options.sessionId,
     );
     const overBudget = !fits(renderL1([...header, ...entryBlocks(entries)]));
-    const fullView = overBudget
-        ? fullL1View(paths, projectId, branch === null, entries)
-        : undefined;
+    const fullView =
+        overBudget || entries.length > RECENT_LIMIT
+            ? fullL1View(paths, projectId, branch === null, entries)
+            : undefined;
     const notice = fullView
         ? `The full startup memory is at ${link("this location", fullView.path)}.`
         : "";

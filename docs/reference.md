@@ -323,11 +323,11 @@ If Git reports only an external metadata directory for the primary worktree, L1 
 configured or previously seen checkout path to verify the worktree. Opening a session in
 that checkout lets Lune Memory see its path.
 
-The injected text fits within 200 lines and 25 KiB, including the wrapper and any overflow
-link. L1 stops adding entries when the next one would exceed either limit. When the complete
-list exceeds either limit, L1 includes a link to the complete read-only Markdown list under
-`views/`. The API reports this condition in `overBudget`. Its `lines` and `bytes` fields
-measure the injected text. SQLite stores the memory and its evidence in full.
+The injected text fits within 200 lines and 25 KiB, including the wrapper and any link
+to the complete list. If the preview omits any eligible entry, L1 links to the complete
+read-only Markdown list under `views/`. The API sets `overBudget` when the complete text
+exceeds the line or byte limit. Its `lines` and `bytes` fields measure the injected text.
+Each L1 request uses the current active items. SQLite stores the memory and its evidence in full.
 
 The Project Index maps topics to wiki pages and lists links to its notes. The Global Memory
 index at `views/global/index.md` includes the global notes and a directory of other projects
