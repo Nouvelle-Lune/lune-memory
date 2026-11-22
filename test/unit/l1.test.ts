@@ -299,7 +299,7 @@ describe("buildL1", () => {
         assert.equal(result.overBudget, false);
     });
 
-    it("lists only the ten newest entries and adds no note while the complete L1 fits", () => {
+    it("lists the ten newest entries and links the complete view when older ones fit", () => {
         for (let i = 0; i < 12; i++) {
             const global = i % 2 === 1;
             add({
@@ -320,8 +320,18 @@ describe("buildL1", () => {
         assert.deepEqual(actual, expected);
         assert.ok(result.text.includes("(Global preference)"));
         assert.ok(result.text.includes("(Project preference)"));
+        // Only the entry count overflows here; the complete L1 stays inside the budget.
         assert.equal(result.overBudget, false);
-        assert.ok(!result.text.includes("The full startup memory is at"));
+        assert.ok(result.fullView, "a preview that omits entries links a complete view");
+        assert.ok(
+            result.text.includes(
+                `The full startup memory is at [this location](<${result.fullView.path}>).`,
+            ),
+        );
+        const expectedComplete = Array.from({ length: 12 }, (_, index) => `Entry ${11 - index}`);
+        assert.deepEqual(entryTitles(result.fullView.text), expectedComplete);
+        assert.ok(result.lines <= L1_MAX_LINES);
+        assert.ok(result.bytes <= L1_MAX_BYTES);
     });
 
     it("adds the project-wide Working State only when there is no current branch", () => {
@@ -449,7 +459,6 @@ describe("buildL1 budget", () => {
         const atLimit = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
 
         assert.equal(atLimit.overBudget, false);
-        assert.ok(!atLimit.text.includes("The full startup memory is at"));
 
         add({
             id: "i-over",
@@ -827,6 +836,19 @@ describe("MemoryService.l1 full view", () => {
         });
     }
 
+    /** Twelve short entries; only their count keeps the complete L1 from being the preview. */
+    function seedCountOverflow(store: Store, projectId: string): Item[] {
+        return Array.from({ length: 12 }, (_, index) =>
+            addItem(store, {
+                projectId,
+                kind: "preference",
+                title: `Counted${index}`,
+                body: `Fact ${index}.`,
+                updatedAt: at(index),
+            }),
+        );
+    }
+
     it("writes the complete project view and links to it when the preview overflows", async () => {
         const env = await createMemoryEnv();
         try {
@@ -871,6 +893,44 @@ describe("MemoryService.l1 full view", () => {
             )) {
                 assert.ok(target && existsSync(target), `missing link target ${target}`);
             }
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it("links the complete project view and refreshes it when only the entry count overflows", async () => {
+        const env = await createMemoryEnv();
+        try {
+            const projectRepo = createRepo(env.folder("app"));
+            const resolution = env.service.resolver.resolve(projectRepo);
+            assert.ok(resolution);
+            const items = seedCountOverflow(env.store, resolution.projectId);
+            const fullView = join(
+                projectViewPaths(env.service.paths, resolution.projectId).root,
+                "l1.md",
+            );
+            const first = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+
+            assert.equal(first.overBudget, false);
+            assert.ok(first.text.includes(`(<${fullView}>)`));
+            assert.ok(existsSync(fullView));
+            const completeTitles = entryTitles(readFileSync(fullView, "utf8"));
+            assert.ok(completeTitles.includes("Counted1"));
+            assert.ok(completeTitles.includes("Counted0"));
+            const previewTitles = entryTitles(first.text);
+            assert.ok(!previewTitles.includes("Counted1"));
+            assert.ok(!previewTitles.includes("Counted0"));
+
+            putItem(env.store, { ...items[10]!, title: "CountedTenRevised" });
+            putItem(env.store, { ...items[11]!, status: "retired" });
+            const second = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+
+            // Eleven entries stay active, so the preview still omits one and links the complete view.
+            assert.ok(second.text.includes(`(<${fullView}>)`));
+            const refreshedTitles = entryTitles(readFileSync(fullView, "utf8"));
+            assert.ok(refreshedTitles.includes("CountedTenRevised"));
+            assert.ok(!refreshedTitles.includes("Counted11"));
+            assert.equal(refreshedTitles.length, 11);
         } finally {
             env.cleanup();
         }
