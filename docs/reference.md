@@ -315,9 +315,10 @@ A file that did not change is not imported again.
 L1 starts with links to the project index and Global Memory. It lists up to 10 active memory
 items in descending order of `updated_at`. Eligible items include global and current-project
 preferences, working states of branches checked out in live worktrees, and project-wide
-working states when the session has no current branch. Each entry gives the title, scope, a
-one-sentence excerpt and a link to the item. Entries with `tool` or `inference` trust show
-that label, and a project exception names its global preference.
+working states when the session has no current branch. Consecutive entries with the same
+scope and kind share a heading. Each entry shows its title and a one-sentence excerpt. Entries
+with `tool` or `inference` trust show that label, and a project exception names its global
+preference. To read an individual entry, look up its title in the linked project or global index.
 
 If Git reports only an external metadata directory for the primary worktree, L1 uses the
 configured or previously seen checkout path to verify the worktree. Opening a session in
@@ -325,8 +326,9 @@ that checkout lets Lune Memory see its path.
 
 The injected text fits within 200 lines and 25 KiB, including the wrapper and any link
 to the complete list. If the preview omits any eligible entry, L1 links to the complete
-read-only Markdown list under `views/`. The API sets `overBudget` when the complete text
-exceeds the line or byte limit. Its `lines` and `bytes` fields measure the injected text.
+read-only Markdown list under `views/`, where each title links to its page. The API sets
+`overBudget` when all eligible entries in the startup format would exceed the line or byte
+limit. Its `lines` and `bytes` fields measure the injected text.
 Each L1 request uses the current active items. SQLite stores the memory and its evidence in full.
 
 The Project Index maps topics to wiki pages and lists links to its notes. The Global Memory
@@ -384,7 +386,9 @@ A session takes part in a pass when it has unprocessed events and no change for 
 1. Fixes a snapshot of each eligible session, up to `maxSessionsPerPass` sessions and
    `maxCharsPerSession` characters each. Other sessions wait for the next pass.
 2. Runs the Analyzer for each session, `concurrency` at a time. It sees the new events, a short
-   lead-in, the provisional notes of the session and up to 80 items of the project.
+   lead-in, any notes and earlier items to review, and up to 80 other project titles to help
+   it recognize duplicates. A user can state a preference or adopt a suggestion. The Analyzer
+   is asked to cite both the suggestion and its acceptance and preserve their scope.
 3. Runs the Organizer for each project. It sees up to 300 items and the Analyzer results and
    returns item changes and wiki pages. The backend checks each change and its evidence.
 4. Runs the global pass. It keeps up to 400 preferences that apply in every project.

@@ -459,13 +459,7 @@ function writeScope(
             ? checkedOutBranches(projectGitRoots(store, project.id))
             : new Set<string>();
     for (const projectWide of project ? [false, true] : [true]) {
-        const entries = l1Entries(
-            paths,
-            extra.globalPrefs,
-            project ? items : [],
-            branches,
-            projectWide,
-        );
+        const entries = l1Entries(extra.globalPrefs, project ? items : [], branches, projectWide);
         const full = fullL1View(paths, project?.id ?? null, projectWide, entries);
         writeFileAtomic(join(root, basename(full.path)), full.text, FILE_MODE);
         files++;
