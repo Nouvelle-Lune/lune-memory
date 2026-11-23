@@ -95,13 +95,18 @@ export const ANALYZER_SYSTEM = [
     ].join("\n"),
 ].join("\n\n");
 
+export const EVENT_MARKERS = {
+    abandonedBranch: "abandoned branch",
+    outsideText: "outside text",
+} as const;
+
 export function eventHeader(label: string, entry: SnapshotEvent): string {
     const event = entry.event;
     const parts: string[] = [event.role];
     if (event.toolName) parts[0] = `${event.role} (${event.toolName})`;
     parts.push(entry.role === "memory" ? "memory, not citable" : entry.role);
-    if (!event.active) parts.push("abandoned branch");
-    if (event.untrusted) parts.push("outside text");
+    if (!event.active) parts.push(EVENT_MARKERS.abandonedBranch);
+    if (event.untrusted) parts.push(EVENT_MARKERS.outsideText);
     if (event.time) parts.push(event.time);
     return `[${label}] ${parts.join(", ")}:`;
 }
@@ -204,7 +209,7 @@ export function renderAnalyzerInput(
     const entries = [...labels.values()];
     if (entries.some((entry) => !entry.event.active)) {
         events.push(
-            "An event marked abandoned branch is on a conversation path the user left. Use it only for a lesson, fact or reference that still holds.",
+            `An event marked ${EVENT_MARKERS.abandonedBranch} is on a conversation path the user left. Use it only for a lesson, fact or reference that still holds.`,
         );
     }
     if (entries.some((entry) => entry.event.untrusted)) {

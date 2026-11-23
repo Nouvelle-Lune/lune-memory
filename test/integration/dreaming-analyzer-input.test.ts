@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { SourceRef } from "../../src/core/types.ts";
+import { EVENT_MARKERS } from "../../src/dreaming/analyzer.ts";
 import { getEvent, getSession } from "../../src/store/rows.ts";
 import {
     analyzerReply,
@@ -100,10 +101,16 @@ test("a complex session sends scoped item data and encloses outside evidence", a
     assert.ok(user.includes(`[${note.id}]`));
     assert.ok(user.includes(note.body));
 
-    assert.deepEqual(
-        [...user.matchAll(/^\[(e\d+)\]/gmu)].map((match) => match[1]),
-        ["e1", "e2", "e3", "e4"],
-    );
+    const eventTags = [...user.matchAll(/^\[(e\d+)\] ([^\n]+):$/gmu)].map(([, label, fields]) => {
+        assert.ok(fields);
+        return [label, ...fields.split(", ").slice(0, -1)];
+    });
+    assert.deepEqual(eventTags, [
+        ["e1", "user", "context"],
+        ["e2", "user", "new"],
+        ["e3", "tool_result", "new", EVENT_MARKERS.outsideText],
+        ["e4", "user", "new", EVENT_MARKERS.abandonedBranch],
+    ]);
     const lines = user.split("\n");
     assert.ok(lines.includes(context));
     assert.ok(lines.includes(abandoned));
