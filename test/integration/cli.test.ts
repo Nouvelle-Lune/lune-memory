@@ -259,8 +259,9 @@ describe("hook", () => {
             Buffer.byteLength(context) <= L1_MAX_BYTES,
             `${Buffer.byteLength(context)} bytes`,
         );
-        const itemLines = context.match(/^- \[Preference \d{3}\]/gmu) ?? [];
+        const itemLines = context.match(/^- Preference \d{3} —/gmu) ?? [];
         assert.equal(itemLines.length, 10, "the preview lists the 10 newest items");
+        assert.match(context, /^### Global preferences$/mu);
         assert.ok(context.includes("Preference 000"));
         assert.equal(context.includes("Preference 010"), false);
         const link = /The full startup memory is at \[this location\]\(<([^>]+)>\)\./u.exec(

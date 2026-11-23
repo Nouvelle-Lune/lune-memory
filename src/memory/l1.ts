@@ -2,13 +2,13 @@ import { join } from "node:path";
 
 import { globalViewPaths, projectViewPaths, type MemoryPaths } from "../core/paths.ts";
 import { MEMORY_CONTEXT_TAG, type Item } from "../core/types.ts";
-import { byteLength, firstSentence, lineCount } from "../core/util.ts";
+import { byteLength, firstSentence, lineCount, safeSegment } from "../core/util.ts";
 import { projectGitRoots } from "../dreaming/branches.ts";
 import { checkedOutBranches, gitCommonDirectory, type RepoInfo } from "../projects/git.ts";
 import type { ProjectResolver } from "../projects/resolver.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems } from "../store/rows.ts";
-import { itemViewPath } from "./view-items.ts";
+import { itemIndexAlias, itemViewPath } from "./view-items.ts";
 
 export const L1_MAX_LINES = 200;
 export const L1_MAX_BYTES = 25 * 1024;
@@ -45,19 +45,39 @@ interface BuiltL1 extends L1Result {
     fullView?: FullL1View;
 }
 
+interface L1Entry {
+    item: Item;
+    description: string;
+}
+
 function oneLine(text: string): string {
     return text.replace(/\s+/gu, " ").trim();
 }
 
-function link(label: string, path: string): string {
-    const title = oneLine(label).replace(/[\\[\]]/gu, "\\$&");
-    const target = path.replace(/[<>\r\n]/gu, encodeURIComponent);
-    return `[${title}](<${target}>)`;
+function markdownTitle(text: string): string {
+    return oneLine(text).replace(/[\\[\]]/gu, "\\$&");
 }
 
-function itemLine(paths: MemoryPaths, item: Item, globals: ReadonlyMap<string, Item>): string {
+function link(label: string, path: string): string {
+    const target = path.replace(/[<>\r\n]/gu, encodeURIComponent);
+    return `[${markdownTitle(label)}](<${target}>)`;
+}
+
+function entryDescription(item: Item, globals: ReadonlyMap<string, Item>): string {
+    const sentence = firstSentence(item.body);
+    if (item.scope !== "project" || item.kind !== "preference") return sentence;
+    const exceptions = item.sources.flatMap((source) => {
+        const preference = source.kind === "item" ? globals.get(source.itemId) : undefined;
+        return preference ? [oneLine(preference.title)] : [];
+    });
+    return exceptions.length
+        ? `${sentence}\n  Exception in this project to the global preference: ${exceptions.join(", ")}.`
+        : sentence;
+}
+
+function linkedEntry(paths: MemoryPaths, { item, description }: L1Entry): string {
     const path = itemViewPath(paths, item);
-    const title = path ? link(item.title, path) : oneLine(item.title);
+    const title = path ? link(item.title, path) : markdownTitle(item.title);
     const kind =
         item.kind === "working_state"
             ? item.branch
@@ -67,25 +87,43 @@ function itemLine(paths: MemoryPaths, item: Item, globals: ReadonlyMap<string, I
               ? "Global preference"
               : "Project preference";
     const trust = item.trust === "user" ? "" : `, trust ${item.trust}`;
-    const line = `- ${title} (${kind}${trust}) — ${firstSentence(item.body)}`;
-    if (item.scope !== "project" || item.kind !== "preference") return line;
-    const exceptions = item.sources.flatMap((source) => {
-        const preference = source.kind === "item" ? globals.get(source.itemId) : undefined;
-        return preference ? [oneLine(preference.title)] : [];
+    return `- ${title} (${kind}${trust}) — ${description}`;
+}
+
+function previewEntries(entries: readonly L1Entry[]): string[] {
+    const aliasCounts = new Map<string, number>();
+    for (const { item } of entries) {
+        const key = `${item.scope}:${itemIndexAlias(item)}`;
+        aliasCounts.set(key, (aliasCounts.get(key) ?? 0) + 1);
+    }
+    let previousGroup: string | undefined;
+    return entries.map(({ item, description }) => {
+        const group =
+            item.kind === "working_state"
+                ? item.branch
+                    ? `Working state on ${item.branch}`
+                    : "Working state"
+                : item.scope === "global"
+                  ? "Global preferences"
+                  : "Project preferences";
+        const heading = group === previousGroup ? "" : `### ${group}\n`;
+        previousGroup = group;
+        const trust = item.trust === "user" ? "" : ` (trust ${item.trust})`;
+        const title = markdownTitle(item.title);
+        const canFindByTitle =
+            title === itemIndexAlias(item) && aliasCounts.get(`${item.scope}:${title}`) === 1;
+        const id = canFindByTitle ? "" : ` (\`${safeSegment(item.id)}\`)`;
+        return `${heading}- ${title}${id}${trust} — ${description}`;
     });
-    return exceptions.length
-        ? `${line}\n  Exception in this project to the global preference: ${exceptions.join(", ")}.`
-        : line;
 }
 
 /** Both the preview and the complete view use the same entry order. */
 export function l1Entries(
-    paths: MemoryPaths,
     globals: ReadonlyMap<string, Item>,
     projectItems: readonly Item[],
     liveBranches: ReadonlySet<string>,
     projectWide: boolean,
-): string[] {
+): L1Entry[] {
     const eligible = projectItems.filter(
         (item) =>
             item.status === "active" &&
@@ -95,7 +133,7 @@ export function l1Entries(
     );
     return [...globals.values(), ...eligible]
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-        .map((item) => itemLine(paths, item, globals));
+        .map((item) => ({ item, description: entryDescription(item, globals) }));
 }
 
 function guidance(
@@ -135,13 +173,14 @@ export function fullL1View(
     paths: MemoryPaths,
     projectId: string | null,
     projectWide: boolean,
-    entries: readonly string[],
+    entries: readonly L1Entry[],
 ): FullL1View {
     const root = projectId ? projectViewPaths(paths, projectId).root : globalViewPaths(paths).root;
     const name = projectId && projectWide ? "l1-project.md" : "l1.md";
+    const lines = entries.map((entry) => linkedEntry(paths, entry));
     return {
         path: join(root, name),
-        text: [...guidance(paths, projectId), ...entryBlocks(entries), ""].join("\n"),
+        text: [...guidance(paths, projectId), ...entryBlocks(lines), ""].join("\n"),
     };
 }
 
@@ -189,13 +228,14 @@ export function buildL1(
               status: ["active"],
           })
         : [];
-    const entries = l1Entries(paths, globals, projectItems, liveBranches, branch === null);
+    const entries = l1Entries(globals, projectItems, liveBranches, branch === null);
+    const preview = entryBlocks(previewEntries(entries));
     const header = guidance(
         paths,
         projectId,
         options.announceSession === false ? null : options.sessionId,
     );
-    const overBudget = !fits(renderL1([...header, ...entryBlocks(entries)]));
+    const overBudget = !fits(renderL1([...header, ...preview]));
     const fullView =
         overBudget || entries.length > RECENT_LIMIT
             ? fullL1View(paths, projectId, branch === null, entries)
@@ -204,7 +244,7 @@ export function buildL1(
         ? `The full startup memory is at ${link("this location", fullView.path)}.`
         : "";
 
-    const blocks = [...header, ...entryBlocks(entries.slice(0, RECENT_LIMIT))];
+    const blocks = [...header, ...preview.slice(0, RECENT_LIMIT)];
     let text = renderL1(blocks, notice);
     while (!fits(text) && blocks.length) {
         blocks.pop();

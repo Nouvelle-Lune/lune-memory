@@ -30,12 +30,27 @@ import { createMemoryEnv, createRepo, git, makeItem } from "../harness/memory.ts
 /** A stable timestamp that keeps fixture order independent of the clock. */
 const at = (seconds: number): string => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
 
+/** Bullet lines of the memory items, in the order of the text. */
+function memoryBullets(text: string): string[] {
+    return text.split("\n").filter((line) => line.startsWith("- "));
+}
+
 /** Titles of the entry lines, in the order of the text. */
 function entryTitles(text: string): string[] {
+    return memoryBullets(text).map((line) => {
+        const linked = /^- \[([^\]]+)\]\(/u.exec(line);
+        if (linked) return linked[1] ?? "";
+        const plain = /^- (.*?) — /u.exec(line)?.[1] ?? "";
+        return plain.replace(/ \(`[^`]+`\)/u, "").replace(/ \(trust (?:tool|inference)\)$/u, "");
+    });
+}
+
+/** Group headings below `## Memory items`, without their marker. */
+function groupHeadings(text: string): string[] {
     return text
         .split("\n")
-        .filter((line) => line.startsWith("- ["))
-        .map((line) => /^- \[([^\]]+)\]\(/u.exec(line)?.[1] ?? "");
+        .filter((line) => line.startsWith("### "))
+        .map((line) => line.slice(4));
 }
 
 function addItem(store: Store, overrides: Partial<Item>): Item {
@@ -114,7 +129,7 @@ function installFailingGit(dir: string, realGit: string, query: string): void {
 }
 
 describe("buildL1", () => {
-    it("shows the approved startup wording with scoped entries and their pages", () => {
+    it("shows the compact startup wording with grouped entries and no per-item paths", () => {
         addWorktree("feat/side");
         add({
             id: "i-global",
@@ -137,7 +152,8 @@ describe("buildL1", () => {
             kind: "preference",
             title: "Answer in Chinese",
             body: "Reply in Chinese.",
-            updatedAt: at(3),
+            updatedAt: at(4),
+            trust: "tool",
             sources: [{ kind: "item", itemId: "i-global" }],
         });
         add({
@@ -146,7 +162,8 @@ describe("buildL1", () => {
             title: "Lexer",
             body: "Fixing the lexer.",
             branch: "main",
-            updatedAt: at(4),
+            updatedAt: at(5),
+            trust: "inference",
         });
         add({
             id: "i-exporter",
@@ -154,18 +171,21 @@ describe("buildL1", () => {
             title: "Exporter",
             body: "Starting the CSV writer.",
             branch: "feat/side",
-            updatedAt: at(5),
+            updatedAt: at(7),
         });
 
         const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
-        const globalNotes = globalViewPaths(paths).notes;
-        const notes = projectViewPaths(paths, projectId).notes;
         const entries = [
-            `- [Exporter](<${join(notes, "exporter-i-exporter.md")}>) (Working State of branch feat/side) — Starting the CSV writer.`,
-            `- [Lexer](<${join(notes, "lexer-i-lexer.md")}>) (Working State of branch main) — Fixing the lexer.`,
-            `- [Answer in Chinese](<${join(notes, "answer-in-chinese-i-chinese.md")}>) (Project preference) — Reply in Chinese.\n  Exception in this project to the global preference: Be brief.`,
-            `- [Use tabs](<${join(notes, "use-tabs-i-tabs.md")}>) (Project preference) — Indent with four spaces.`,
-            `- [Be brief](<${join(globalNotes, "be-brief-i-global.md")}>) (Global preference) — Answer in one sentence.`,
+            "### Working state on feat/side",
+            "- Exporter — Starting the CSV writer.",
+            "### Working state on main",
+            "- Lexer (trust inference) — Fixing the lexer.",
+            "### Project preferences",
+            "- Answer in Chinese (trust tool) — Reply in Chinese.",
+            "  Exception in this project to the global preference: Be brief.",
+            "- Use tabs — Indent with four spaces.",
+            "### Global preferences",
+            "- Be brief — Answer in one sentence.",
         ];
         const expected = [
             `<${MEMORY_CONTEXT_TAG}>`,
@@ -193,6 +213,14 @@ describe("buildL1", () => {
             [result.lines, result.bytes],
             [expected.split("\n").length - 1, Buffer.byteLength(expected)],
         );
+        // The preview points at the scope indexes; an entry names no page and no item id.
+        for (const line of memoryBullets(actual)) {
+            assert.doesNotMatch(line, /\]\(</u, line);
+            assert.doesNotMatch(line, /\/notes\//u, line);
+        }
+        for (const id of ["i-global", "i-tabs", "i-chinese", "i-lexer", "i-exporter"]) {
+            assert.ok(!actual.includes(id), `preview names ${id}`);
+        }
         // The approved wording removes the session list and the old how-to-use section.
         for (const obsolete of [
             "## Recent sessions not yet in memory",
@@ -292,6 +320,12 @@ describe("buildL1", () => {
         const actual = entryTitles(result.text);
         const expected = ["Live work", "Main work", "Project", "Global"];
         assert.deepEqual(actual, expected);
+        assert.deepEqual(groupHeadings(result.text), [
+            "Working state on feat/live",
+            "Working state on main",
+            "Project preferences",
+            "Global preferences",
+        ]);
         for (const excluded of ["Project wide", "Draft", "Retired", "Decision", "Index"]) {
             assert.ok(!result.text.includes(excluded), `still present: ${excluded}`);
         }
@@ -318,8 +352,11 @@ describe("buildL1", () => {
         const actual = entryTitles(result.text);
         const expected = Array.from({ length: 10 }, (_, index) => `Entry ${11 - index}`);
         assert.deepEqual(actual, expected);
-        assert.ok(result.text.includes("(Global preference)"));
-        assert.ok(result.text.includes("(Project preference)"));
+        // The entries keep their updated order, so alternating scopes repeat their headings.
+        const expectedHeadings = expected.map((_, index) =>
+            (11 - index) % 2 === 1 ? "Global preferences" : "Project preferences",
+        );
+        assert.deepEqual(groupHeadings(result.text), expectedHeadings);
         // Only the entry count overflows here; the complete L1 stays inside the budget.
         assert.equal(result.overBudget, false);
         assert.ok(result.fullView, "a preview that omits entries links a complete view");
@@ -356,8 +393,13 @@ describe("buildL1", () => {
         const withoutBranch = buildL1(store, paths, { projectId, branch: null });
 
         assert.deepEqual(entryTitles(withBranch.text), ["Main work"]);
+        assert.deepEqual(groupHeadings(withBranch.text), ["Working state on main"]);
         assert.deepEqual(entryTitles(withoutBranch.text), ["Main work", "Project wide"]);
-        assert.ok(withoutBranch.text.includes("(Working State) — Wide."));
+        assert.deepEqual(groupHeadings(withoutBranch.text), [
+            "Working state on main",
+            "Working state",
+        ]);
+        assert.ok(withoutBranch.text.includes("- Project wide — Wide."));
     });
 
     it("shows only global preferences outside a project", () => {
@@ -394,9 +436,10 @@ describe("buildL1", () => {
 
         assert.equal(result.projectId, null);
         assert.deepEqual(entryTitles(result.text), ["Global"]);
+        assert.deepEqual(groupHeadings(result.text), ["Global preferences"]);
         assert.ok(!result.text.includes("Project wiki and notes"));
         assert.ok(!result.text.includes("Project rule"));
-        assert.ok(!result.text.includes("Working State"));
+        assert.ok(!result.text.includes("Working state"));
     });
 
     it("announces the session id only when the caller asks for it", () => {
@@ -423,7 +466,7 @@ describe("buildL1", () => {
 });
 
 describe("buildL1 budget", () => {
-    it("keeps a complete L1 of exactly 200 lines and notes the overflow one line later", () => {
+    it("keeps a complete compact L1 of exactly 200 lines and notes one line more", () => {
         add({
             id: "i-rule",
             scope: "global",
@@ -433,32 +476,35 @@ describe("buildL1 budget", () => {
             body: "Follow it.",
             updatedAt: at(0),
         });
-        for (let i = 0; i < 9; i++) {
-            addException({ id: `i-e${i}`, title: `E${i}`, updatedAt: at(i + 1) });
-        }
-        // Exactly ten entries, so the preview is the complete L1.
-        const base = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
-        assert.equal(base.overBudget, false);
-
         add({
-            id: "i-short",
+            id: "i-base",
             kind: "preference",
-            title: "Short",
-            body: "Short.",
-            updatedAt: at(100),
+            title: "Base",
+            body: "Base.",
+            updatedAt: at(1),
         });
-        const doubleLines = (L1_MAX_LINES - base.lines - 1) / 2;
+        const baseline = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+        assert.equal(baseline.overBudget, false);
+
+        // Each exception entry adds its bullet and its second line to the complete compact list.
+        const pairs = (L1_MAX_LINES - baseline.lines) / 2;
         assert.ok(
-            Number.isInteger(doubleLines),
-            `baseline of ${base.lines} lines leaves a remainder`,
+            Number.isInteger(pairs),
+            `baseline of ${baseline.lines} lines leaves a remainder`,
         );
-        for (let i = 0; i < doubleLines; i++) {
-            addException({ id: `i-x${i}`, title: `X${i}`, updatedAt: at(-i - 1) });
+        for (let i = 0; i < pairs; i++) {
+            addException({ id: `i-e${i}`, title: `E${i}`, updatedAt: at(i + 2) });
         }
 
         const atLimit = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
 
         assert.equal(atLimit.overBudget, false);
+        assert.ok(atLimit.fullView, "the count limit still links the complete view");
+        assert.ok(
+            atLimit.text.includes(
+                `The full startup memory is at [this location](<${atLimit.fullView.path}>).`,
+            ),
+        );
 
         add({
             id: "i-over",
@@ -484,20 +530,11 @@ describe("buildL1 budget", () => {
         assert.ok(over.bytes <= L1_MAX_BYTES);
         // The line dimension alone overflows here; the bytes stay well below their limit.
         assert.ok(Buffer.byteLength(over.fullView.text) < L1_MAX_BYTES);
-        assert.deepEqual(entryTitles(over.text), [
-            "Short",
-            "E8",
-            "E7",
-            "E6",
-            "E5",
-            "E4",
-            "E3",
-            "E2",
-            "E1",
-            "E0",
-        ]);
-        assert.ok(over.fullView.text.includes("(Global preference)"));
-        assert.ok(over.fullView.text.includes("X0"));
+        assert.deepEqual(
+            entryTitles(over.text),
+            Array.from({ length: 10 }, (_, index) => `E${90 - index}`),
+        );
+        assert.ok(over.fullView.text.includes("E0"));
     });
 
     it("keeps a complete L1 of exactly 25 KiB in UTF-8 and notes one more byte", () => {
@@ -536,6 +573,7 @@ describe("buildL1 budget", () => {
 
         assert.equal(over.overBudget, true);
         assert.ok(over.fullView, "an over-budget L1 has a complete view");
+        assert.ok(over.text.includes("The full startup memory is at"));
         assert.ok(over.bytes <= L1_MAX_BYTES);
         // The byte dimension alone overflows here, and the largest entry is left out of the preview.
         assert.ok(over.lines < L1_MAX_LINES);
@@ -568,11 +606,64 @@ describe("buildL1 budget", () => {
         assert.ok(Buffer.byteLength(hanTitle) > L1_MAX_BYTES);
         assert.equal(result.overBudget, true);
         assert.ok(result.fullView);
+        assert.ok(result.text.includes("The full startup memory is at"));
         assert.ok(Buffer.byteLength(result.fullView.text) > L1_MAX_BYTES);
         assert.ok(result.lines < L1_MAX_LINES);
         assert.ok(result.bytes <= L1_MAX_BYTES);
         assert.ok(!result.text.includes(hanTitle));
         assert.ok(result.fullView.text.includes(hanTitle));
+    });
+
+    it("measures the complete compact list, not the clickable complete view", () => {
+        // A long home keeps the link overhead of the complete view stable across temp folders.
+        paths = memoryPaths(join(root, "p".repeat(120), "home"));
+        for (let i = 0; i < 40; i++)
+            add({
+                id: `i-${i}`,
+                kind: "preference",
+                title: `Item ${i} ${"t".repeat(540)}`,
+                body: `Fact ${i}.`,
+                updatedAt: at(i),
+            });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        // The compact complete list fits, while the same list with item links does not.
+        assert.equal(result.overBudget, false);
+        assert.ok(result.fullView && Buffer.byteLength(result.fullView.text) > L1_MAX_BYTES);
+        assert.equal(entryTitles(result.text).length, 10);
+        assert.ok(result.lines <= L1_MAX_LINES);
+        assert.ok(result.bytes <= L1_MAX_BYTES);
+    });
+
+    it("leaves out a removed group with its heading instead of a dangling heading", () => {
+        for (let i = 0; i < 9; i++)
+            add({
+                id: `i-s${i}`,
+                kind: "preference",
+                title: `Short${i}`,
+                body: `Fact ${i}.`,
+                updatedAt: at(i),
+            });
+        const hugeTitle = "g".repeat(30_000);
+        add({
+            id: "i-huge",
+            scope: "global",
+            projectId: null,
+            kind: "preference",
+            title: hugeTitle,
+            body: "Global.",
+            updatedAt: at(-1),
+        });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        assert.equal(result.overBudget, true);
+        assert.deepEqual(groupHeadings(result.text), ["Project preferences"]);
+        assert.doesNotMatch(result.text, /^### .*$(?!\n- )/mu, "dangling group heading");
+        assert.ok(!result.text.includes(hugeTitle));
+        assert.ok(result.fullView?.text.includes(hugeTitle));
+        assert.ok(result.lines <= L1_MAX_LINES && result.bytes <= L1_MAX_BYTES);
     });
 });
 
@@ -834,6 +925,23 @@ describe("MemoryService.l1 full view", () => {
             body: "Long.",
             updatedAt: at(0),
         });
+        addItem(store, {
+            id: "i-global",
+            scope: "global",
+            kind: "preference",
+            title: "Be brief",
+            body: "Answer in one sentence.",
+            updatedAt: at(-1),
+        });
+        addItem(store, {
+            id: "i-cn",
+            projectId,
+            kind: "preference",
+            title: "Answer in Chinese",
+            body: "Reply in Chinese.",
+            updatedAt: at(2),
+            sources: [{ kind: "item", itemId: "i-global" }],
+        });
     }
 
     /** Twelve short entries; only their count keeps the complete L1 from being the preview. */
@@ -880,19 +988,111 @@ describe("MemoryService.l1 full view", () => {
             );
             assert.ok(existsSync(fullView));
             const complete = readFileSync(fullView, "utf8");
+            const projectView = projectViewPaths(env.service.paths, resolution.projectId);
             assert.ok(complete.includes("Older"));
             assert.ok(complete.includes("LongNote"));
             assert.ok(!complete.includes("OtherProjectMarker"));
             assert.ok(!complete.includes("The full startup memory is at"));
             assert.equal(entryTitles(result.text).length, 10);
-            assert.equal(entryTitles(complete).length, 12);
+            assert.equal(entryTitles(complete).length, 14);
+            // Both read paths keep one order; the complete view keeps clickable lines and metadata.
+            assert.deepEqual(entryTitles(complete).slice(0, 10), entryTitles(result.text));
+            assert.ok(
+                complete.includes(
+                    `- [Answer in Chinese](<${join(projectView.notes, "answer-in-chinese-i-cn.md")}>) (Project preference) — Reply in Chinese.\n  Exception in this project to the global preference: Be brief.`,
+                ),
+            );
+            assert.ok(
+                complete.includes(
+                    `- [Be brief](<${join(globalViewPaths(env.service.paths).notes, "be-brief-i-global.md")}>) (Global preference) — Answer in one sentence.`,
+                ),
+            );
+            assert.ok(!complete.includes("### "));
             assert.ok(!result.text.includes("LongNote"));
+            assert.ok(!memoryBullets(result.text).some((line) => line.includes("/notes/")));
             // Every page that the preview links points at a file of the new generation.
             for (const target of [...result.text.matchAll(/\]\(<([^>]+)>\)/gu)].map(
                 (match) => match[1],
             )) {
                 assert.ok(target && existsSync(target), `missing link target ${target}`);
             }
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it("shows a short file id only where the index alias is ambiguous", async () => {
+        const env = await createMemoryEnv();
+        try {
+            const projectRepo = createRepo(env.folder("app"));
+            const resolution = env.service.resolver.resolve(projectRepo);
+            assert.ok(resolution);
+            const projectId = resolution.projectId;
+            const add = (overrides: Partial<Item>): Item =>
+                addItem(env.store, { projectId, kind: "preference", ...overrides });
+            add({
+                id: "i-strict",
+                title: "Use [strict] mode",
+                body: "Use square brackets.",
+                trust: "tool",
+                updatedAt: at(10),
+            });
+            add({ id: "i-pipe", title: "Pipe | choice", body: "Choose one.", updatedAt: at(9) });
+            add({ id: "i-tabs-a", title: "Use tabs", body: "Tabs.", updatedAt: at(8) });
+            add({ id: "i-tabs-b", title: "Use tabs", body: "Spaces.", updatedAt: at(7) });
+            add({ id: "i-plain", title: "Plain rule", body: "Plain text.", updatedAt: at(6) });
+            addItem(env.store, {
+                id: "i-global-tabs",
+                scope: "global",
+                kind: "preference",
+                title: "Use tabs",
+                body: "Global choice.",
+                updatedAt: at(5),
+            });
+            const result = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+
+            const bullets = memoryBullets(result.text);
+            assert.ok(
+                bullets.includes(
+                    "- Use \\[strict\\] mode (`i-strict`) (trust tool) — Use square brackets.",
+                ),
+            );
+            assert.ok(bullets.includes("- Pipe | choice (`i-pipe`) — Choose one."));
+            assert.ok(bullets.includes("- Use tabs (`i-tabs-a`) — Tabs."));
+            assert.ok(bullets.includes("- Use tabs (`i-tabs-b`) — Spaces."));
+            assert.ok(bullets.includes("- Plain rule — Plain text."));
+            // The same title in another scope stays unambiguous without an id.
+            assert.ok(bullets.includes("- Use tabs — Global choice."));
+            assert.equal(bullets.filter((line) => line.includes("(`i-")).length, 4);
+            assert.ok(!bullets.some((line) => line.includes("/notes/")));
+
+            const projectView = projectViewPaths(env.service.paths, projectId);
+            const globalView = globalViewPaths(env.service.paths);
+            const projectIndex = readFileSync(projectView.index, "utf8");
+            assert.match(projectIndex, /use-strict-mode-i-strict\|Use {2}strict {2}mode/u);
+            assert.match(projectIndex, /pipe-choice-i-pipe\|Pipe {3}choice/u);
+            for (const id of ["i-strict", "i-pipe", "i-tabs-a", "i-tabs-b"]) {
+                const target = new RegExp(`\\[\\[notes\\/([^|\\]]+-${id})\\|`, "u").exec(
+                    projectIndex,
+                )?.[1];
+                assert.ok(target && existsSync(join(projectView.notes, `${target}.md`)), id);
+            }
+            const globalIndex = readFileSync(globalView.index, "utf8");
+            const globalTarget = /\[\[notes\/([^|\]]+-i-global-tabs)\|Use tabs\]\]/u.exec(
+                globalIndex,
+            )?.[1];
+            assert.ok(
+                globalTarget && existsSync(join(globalView.notes, `${globalTarget}.md`)),
+                "the global page resolves",
+            );
+
+            const complete = readFileSync(join(projectView.root, "l1.md"), "utf8");
+            assert.doesNotMatch(complete, /\(`i-[^`]+`\)/u);
+            assert.ok(
+                complete.includes(
+                    `- [Use \\[strict\\] mode](<${join(projectView.notes, "use-strict-mode-i-strict.md")}>) (Project preference, trust tool) — Use square brackets.`,
+                ),
+            );
         } finally {
             env.cleanup();
         }
@@ -978,7 +1178,7 @@ describe("MemoryService.l1 full view", () => {
             assert.ok(complete.includes("ProjectWideState"));
             assert.ok(!complete.includes("MainBranchState"));
             assert.ok(complete.includes("LongNote"));
-            assert.equal(entryTitles(complete).length, 13);
+            assert.equal(entryTitles(complete).length, 15);
         } finally {
             env.cleanup();
         }
@@ -1008,6 +1208,40 @@ describe("MemoryService.l1 full view", () => {
             assert.ok(existsSync(view.index));
             const globalMemory = readFileSync(globalIndex, "utf8");
             assert.ok(globalMemory.includes(`projects/${result.projectId}/index|app`));
+            // Duplicate titles still reach separate pages through the scope index.
+            addItem(env.store, {
+                id: "i-a",
+                projectId: result.projectId,
+                kind: "preference",
+                title: "Use tabs",
+                body: "Indent with four spaces.",
+                updatedAt: at(3),
+            });
+            addItem(env.store, {
+                id: "i-b",
+                projectId: result.projectId,
+                kind: "preference",
+                title: "Use tabs",
+                body: "Indent with four spaces.",
+                updatedAt: at(2),
+            });
+            env.service.regenerate();
+            const fitted = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+            const targets = [
+                ...readFileSync(view.index, "utf8").matchAll(/\[\[(notes\/[^|\]]+)\|/gu),
+            ].map((match) => match[1] ?? "");
+            assert.deepEqual(targets.sort(), ["notes/use-tabs-i-a", "notes/use-tabs-i-b"]);
+            for (const target of targets) {
+                const page = join(view.root, `${target}.md`);
+                assert.ok(existsSync(page), `missing page ${page}`);
+                assert.match(readFileSync(page, "utf8"), /^# Use tabs$/mu);
+            }
+            const globalLink = /\[\[(notes\/[^|\]]+)\|GlobalRule\]\]/u.exec(globalMemory)?.[1];
+            assert.ok(
+                globalLink &&
+                    existsSync(join(globalViewPaths(env.service.paths).root, `${globalLink}.md`)),
+            );
+            assert.deepEqual(entryTitles(fitted.text), ["Use tabs", "Use tabs", "GlobalRule"]);
         } finally {
             env.cleanup();
         }

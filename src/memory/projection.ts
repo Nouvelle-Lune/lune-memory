@@ -29,7 +29,7 @@ import { checkedOutBranches } from "../projects/git.ts";
 import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
 import { fullL1View, l1Entries, type FullL1View, type L1Result } from "./l1.ts";
-import { isShown, itemFileName, itemFolder, SHOWN_STATUSES } from "./view-items.ts";
+import { isShown, itemFileName, itemFolder, itemIndexAlias, SHOWN_STATUSES } from "./view-items.ts";
 
 export { itemFileName } from "./view-items.ts";
 
@@ -98,7 +98,7 @@ function linkTarget(item: Item): string {
 }
 
 function itemLink(item: Item): string {
-    return `[[${linkTarget(item)}|${item.title.replace(/[[\]|]/gu, " ")}]]`;
+    return `[[${linkTarget(item)}|${itemIndexAlias(item)}]]`;
 }
 
 /**
@@ -459,13 +459,7 @@ function writeScope(
             ? checkedOutBranches(projectGitRoots(store, project.id))
             : new Set<string>();
     for (const projectWide of project ? [false, true] : [true]) {
-        const entries = l1Entries(
-            paths,
-            extra.globalPrefs,
-            project ? items : [],
-            branches,
-            projectWide,
-        );
+        const entries = l1Entries(extra.globalPrefs, project ? items : [], branches, projectWide);
         const full = fullL1View(paths, project?.id ?? null, projectWide, entries);
         writeFileAtomic(join(root, basename(full.path)), full.text, FILE_MODE);
         files++;
