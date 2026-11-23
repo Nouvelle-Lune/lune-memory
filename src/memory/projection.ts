@@ -29,7 +29,7 @@ import { checkedOutBranches } from "../projects/git.ts";
 import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
 import { fullL1View, l1Entries, type FullL1View, type L1Result } from "./l1.ts";
-import { isShown, itemFileName, itemFolder, SHOWN_STATUSES } from "./view-items.ts";
+import { isShown, itemFileName, itemFolder, itemIndexAlias, SHOWN_STATUSES } from "./view-items.ts";
 
 export { itemFileName } from "./view-items.ts";
 
@@ -98,7 +98,7 @@ function linkTarget(item: Item): string {
 }
 
 function itemLink(item: Item): string {
-    return `[[${linkTarget(item)}|${item.title.replace(/[[\]|]/gu, " ")}]]`;
+    return `[[${linkTarget(item)}|${itemIndexAlias(item)}]]`;
 }
 
 /**

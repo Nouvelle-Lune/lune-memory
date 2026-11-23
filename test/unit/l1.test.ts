@@ -41,7 +41,7 @@ function entryTitles(text: string): string[] {
         const linked = /^- \[([^\]]+)\]\(/u.exec(line);
         if (linked) return linked[1] ?? "";
         const plain = /^- (.*?) — /u.exec(line)?.[1] ?? "";
-        return plain.replace(/ \(trust (?:tool|inference)\)$/u, "");
+        return plain.replace(/ \(`[^`]+`\)/u, "").replace(/ \(trust (?:tool|inference)\)$/u, "");
     });
 }
 
@@ -1016,6 +1016,83 @@ describe("MemoryService.l1 full view", () => {
             )) {
                 assert.ok(target && existsSync(target), `missing link target ${target}`);
             }
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it("shows a short file id only where the index alias is ambiguous", async () => {
+        const env = await createMemoryEnv();
+        try {
+            const projectRepo = createRepo(env.folder("app"));
+            const resolution = env.service.resolver.resolve(projectRepo);
+            assert.ok(resolution);
+            const projectId = resolution.projectId;
+            const add = (overrides: Partial<Item>): Item =>
+                addItem(env.store, { projectId, kind: "preference", ...overrides });
+            add({
+                id: "i-strict",
+                title: "Use [strict] mode",
+                body: "Use square brackets.",
+                trust: "tool",
+                updatedAt: at(10),
+            });
+            add({ id: "i-pipe", title: "Pipe | choice", body: "Choose one.", updatedAt: at(9) });
+            add({ id: "i-tabs-a", title: "Use tabs", body: "Tabs.", updatedAt: at(8) });
+            add({ id: "i-tabs-b", title: "Use tabs", body: "Spaces.", updatedAt: at(7) });
+            add({ id: "i-plain", title: "Plain rule", body: "Plain text.", updatedAt: at(6) });
+            addItem(env.store, {
+                id: "i-global-tabs",
+                scope: "global",
+                kind: "preference",
+                title: "Use tabs",
+                body: "Global choice.",
+                updatedAt: at(5),
+            });
+            const result = env.service.l1({ cwd: projectRepo, sessionId: "s1" });
+
+            const bullets = memoryBullets(result.text);
+            assert.ok(
+                bullets.includes(
+                    "- Use \\[strict\\] mode (`i-strict`) (trust tool) — Use square brackets.",
+                ),
+            );
+            assert.ok(bullets.includes("- Pipe | choice (`i-pipe`) — Choose one."));
+            assert.ok(bullets.includes("- Use tabs (`i-tabs-a`) — Tabs."));
+            assert.ok(bullets.includes("- Use tabs (`i-tabs-b`) — Spaces."));
+            assert.ok(bullets.includes("- Plain rule — Plain text."));
+            // The same title in another scope stays unambiguous without an id.
+            assert.ok(bullets.includes("- Use tabs — Global choice."));
+            assert.equal(bullets.filter((line) => line.includes("(`i-")).length, 4);
+            assert.ok(!bullets.some((line) => line.includes("/notes/")));
+
+            const projectView = projectViewPaths(env.service.paths, projectId);
+            const globalView = globalViewPaths(env.service.paths);
+            const projectIndex = readFileSync(projectView.index, "utf8");
+            assert.match(projectIndex, /use-strict-mode-i-strict\|Use {2}strict {2}mode/u);
+            assert.match(projectIndex, /pipe-choice-i-pipe\|Pipe {3}choice/u);
+            for (const id of ["i-strict", "i-pipe", "i-tabs-a", "i-tabs-b"]) {
+                const target = new RegExp(`\\[\\[notes\\/([^|\\]]+-${id})\\|`, "u").exec(
+                    projectIndex,
+                )?.[1];
+                assert.ok(target && existsSync(join(projectView.notes, `${target}.md`)), id);
+            }
+            const globalIndex = readFileSync(globalView.index, "utf8");
+            const globalTarget = /\[\[notes\/([^|\]]+-i-global-tabs)\|Use tabs\]\]/u.exec(
+                globalIndex,
+            )?.[1];
+            assert.ok(
+                globalTarget && existsSync(join(globalView.notes, `${globalTarget}.md`)),
+                "the global page resolves",
+            );
+
+            const complete = readFileSync(join(projectView.root, "l1.md"), "utf8");
+            assert.doesNotMatch(complete, /\(`i-[^`]+`\)/u);
+            assert.ok(
+                complete.includes(
+                    `- [Use \\[strict\\] mode](<${join(projectView.notes, "use-strict-mode-i-strict.md")}>) (Project preference, trust tool) — Use square brackets.`,
+                ),
+            );
         } finally {
             env.cleanup();
         }

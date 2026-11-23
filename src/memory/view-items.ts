@@ -11,6 +11,10 @@ export function itemFileName(item: Pick<Item, "id" | "title">): string {
     return `${slugify(item.title)}-${safeSegment(item.id)}`;
 }
 
+export function itemIndexAlias(item: Item): string {
+    return item.title.replace(/[[\]|]/gu, " ");
+}
+
 export function itemFolder(item: Item): "notes" | "wiki" | null {
     if (item.kind === "index") return null;
     if (item.scope === "project" && item.kind === "wiki") return "wiki";

@@ -2,13 +2,13 @@ import { join } from "node:path";
 
 import { globalViewPaths, projectViewPaths, type MemoryPaths } from "../core/paths.ts";
 import { MEMORY_CONTEXT_TAG, type Item } from "../core/types.ts";
-import { byteLength, firstSentence, lineCount } from "../core/util.ts";
+import { byteLength, firstSentence, lineCount, safeSegment } from "../core/util.ts";
 import { projectGitRoots } from "../dreaming/branches.ts";
 import { checkedOutBranches, gitCommonDirectory, type RepoInfo } from "../projects/git.ts";
 import type { ProjectResolver } from "../projects/resolver.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems } from "../store/rows.ts";
-import { itemViewPath } from "./view-items.ts";
+import { itemIndexAlias, itemViewPath } from "./view-items.ts";
 
 export const L1_MAX_LINES = 200;
 export const L1_MAX_BYTES = 25 * 1024;
@@ -91,6 +91,11 @@ function linkedEntry(paths: MemoryPaths, { item, description }: L1Entry): string
 }
 
 function previewEntries(entries: readonly L1Entry[]): string[] {
+    const aliasCounts = new Map<string, number>();
+    for (const { item } of entries) {
+        const key = `${item.scope}:${itemIndexAlias(item)}`;
+        aliasCounts.set(key, (aliasCounts.get(key) ?? 0) + 1);
+    }
     let previousGroup: string | undefined;
     return entries.map(({ item, description }) => {
         const group =
@@ -104,7 +109,11 @@ function previewEntries(entries: readonly L1Entry[]): string[] {
         const heading = group === previousGroup ? "" : `### ${group}\n`;
         previousGroup = group;
         const trust = item.trust === "user" ? "" : ` (trust ${item.trust})`;
-        return `${heading}- ${markdownTitle(item.title)}${trust} — ${description}`;
+        const title = markdownTitle(item.title);
+        const canFindByTitle =
+            title === itemIndexAlias(item) && aliasCounts.get(`${item.scope}:${title}`) === 1;
+        const id = canFindByTitle ? "" : ` (\`${safeSegment(item.id)}\`)`;
+        return `${heading}- ${title}${id}${trust} — ${description}`;
     });
 }
 

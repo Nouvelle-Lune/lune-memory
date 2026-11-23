@@ -39,8 +39,8 @@ its API key there. Without a model, import and search work, but no Dreaming pass
   repository go to one project. Clones with the same remote and Git worktrees share it too.
 - **Start each session with context.** L1 lists up to 10 recently updated preferences and working
   states. The startup text fits within 200 lines and 25 KiB and links to the project wiki and notes.
-  Entries share scope headings. The indexes link to individual notes by title. If the preview
-  omits any eligible entry, L1 also links to the complete list.
+  Entries share scope headings. Use the title or, for ambiguous titles, the short ID to find a
+  note in its index. If the preview omits any eligible entry, L1 also links to the complete list.
 - **Search every earlier session.** `transcript_search` finds events in all imported sessions
   with full-text search, with filters for project, harness, session and time.
 - **Keep notes during the work.** The agent writes notes, decisions and lessons with `note_write`.

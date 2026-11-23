@@ -319,6 +319,8 @@ working states when the session has no current branch. Consecutive entries with 
 scope and kind share a heading. Each entry shows its title and a one-sentence excerpt. Entries
 with `tool` or `inference` trust show that label, and a project exception names its global
 preference. To read an individual entry, look up its title in the linked project or global index.
+A title that the index spells differently, or that matches another eligible entry in the same
+scope, also shows the short file ID. Search for that ID in the index to find the entry.
 
 If Git reports only an external metadata directory for the primary worktree, L1 uses the
 configured or previously seen checkout path to verify the worktree. Opening a session in
