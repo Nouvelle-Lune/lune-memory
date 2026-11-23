@@ -24,7 +24,10 @@ import {
 import { defaultConfig, type MemoryConfig } from "../../src/core/config.ts";
 import { memoryPaths, type MemoryPaths } from "../../src/core/paths.ts";
 import type { EventRole, Harness, Item, SessionRow } from "../../src/core/types.ts";
+import { ANALYZER_SYSTEM } from "../../src/dreaming/analyzer.ts";
+import { GLOBAL_SYSTEM } from "../../src/dreaming/global.ts";
 import { runDreamingPass, type DreamOptions, type PassSummary } from "../../src/dreaming/index.ts";
+import { ORGANIZER_SYSTEM } from "../../src/dreaming/organizer.ts";
 import { Store } from "../../src/store/db.ts";
 import { listItems, putSession } from "../../src/store/rows.ts";
 
@@ -95,9 +98,9 @@ export interface DreamEnv {
 }
 
 function roleOf(system: string): Role {
-    if (system.startsWith("You are the Session Analyzer")) return "analyzer";
-    if (system.startsWith("You are the Organizer")) return "organizer";
-    if (system.startsWith("You are the global pass")) return "global";
+    if (system === ANALYZER_SYSTEM) return "analyzer";
+    if (system === ORGANIZER_SYSTEM) return "organizer";
+    if (system === GLOBAL_SYSTEM) return "global";
     throw new Error(`Unknown prompt: ${system.slice(0, 60)}`);
 }
 

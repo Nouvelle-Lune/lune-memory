@@ -39,5 +39,6 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Preference scope and global updates.** Dreaming saves the new scope of an existing preference when an update cites a live user statement. A project preference can then become eligible for global promotion. Updating a global preference preserves the project preferences cited as evidence, including project exceptions.
 - **Stale branch listings.** Startup shows branch Working State only while the branch has a ref and a live worktree in the same clone. It remembers a verified primary checkout with an external Git directory. Dreaming also ignores stale worktree registrations when deciding whether a branch is merged or deleted.
 - **Complete startup memory link.** Show the link whenever the preview leaves out an eligible entry, including when the 10-entry limit is reached before either size limit.
+- **Dreaming agreement scope.** The Analyzer prompt distinguishes ongoing preferences from arrangements for the current task and asks for evidence of each prerequisite. The Organizer prompt directs the model to check scope and conditions against the cited events and use verified outcomes when updating working state.
 
 [Unreleased]: https://github.com/Nouvelle-Lune/lune-pi/commits/dev/packages/lune-memory
