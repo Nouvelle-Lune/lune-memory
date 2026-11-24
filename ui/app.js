@@ -2,55 +2,12 @@
 // The daemon serves it with a strict CSP: no inline script or style, and no external hosts.
 // Data goes into the DOM through textContent only.
 
-const TOKEN_KEY = "lune-memory-token";
+import { hasMessage, LOCALES, preferredLocale, translate } from "./i18n.js";
 
-const SECTIONS = [
-    {
-        id: "overview",
-        label: "Overview",
-        lede: "The state of the memory index, the last Dreaming pass and live activity.",
-    },
-    {
-        id: "sources",
-        label: "Sources",
-        lede: "The harnesses whose sessions lune-memory imports, and how often it looks.",
-    },
-    {
-        id: "dreaming",
-        label: "Dreaming",
-        lede: "The model that turns sessions into memory, and the limits of each pass.",
-    },
-    {
-        id: "models",
-        label: "Models & keys",
-        lede: "API keys for the model providers, and your own endpoints that speak the OpenAI or Anthropic protocol. Keys stay in the local credential file.",
-    },
-    {
-        id: "projects",
-        label: "Projects",
-        lede: "Projects group sessions from clones and worktrees of the same code.",
-    },
-    {
-        id: "sessions",
-        label: "Sessions",
-        lede: "Imported sessions and their Dreaming state.",
-    },
-    {
-        id: "runs",
-        label: "Runs",
-        lede: "Each commit of a Dreaming pass. A revert undoes the memory changes of one run.",
-    },
-    {
-        id: "logs",
-        label: "Logs",
-        lede: "Recent daemon logs, updated while this page is open.",
-    },
-    {
-        id: "storage",
-        label: "Storage",
-        lede: "Where memory lives on disk, and how long old data stays.",
-    },
-];
+const TOKEN_KEY = "lune-memory-token";
+const LOCALE_KEY = "lune-memory-locale";
+const THEME_KEY = "lune-memory-theme";
+const THEMES = ["system", "light", "dark"];
 
 const CONFIG_SECTIONS = new Set(["sources", "dreaming", "storage"]);
 const HARNESS_NAMES = { pi: "Pi", claude: "Claude Code", codex: "Codex" };
@@ -61,12 +18,11 @@ const API_NAMES = {
     "anthropic-messages": "Anthropic Messages",
 };
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
-const LOCATOR_NAMES = { git_common_dir: "Git repository", remote: "Remote", path: "Path" };
 const UNASSIGNED = "_unassigned";
 const NOTE_ACTIONS = {
-    note_write: "Note written",
-    note_update: "Note updated",
-    note_retract: "Note retracted",
+    note_write: "activityNoteWritten",
+    note_update: "activityNoteUpdated",
+    note_retract: "activityNoteRetracted",
 };
 const ACTIVITY_LIMIT = 60;
 
@@ -76,7 +32,7 @@ const state = {
     status: null,
     config: null,
     draft: null,
-    invalid: new Set(),
+    invalid: new Map(),
     providers: null,
     providersError: null,
     credentials: [],
@@ -135,8 +91,19 @@ function $(id) {
 
 // Formatting ---------------------------------------------------------------------------------
 
-const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-const numberFormat = new Intl.NumberFormat();
+let locale;
+let relative;
+let numberFormat;
+let logTimeFormat;
+
+function t(key, values) {
+    return translate(locale, key, values);
+}
+
+function enumLabel(group, value) {
+    const key = `${group}.${value}`;
+    return hasMessage(key) ? t(key) : value;
+}
 
 function timeOf(value) {
     if (value === null || value === undefined) return null;
@@ -146,7 +113,7 @@ function timeOf(value) {
 
 function ago(value) {
     const date = timeOf(value);
-    if (!date) return "never";
+    if (!date) return t("never");
     const seconds = Math.round((date.getTime() - Date.now()) / 1000);
     const steps = [
         [60, "second"],
@@ -162,12 +129,16 @@ function ago(value) {
         if (Math.abs(amount) < size) return relative.format(Math.round(amount), unit);
         amount /= size;
     }
-    return date.toLocaleString();
+    return date.toLocaleString(locale);
 }
 
 function stamp(value) {
     const date = timeOf(value);
-    return h("time", { datetime: date?.toISOString(), title: date?.toLocaleString() }, ago(value));
+    return h(
+        "time",
+        { datetime: date?.toISOString(), title: date?.toLocaleString(locale) },
+        ago(value),
+    );
 }
 
 function duration(start, end) {
@@ -175,9 +146,9 @@ function duration(start, end) {
     const b = timeOf(end);
     if (!a || !b) return "";
     const seconds = Math.max(0, Math.round((b.getTime() - a.getTime()) / 1000));
-    if (seconds < 60) return `${seconds}s`;
+    if (seconds < 60) return t("secondsDuration", { seconds: count(seconds) });
     const minutes = Math.floor(seconds / 60);
-    return `${minutes}m ${seconds % 60}s`;
+    return t("minutesDuration", { minutes: count(minutes), seconds: count(seconds % 60) });
 }
 
 function count(value) {
@@ -186,11 +157,15 @@ function count(value) {
 
 /** Folder name of a projection generation. The daemon gives its full path. */
 function generationName(value) {
-    return value ? String(value).split(/[\\/]/).pop() : "none";
+    return value ? String(value).split(/[\\/]/).pop() : t("none");
 }
 
-function plural(n, one, many = `${one}s`) {
-    return `${count(n)} ${n === 1 ? one : many}`;
+function quantity(key, n) {
+    return t(key, { n: count(n), s: n === 1 ? "" : "s" });
+}
+
+function joinList(parts) {
+    return parts.join(locale === "en" ? ", " : "、");
 }
 
 function shortId(value) {
@@ -201,17 +176,17 @@ function shortId(value) {
 function usageText(usage) {
     if (!usage || typeof usage !== "object") return "";
     const parts = [];
-    if (usage.calls) parts.push(plural(usage.calls, "call"));
-    if (usage.totalTokens) parts.push(`${count(usage.totalTokens)} tokens`);
+    if (usage.calls) parts.push(quantity("callsCount", usage.calls));
+    if (usage.totalTokens) parts.push(t("tokensCount", { n: count(usage.totalTokens) }));
     if (usage.cost) parts.push(`$${Number(usage.cost).toFixed(4)}`);
     return parts.join(" · ");
 }
 
 function sourceText(source) {
     if (!source) return "";
-    if (source === "stored credential") return "Stored key";
-    if (source === "OAuth") return "Signed in with OAuth";
-    return `From ${source}`;
+    if (source === "stored credential") return t("storedKey");
+    if (source === "OAuth") return t("oauthSource");
+    return t("otherKeySource", { source });
 }
 
 const STATUS_TONES = {
@@ -231,11 +206,11 @@ function badge(text, tone = "neutral") {
 }
 
 function statusBadge(status) {
-    return badge(String(status ?? "unknown").replace("-", " "), STATUS_TONES[status] ?? "neutral");
+    return badge(enumLabel("status", status ?? "unknown"), STATUS_TONES[status]);
 }
 
 function projectName(id) {
-    if (!id) return "No project";
+    if (!id) return t("noProject");
     const project = state.projects.find((entry) => entry.id === id);
     return project ? project.name : shortId(id);
 }
@@ -256,7 +231,7 @@ async function api(method, path, body) {
     });
     if (response.status === 401) {
         lock();
-        throw new LockedError("The access token is missing or old");
+        throw new LockedError(t("accessTokenInvalid"));
     }
     const text = await response.text();
     let data = null;
@@ -271,19 +246,19 @@ async function api(method, path, body) {
         const message =
             data && typeof data === "object" && typeof data.error === "string"
                 ? data.error
-                : `The daemon answered ${response.status}`;
+                : t("apiStatus", { status: response.status });
         throw new Error(message);
     }
     return data;
 }
 
-/** Run an action. Show its error as a toast, and keep the button busy while it runs. */
-async function act(button, work) {
+/** Run an action, keeping its button busy until the result is known. */
+async function act(button, work, showError = (message) => toast(message, "danger")) {
     if (button) button.disabled = true;
     try {
         return await work();
     } catch (error) {
-        if (!(error instanceof LockedError)) toast(error.message || String(error), "danger");
+        if (!(error instanceof LockedError)) showError(error.message || String(error));
         return undefined;
     } finally {
         if (button) button.disabled = false;
@@ -319,18 +294,33 @@ function lock() {
         // Nothing to remove.
     }
     state.token = null;
+    if ($("dialog").open) $("dialog").close();
     $("app").hidden = true;
+    $("skip-link").hidden = true;
+    $("conn").hidden = true;
+    $("brand-sub").hidden = false;
     $("savebar").hidden = true;
+    document.body.classList.remove("has-savebar");
     $("locked").hidden = false;
 }
 
 // Toasts and dialogs -------------------------------------------------------------------------
 
-function toast(text, tone = "neutral") {
-    const item = h("div", { class: `toast ${tone}` }, text);
+const localizedToasts = new Map();
+
+function toast(message, tone = "neutral") {
+    const getText = typeof message === "function" ? message : null;
+    const item = h("div", { class: `toast ${tone}` }, getText ? getText() : message);
+    if (getText) localizedToasts.set(item, getText);
     $("toasts").append(item);
     setTimeout(() => item.classList.add("leaving"), tone === "danger" ? 7000 : 3500);
-    setTimeout(() => item.remove(), tone === "danger" ? 7400 : 3900);
+    setTimeout(
+        () => {
+            localizedToasts.delete(item);
+            item.remove();
+        },
+        tone === "danger" ? 7400 : 3900,
+    );
 }
 
 /**
@@ -346,27 +336,41 @@ function dialog({ title, text, fields, confirm, danger = false, submit }) {
         { type: "submit", class: `btn ${danger ? "danger" : "primary"}` },
         confirm,
     );
+    const errorMessage = h("p", { class: "notice danger", role: "alert", hidden: true });
     const form = h(
         "form",
         { class: "dialog-form" },
-        h("h2", {}, title),
+        h("h2", { id: "dialog-title" }, title),
         text ? h("p", { class: "dialog-text" }, text) : null,
         fields ? fields() : null,
+        errorMessage,
         h(
             "div",
             { class: "dialog-actions" },
             h(
                 "button",
                 { type: "button", class: "btn ghost", onclick: () => box.close() },
-                "Cancel",
+                t("cancel"),
             ),
             confirmButton,
         ),
     );
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const done = await act(confirmButton, () => submit(form));
-        if (done === true) box.close();
+        errorMessage.hidden = true;
+        const done = await act(
+            confirmButton,
+            () => submit(form),
+            (message) => {
+                if (box.open && box.contains(form)) {
+                    errorMessage.textContent = t("actionFailed", { error: message });
+                    errorMessage.hidden = false;
+                } else {
+                    toast(message, "danger");
+                }
+            },
+        );
+        if (done === true && box.contains(form)) box.close();
     });
     box.append(form);
     box.showModal();
@@ -402,13 +406,17 @@ function dirty() {
     return state.config !== null && JSON.stringify(state.config) !== JSON.stringify(state.draft);
 }
 
+function hasPendingChanges() {
+    return dirty() || state.invalid.size > 0;
+}
+
 function updateSavebar() {
-    const changed = dirty();
-    $("savebar").hidden = !changed || state.token === null;
+    const visible = hasPendingChanges() && state.token !== null;
+    $("savebar").hidden = !visible;
     $("save").disabled = state.invalid.size > 0;
     $("savebar-text").textContent =
-        state.invalid.size > 0 ? "Some values are out of range" : "You have unsaved changes";
-    document.body.classList.toggle("has-savebar", changed);
+        state.invalid.size > 0 ? t("invalidValues") : t("unsavedChanges");
+    document.body.classList.toggle("has-savebar", visible);
 }
 
 function setDraft(path, value) {
@@ -420,7 +428,7 @@ function toggleControl(path, label, hint) {
     const id = `cfg-${path}`;
     return h(
         "div",
-        { class: "setting" },
+        { class: "setting toggle" },
         h(
             "div",
             { class: "setting-text" },
@@ -444,29 +452,43 @@ function toggleControl(path, label, hint) {
 
 function numberControl(path, label, { min, max, step = 1, unit, hint }) {
     const id = `cfg-${path}`;
-    const input = h("input", {
-        type: "number",
-        id,
-        class: "input number",
-        min,
-        max,
-        step,
-        value: String(getPath(state.draft, path)),
-        oninput: () => {
-            const raw = input.value.trim();
-            const value = Number(raw);
-            const ok = raw !== "" && Number.isFinite(value) && input.checkValidity();
-            input.classList.toggle("invalid", !ok);
-            if (ok) {
-                state.invalid.delete(path);
-                setDraft(path, value);
-            } else {
-                state.invalid.add(path);
-                updateSavebar();
-            }
-        },
-    });
-    const range = max === undefined ? `${count(min)} or more` : `${count(min)} to ${count(max)}`;
+    const hintId = `${id}-hint`;
+    const invalid = state.invalid.has(path);
+    // The browser does not expose incomplete numeric input in .value. Keep the live control
+    // through language changes and data refreshes while its value is invalid.
+    const existing = invalid ? $(id) : null;
+    const input =
+        existing ??
+        h("input", {
+            type: "number",
+            id,
+            class: invalid ? "input number invalid" : "input number",
+            min,
+            max,
+            step,
+            value: invalid ? state.invalid.get(path) : String(getPath(state.draft, path)),
+            "aria-invalid": invalid ? "true" : null,
+            "aria-describedby": hintId,
+            oninput: (event) => {
+                const field = event.target;
+                const raw = field.value;
+                const value = Number(raw);
+                const ok = raw !== "" && Number.isFinite(value) && field.validity.valid;
+                field.classList.toggle("invalid", !ok);
+                field.setAttribute("aria-invalid", String(!ok));
+                if (ok) {
+                    state.invalid.delete(path);
+                    setDraft(path, value);
+                } else {
+                    state.invalid.set(path, raw);
+                    updateSavebar();
+                }
+            },
+        });
+    const range =
+        max === undefined
+            ? t("rangeMin", { min: count(min) })
+            : t("rangeBetween", { min: count(min), max: count(max) });
     return h(
         "div",
         { class: "setting" },
@@ -476,7 +498,7 @@ function numberControl(path, label, { min, max, step = 1, unit, hint }) {
             h("label", { class: "setting-label", for: id }, label),
             h(
                 "p",
-                { class: "setting-hint" },
+                { class: "setting-hint", id: hintId },
                 hint ? `${hint} ` : "",
                 h("span", { class: "range" }, range),
             ),
@@ -541,7 +563,7 @@ async function saveConfig() {
         state.invalid.clear();
         updateSavebar();
         renderView();
-        toast("Settings saved", "success");
+        toast(() => t("settingsSaved"), "success");
         void loadStatus();
     });
 }
@@ -563,7 +585,7 @@ async function loadStatus() {
 
 async function loadConfig() {
     const config = await api("GET", "/api/config");
-    const wasDirty = dirty();
+    const wasDirty = hasPendingChanges();
     state.config = config;
     if (!wasDirty || state.draft === null) {
         state.draft = structuredClone(config);
@@ -636,8 +658,8 @@ function quietly(promise) {
 
 // Live events --------------------------------------------------------------------------------
 
-function logActivity(text, tone = "neutral") {
-    state.activity.unshift({ at: Date.now(), text, tone });
+function logActivity(message, tone = "neutral") {
+    state.activity.unshift({ at: Date.now(), message, tone });
     state.activity.length = Math.min(state.activity.length, ACTIVITY_LIMIT);
     if (state.section === "overview") renderActivity();
 }
@@ -646,28 +668,47 @@ function describeDream(data) {
     const detail = data?.data ?? {};
     switch (data?.type) {
         case "pass_started":
-            return [`Dreaming pass started (${detail.trigger ?? "manual"})`, "accent"];
+            return [
+                () =>
+                    t("activityDreamStarted", {
+                        trigger: enumLabel("trigger", detail.trigger ?? "manual"),
+                    }),
+                "accent",
+            ];
         case "session_analyzed":
             return detail.ok
-                ? [`Analyzed ${detail.session}`, "neutral"]
-                : [`Could not analyze ${detail.session}`, "danger"];
+                ? [() => t("activityAnalyzed", { session: detail.session }), "neutral"]
+                : [() => t("activityAnalyzeFailed", { session: detail.session }), "danger"];
         case "project_committed":
-            return [`Memory updated for ${projectName(detail.projectId)}`, "success"];
+            return [
+                () => t("activityMemoryUpdated", { project: projectName(detail.projectId) }),
+                "success",
+            ];
         case "project_failed":
             return [
-                `Memory update failed for ${projectName(detail.projectId)}${detail.error ? `: ${detail.error}` : ""}`,
+                () =>
+                    t("activityMemoryFailed", { project: projectName(detail.projectId) }) +
+                    (detail.error ? ` · ${detail.error}` : ""),
                 "danger",
             ];
         case "global_finished":
-            return [
-                `Global memory ${detail.status === "ok" ? "updated" : detail.status}`,
-                detail.status === "ok" ? "success" : "warning",
-            ];
+            return detail.status === "ok"
+                ? [() => t("activityGlobalUpdated"), "success"]
+                : [
+                      () =>
+                          t("activityGlobalFinished", {
+                              status: enumLabel("status", detail.status),
+                          }),
+                      "warning",
+                  ];
         case "projection_written":
-            return [`Views written (${generationName(detail.generation)})`, "neutral"];
+            return [
+                () => t("activityViewsWritten", { generation: generationName(detail.generation) }),
+                "neutral",
+            ];
         case "pass_finished":
             return [
-                `Dreaming pass finished: ${detail.status}`,
+                () => t("activityDreamFinished", { status: enumLabel("status", detail.status) }),
                 STATUS_TONES[detail.status] ?? "neutral",
             ];
         default:
@@ -687,19 +728,25 @@ function onEvent(name, payload) {
         }
         void loadLogs();
     } else if (name === "import") {
-        if (data.error) logActivity(`Import failed: ${data.error}`, "danger");
+        if (data.error)
+            logActivity(() => t("activityImportFailed", { error: data.error }), "danger");
         else {
-            const parts = [`${count(data.imported)} imported`];
-            if (data.purged) parts.push(`${count(data.purged)} removed`);
-            if (data.errors) parts.push(plural(data.errors, "error"));
-            logActivity(`Import: ${parts.join(", ")}`, data.errors ? "warning" : "neutral");
+            logActivity(
+                () => {
+                    const parts = [t("activityImported", { n: count(data.imported) })];
+                    if (data.purged) parts.push(t("activityPurged", { n: count(data.purged) }));
+                    if (data.errors) parts.push(quantity("errorsCount", data.errors));
+                    return t("activityImport", { work: joinList(parts) });
+                },
+                data.errors ? "warning" : "neutral",
+            );
         }
         quietly(loadStatus());
         quietly(loadSessions());
         quietly(loadProjects());
     } else if (name === "dream") {
         const line = describeDream(data);
-        if (line) logActivity(line[0], line[1]);
+        if (line) logActivity(...line);
         if (
             data.type === "pass_started" ||
             data.type === "pass_finished" ||
@@ -710,26 +757,31 @@ function onEvent(name, payload) {
         }
         if (data.type === "pass_finished") quietly(loadSessions());
     } else if (name === "index") {
-        if (data.action === "revert") logActivity(`Run ${data.runId} reverted`, "neutral");
+        if (data.action === "revert") logActivity(() => t("activityReverted", { run: data.runId }));
         else if (data.action === "forget")
-            logActivity(`Forgot session ${shortId(data.sessionId)}`, "neutral");
+            logActivity(() => t("activityForgot", { session: shortId(data.sessionId) }));
         else if (data.action === "regenerate")
-            logActivity(`Views regenerated (${generationName(data.generation)})`, "neutral");
-        else if (NOTE_ACTIONS[data.action]) logActivity(NOTE_ACTIONS[data.action], "neutral");
+            logActivity(() =>
+                t("viewsRegenerated", { generation: generationName(data.generation) }),
+            );
+        else if (Object.hasOwn(NOTE_ACTIONS, data.action))
+            logActivity(() => t(NOTE_ACTIONS[data.action]));
         quietly(loadStatus());
         quietly(loadRuns());
         quietly(loadSessions());
     } else if (name === "config") {
         if (data.credential) {
-            logActivity(`Key ${data.set ? "saved" : "removed"} for ${data.credential}`, "neutral");
+            logActivity(() =>
+                t(data.set ? "keySaved" : "keyRemoved", { provider: data.credential }),
+            );
             quietly(loadProviders());
         } else if (data.provider) {
-            const text = data.added
-                ? `Provider ${data.provider} added`
+            const key = data.added
+                ? "activityProviderAdded"
                 : data.removed
-                  ? `Provider ${data.provider} removed`
-                  : `Models of ${data.provider} listed (${data.models})`;
-            logActivity(text, "neutral");
+                  ? "activityProviderRemoved"
+                  : "activityProviderScanned";
+            logActivity(() => t(key, { provider: data.provider, models: count(data.models) }));
             quietly(loadProviders());
         } else {
             quietly(loadConfig());
@@ -802,19 +854,29 @@ async function streamEvents() {
 
 function renderNav() {
     const nav = $("nav");
+    const focused = nav.contains(document.activeElement) ? document.activeElement.hash : null;
     nav.replaceChildren(
-        ...SECTIONS.map((section) =>
+        ...Object.keys(RENDERERS).map((id) =>
             h(
                 "a",
                 {
-                    href: `#${section.id}`,
-                    class: `nav-item${section.id === state.section ? " active" : ""}`,
-                    "aria-current": section.id === state.section ? "page" : undefined,
+                    href: `#${id}`,
+                    class: "nav-item",
+                    "aria-current": id === state.section ? "page" : undefined,
                 },
-                section.label,
+                t(id),
             ),
         ),
     );
+    const links = [...nav.querySelectorAll("a")];
+    links.find((link) => link.hash === focused)?.focus({ preventScroll: true });
+    const current = links.find((link) => link.hash === `#${state.section}`);
+    if (current && nav.scrollWidth > nav.clientWidth) {
+        const { left, right } = current.getBoundingClientRect();
+        const bounds = nav.getBoundingClientRect();
+        if (left < bounds.left) nav.scrollLeft += left - bounds.left - 2;
+        else if (right > bounds.right) nav.scrollLeft += right - bounds.right + 2;
+    }
 }
 
 function renderConn() {
@@ -823,15 +885,15 @@ function renderConn() {
     conn.className = `conn ${state.connected ? (busy ? "busy" : "live") : "down"}`;
     const version = state.status?.daemon?.version ?? state.version;
     conn.textContent = state.connected
-        ? `${busy ? "Dreaming" : "Connected"}${version ? ` · v${version}` : ""}`
-        : "Reconnecting";
+        ? `${t(busy ? "dreamingActive" : "connected")}${version ? ` · v${version}` : ""}`
+        : t("reconnecting");
 }
 
 /** Render the current section. Keep the focused control when it is drawn again. */
 function renderView() {
-    const section = SECTIONS.find((entry) => entry.id === state.section) ?? SECTIONS[0];
-    $("page-title").textContent = section.label;
-    $("page-lede").textContent = section.lede;
+    const section = state.section;
+    $("page-title").textContent = t(section);
+    $("page-lede").textContent = t(`${section}Lede`);
     const focused = document.activeElement?.id;
     const previousLog = $("log-content");
     const logTop = previousLog?.scrollTop ?? 0;
@@ -840,7 +902,8 @@ function renderView() {
         !previousLog || previousLog.scrollHeight - previousLog.clientHeight - logTop < 32;
     const view = $("view");
     // replaceChildren turns a null into the text "null".
-    view.replaceChildren(...[RENDERERS[section.id]()].flat().filter(Boolean));
+    view.replaceChildren(...[RENDERERS[section]()].flat().filter(Boolean));
+    if (section === "overview") renderActivity();
     const log = $("log-content");
     if (log) {
         log.scrollTop = followLogs ? log.scrollHeight : logTop;
@@ -852,7 +915,7 @@ function renderView() {
     }
 }
 
-function loading(text = "Loading") {
+function loading(text = t("loading")) {
     return h("div", { class: "empty" }, text);
 }
 
@@ -892,12 +955,16 @@ function renderOverview() {
     const dreaming = status.dreaming ?? {};
     const noModel = !dreaming.model;
 
-    const importButton = h("button", { type: "button", class: "btn" }, "Import now");
+    const importButton = h("button", { type: "button", class: "btn" }, t("importNow"));
     importButton.addEventListener("click", () =>
         act(importButton, async () => {
             const result = await api("POST", "/api/import", {});
             toast(
-                `Import done: ${count(result.imported)} imported, ${count(result.unchanged)} unchanged`,
+                () =>
+                    t("importDone", {
+                        imported: count(result.imported),
+                        unchanged: count(result.unchanged),
+                    }),
                 "success",
             );
             await loadStatus();
@@ -906,20 +973,23 @@ function renderOverview() {
     const dreamButton = h(
         "button",
         { type: "button", class: "btn primary", disabled: busy || noModel },
-        busy ? "Dreaming…" : "Dream now",
+        busy ? t("dreamingActive") : t("dreamNow"),
     );
     dreamButton.addEventListener("click", () =>
         act(dreamButton, async () => {
             await api("POST", "/api/dream", { force: true, wait: false });
-            toast("Dreaming pass started", "success");
+            toast(() => t("dreamStarted"), "success");
             await loadStatus();
         }),
     );
-    const regenerateButton = h("button", { type: "button", class: "btn" }, "Regenerate views");
+    const regenerateButton = h("button", { type: "button", class: "btn" }, t("regenerateViews"));
     regenerateButton.addEventListener("click", () =>
         act(regenerateButton, async () => {
             const result = await api("POST", "/api/regenerate", {});
-            toast(`Views regenerated (${generationName(result.generation)})`, "success");
+            toast(
+                () => t("viewsRegenerated", { generation: generationName(result.generation) }),
+                "success",
+            );
             await loadStatus();
         }),
     );
@@ -932,55 +1002,63 @@ function renderOverview() {
             { class: `chip ${on ? "on" : "off"}` },
             h("span", { class: "dot", "aria-hidden": "true" }),
             HARNESS_NAMES[id],
-            h("span", { class: "chip-state" }, on ? "on" : "off"),
+            h("span", { class: "chip-state" }, t(on ? "on" : "off")),
         );
     });
+    const passUsage = usageText(pass?.usage);
 
     return [
         h(
             "div",
             { class: "stats" },
             stat(
-                "Sessions",
+                t("sessions"),
                 count(counts.sessions),
-                `${count(counts.unprocessed)} waiting for Dreaming`,
+                t("waitForDreaming", { n: count(counts.unprocessed) }),
             ),
-            stat("Projects", count(counts.projects)),
-            stat("Memory items", count(items), itemBreakdown(counts.items)),
-            stat(
-                "Events",
-                count(counts.events),
-                `View generation ${generationName(status.generation)}`,
-            ),
+            stat(t("projects"), count(counts.projects)),
+            stat(t("memoryItems"), count(items), itemBreakdown(counts.items)),
+            stat(t("events"), count(counts.events)),
         ),
         h(
             "div",
             { class: "grid two" },
             card(
-                "Dreaming",
+                t("dreaming"),
                 statusBadge(dreaming.enabled ? (busy ? "running" : "idle") : "skipped"),
                 noModel
                     ? h(
                           "div",
                           { class: "notice warning" },
-                          "No model is set, so no pass runs. ",
-                          h("a", { href: "#dreaming" }, "Choose a model"),
+                          t("noModelNotice"),
+                          " ",
+                          h("a", { href: "#dreaming" }, t("chooseModel")),
                       )
                     : null,
                 h(
                     "dl",
                     { class: "facts" },
-                    fact("Model", dreaming.model ? h("code", {}, dreaming.model) : "None"),
-                    fact("Thinking", dreaming.thinking ?? "low"),
-                    fact("Schedule", dreaming.enabled ? "On" : "Off, manual passes only"),
+                    fact(t("model"), dreaming.model ? h("code", {}, dreaming.model) : t("none")),
+                    fact(t("thinking"), enumLabel("thinking", dreaming.thinking ?? "low")),
+                    fact(t("schedule"), t(dreaming.enabled ? "on" : "manualPassesOnly")),
                     fact(
-                        "Last pass",
-                        pass ? [statusBadge(pass.status), " ", stamp(pass.finishedAt)] : "None yet",
+                        t("lastPass"),
+                        pass
+                            ? [statusBadge(pass.status), " ", stamp(pass.finishedAt)]
+                            : t("noneYet"),
                     ),
                     pass
                         ? fact(
-                              "Last pass work",
-                              `${plural(pass.eligible, "eligible session")}, ${plural(pass.projects?.length ?? 0, "project")}${usageText(pass.usage) ? ` · ${usageText(pass.usage)}` : ""}`,
+                              t("lastPassWork"),
+                              [
+                                  joinList([
+                                      quantity("eligibleCount", pass.eligible),
+                                      quantity("projectsCount", pass.projects?.length ?? 0),
+                                  ]),
+                                  passUsage,
+                              ]
+                                  .filter(Boolean)
+                                  .join(" · "),
                           )
                         : null,
                 ),
@@ -994,17 +1072,18 @@ function renderOverview() {
                 h("div", { class: "actions" }, dreamButton, importButton, regenerateButton),
             ),
             card(
-                "Sources",
-                h("a", { href: "#sources", class: "link" }, "Edit"),
+                t("sources"),
+                h("a", { href: "#sources", class: "link" }, t("edit")),
                 h("div", { class: "chips" }, harnesses),
                 h(
                     "dl",
                     { class: "facts" },
-                    fact("Memory home", h("code", {}, status.home)),
-                    fact("Views", h("code", {}, status.views)),
+                    fact(t("memoryHome"), h("code", {}, status.home)),
+                    fact(t("views"), h("code", {}, status.views)),
+                    fact(t("currentGeneration"), generationName(status.generation)),
                     status.lastRun
-                        ? fact("Last run", [
-                              `#${status.lastRun.id} ${status.lastRun.kind} `,
+                        ? fact(t("lastRun"), [
+                              `#${status.lastRun.id} ${enumLabel("run", status.lastRun.kind)} `,
                               statusBadge(status.lastRun.status),
                               " ",
                               stamp(status.lastRun.startedAt),
@@ -1014,8 +1093,8 @@ function renderOverview() {
             ),
         ),
         card(
-            "Activity",
-            h("span", { class: "muted small" }, "Live from the daemon"),
+            t("activity"),
+            h("span", { class: "muted small" }, t("activityLive")),
             h("ol", { class: "activity", id: "activity" }),
         ),
     ];
@@ -1023,8 +1102,13 @@ function renderOverview() {
 
 function itemBreakdown(items) {
     const entries = Object.entries(items ?? {}).filter(([, n]) => Number(n) > 0);
-    if (entries.length === 0) return "No items yet";
-    return entries.map(([kind, n]) => `${count(n)} ${kind.replace(/_/g, " ")}`).join(" · ");
+    if (entries.length === 0) return t("noItems");
+    return entries
+        .map(([kind, n]) => {
+            const key = `kind.${kind}`;
+            return hasMessage(key) ? quantity(key, n) : t("itemKindCount", { n: count(n), kind });
+        })
+        .join(" · ");
 }
 
 function fact(label, value) {
@@ -1035,9 +1119,7 @@ function renderActivity() {
     const list = $("activity");
     if (!list) return;
     if (state.activity.length === 0) {
-        list.replaceChildren(
-            h("li", { class: "activity-empty" }, "Nothing yet. Events appear here as they happen."),
-        );
+        list.replaceChildren(h("li", { class: "activity-empty" }, t("noActivity")));
         return;
     }
     list.replaceChildren(
@@ -1046,8 +1128,12 @@ function renderActivity() {
                 "li",
                 { class: `activity-item ${entry.tone}` },
                 h("span", { class: "dot", "aria-hidden": "true" }),
-                h("span", { class: "activity-text" }, entry.text),
-                h("span", { class: "activity-time" }, new Date(entry.at).toLocaleTimeString()),
+                h("span", { class: "activity-text" }, entry.message()),
+                h(
+                    "span",
+                    { class: "activity-time" },
+                    new Date(entry.at).toLocaleTimeString(locale),
+                ),
             ),
         ),
     );
@@ -1062,45 +1148,38 @@ function renderSources() {
             card(
                 HARNESS_NAMES[id],
                 badge(
-                    state.draft.harnesses[id].enabled ? "Importing" : "Off",
+                    t(state.draft.harnesses[id].enabled ? "importing" : "off"),
                     state.draft.harnesses[id].enabled ? "success" : "neutral",
                 ),
-                toggleControl(`harnesses.${id}.enabled`, `Import ${HARNESS_NAMES[id]} sessions`),
-                textControl(
-                    `harnesses.${id}.root`,
-                    "Session folder",
-                    "The folder that holds the native session files.",
+                toggleControl(
+                    `harnesses.${id}.enabled`,
+                    t("importHarness", { harness: HARNESS_NAMES[id] }),
                 ),
+                textControl(`harnesses.${id}.root`, t("sessionFolder"), t("sessionFolderHint")),
                 h(
                     "p",
                     { class: "card-note" },
-                    id === "pi"
-                        ? [
-                              "To load memory into Pi sessions, add the extension: ",
-                              h("code", {}, "lune-memory setup pi"),
-                              " prints the install command.",
-                          ]
-                        : [
-                              "To load memory at session start, run ",
-                              h("code", {}, `lune-memory setup ${id} --install-hook`),
-                              ".",
-                          ],
+                    t(id === "pi" ? "piSetupHint" : "hookSetupHint"),
+                    " ",
+                    h(
+                        "code",
+                        {},
+                        id === "pi"
+                            ? "lune-memory setup pi"
+                            : `lune-memory setup ${id} --install-hook`,
+                    ),
                 ),
             ),
         ),
         card(
-            "Import",
+            t("import"),
             null,
-            numberControl("importSeconds", "Import interval", {
+            numberControl("importSeconds", t("importInterval"), {
                 min: 5,
-                unit: "seconds",
-                hint: "Time between import scans in the daemon.",
+                unit: t("seconds"),
+                hint: t("importIntervalHint"),
             }),
-            toggleControl(
-                "autoStart",
-                "Start the daemon when needed",
-                "Hooks, the MCP server and the Pi extension start the daemon in the background when it does not run.",
-            ),
+            toggleControl("autoStart", t("autoStart"), t("autoStartHint")),
         ),
     ];
 }
@@ -1126,15 +1205,15 @@ function modelControl(path, label, hint) {
     const provider = providerOfModel(current);
     const model = provider?.models.find((entry) => `${provider.id}/${entry.id}` === current);
     let shown;
-    if (!state.providers) shown = h("span", { class: "muted" }, "Loading providers");
-    else if (!current) shown = h("span", { class: "muted" }, "None (no Dreaming)");
+    if (!state.providers) shown = h("span", { class: "muted" }, t("loadingProviders"));
+    else if (!current) shown = h("span", { class: "muted" }, t("noDreamingModel"));
     else {
         shown = [
             h("span", { class: "picker-name" }, model ? model.name || model.id : current),
             h(
                 "span",
                 { class: "picker-ref" },
-                model ? `${provider.name} · ${current}` : "Not among the listed models",
+                model ? `${provider.name} · ${current}` : t("modelNotListed"),
             ),
         ];
     }
@@ -1191,8 +1270,8 @@ function pickModel(current, onPick) {
     const search = h("input", {
         type: "search",
         class: "input",
-        placeholder: "Search models and providers",
-        "aria-label": "Search models and providers",
+        placeholder: t("searchModels"),
+        "aria-label": t("searchModels"),
         autocomplete: "off",
         spellcheck: "false",
     });
@@ -1212,14 +1291,16 @@ function pickModel(current, onPick) {
                 "span",
                 { class: "picker-model-line" },
                 h("span", { class: "picker-model-name" }, model.name || model.id),
-                model.reasoning ? badge("reasoning", "accent") : null,
+                model.reasoning ? badge(t("reasoning"), "accent") : null,
             ),
             h(
                 "span",
                 { class: "picker-model-sub" },
                 model.name && model.name !== model.id ? h("code", {}, model.id) : null,
                 model.name && model.name !== model.id && model.contextWindow ? " · " : null,
-                model.contextWindow ? `${contextText(model.contextWindow)} context` : null,
+                model.contextWindow
+                    ? t("modelContext", { size: contextText(model.contextWindow) })
+                    : null,
             ),
         );
     };
@@ -1242,10 +1323,10 @@ function pickModel(current, onPick) {
         body.replaceChildren(
             h(
                 "div",
-                { class: "picker-providers", "aria-label": "Providers" },
+                { class: "picker-providers", "aria-label": t("providers") },
                 entries.map((entry, index) => [
                     index === firstWithoutKey
-                        ? h("div", { class: "picker-divider" }, "No key yet")
+                        ? h("div", { class: "picker-divider" }, t("noKeyYet"))
                         : null,
                     h(
                         "button",
@@ -1265,7 +1346,7 @@ function pickModel(current, onPick) {
             ),
             h(
                 "div",
-                { class: "picker-models", "aria-label": "Models" },
+                { class: "picker-models", "aria-label": t("modelList") },
                 active
                     ? [
                           shown.map((model) => modelRow(active.provider, model)),
@@ -1273,25 +1354,28 @@ function pickModel(current, onPick) {
                               ? h(
                                     "p",
                                     { class: "picker-note" },
-                                    `Showing ${count(shown.length)} of ${count(active.models.length)} models. Type in the search box to narrow the list.`,
+                                    t("modelListLimit", {
+                                        shown: count(shown.length),
+                                        total: count(active.models.length),
+                                    }),
                                 )
                               : null,
                       ]
-                    : empty("No model matches the search."),
+                    : empty(t("noModelMatch")),
             ),
         );
     };
 
     search.addEventListener("input", render);
     search.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter") return;
+        if (event.key !== "Enter" || event.isComposing) return;
         event.preventDefault();
         body.querySelector(".picker-model")?.click();
     });
     const root = h(
         "div",
         { class: "dialog-form picker-form" },
-        h("h2", {}, "Choose a model"),
+        h("h2", { id: "dialog-title" }, t("chooseModel")),
         search,
         body,
         h(
@@ -1305,18 +1389,19 @@ function pickModel(current, onPick) {
                           class: "btn ghost picker-clear",
                           onclick: () => pick(null),
                       },
-                      "Use no model",
+                      t("clearModel"),
                   )
                 : null,
             h(
                 "button",
                 { type: "button", class: "btn ghost", onclick: () => box.close() },
-                "Cancel",
+                t("cancel"),
             ),
         ),
     );
     // Arrow keys move between the search box and the model rows. Tab reaches the providers.
     root.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
         const down = event.key === "ArrowDown";
         if (!down && event.key !== "ArrowUp") return;
         const rows = [...body.querySelectorAll(".picker-model")];
@@ -1340,77 +1425,77 @@ function renderDreaming() {
     const provider = providerOfModel(model);
     return [
         card(
-            "Model",
-            state.providers ? null : h("span", { class: "muted small" }, "Loading providers"),
-            modelControl(
-                "dreaming.model",
-                "Dreaming model",
-                "Sessions go to this model. Pick one whose provider has a key.",
-            ),
+            t("model"),
+            state.providers ? null : h("span", { class: "muted small" }, t("loadingProviders")),
+            modelControl("dreaming.model", t("dreamingModel"), t("dreamingModelHint")),
             providersNotice(),
             provider && !provider.configured
                 ? h(
                       "div",
                       { class: "notice warning" },
-                      `${provider.name} has no key yet. `,
-                      h("a", { href: "#models" }, "Add a key"),
+                      t("providerNeedsKey", { provider: provider.name }),
+                      " ",
+                      h("a", { href: "#models" }, t("addKey")),
                   )
                 : null,
             selectControl(
                 "dreaming.thinking",
-                "Thinking level",
+                t("thinkingLevel"),
                 (current) =>
                     THINKING.map((level) =>
-                        h("option", { value: level, selected: level === current }, level),
+                        h(
+                            "option",
+                            { value: level, selected: level === current },
+                            enumLabel("thinking", level),
+                        ),
                     ),
-                "Used when the model supports reasoning.",
+                t("thinkingHint"),
             ),
         ),
         card(
-            "Schedule",
+            t("schedule"),
             null,
-            toggleControl(
-                "dreaming.enabled",
-                "Run scheduled passes",
-                "When off, Dreaming runs only when you start it.",
-            ),
-            numberControl("dreaming.idleHours", "Idle time before Dreaming", {
+            toggleControl("dreaming.enabled", t("schedulePasses"), t("scheduleHint")),
+            numberControl("dreaming.idleHours", t("idleHours"), {
                 min: 0,
                 step: 0.5,
-                unit: "hours",
-                hint: "A session waits this long after its last change.",
+                unit: t("hours"),
+                hint: t("idleHoursHint"),
             }),
-            numberControl("dreaming.scanMinutes", "Scan interval", {
+            numberControl("dreaming.scanMinutes", t("scanInterval"), {
                 min: 1,
-                unit: "minutes",
-                hint: "Time between eligibility scans.",
+                unit: t("minutes"),
+                hint: t("scanIntervalHint"),
             }),
-            numberControl("dreaming.historyDays", "History limit", {
+            numberControl("dreaming.historyDays", t("historyLimit"), {
                 min: 0,
-                unit: "days",
-                hint: "Older sessions are kept but never analyzed. 0 means no limit.",
+                unit: t("days"),
+                hint: t("historyLimitHint"),
             }),
         ),
         card(
-            "Pass limits",
+            t("passLimits"),
             null,
-            numberControl("dreaming.maxSessionsPerPass", "Sessions per pass", { min: 1, max: 100 }),
-            numberControl("dreaming.maxCharsPerSession", "Characters per session", {
-                min: 1000,
-                step: 1000,
-                hint: "Longer sessions are cut to fit.",
-            }),
-            numberControl("dreaming.concurrency", "Parallel model calls", { min: 1, max: 16 }),
-        ),
-        card(
-            "Retries",
-            null,
-            numberControl("dreaming.maxAttempts", "Attempts per session", {
+            numberControl("dreaming.maxSessionsPerPass", t("sessionsPerPass"), {
                 min: 1,
                 max: 100,
-                hint: "After this many failed passes, a session waits for new content.",
             }),
-            numberControl("dreaming.maxRetries", "Retries per model call", { min: 0, max: 10 }),
+            numberControl("dreaming.maxCharsPerSession", t("charsPerSession"), {
+                min: 1000,
+                step: 1000,
+                hint: t("charsPerSessionHint"),
+            }),
+            numberControl("dreaming.concurrency", t("parallelCalls"), { min: 1, max: 16 }),
+        ),
+        card(
+            t("retries"),
+            null,
+            numberControl("dreaming.maxAttempts", t("attemptsPerSession"), {
+                min: 1,
+                max: 100,
+                hint: t("attemptsHint"),
+            }),
+            numberControl("dreaming.maxRetries", t("retriesPerCall"), { min: 0, max: 10 }),
         ),
     ];
 }
@@ -1420,35 +1505,31 @@ function renderStorage() {
     const status = state.status;
     return [
         card(
-            "Retention",
+            t("retention"),
             null,
-            numberControl("retentionDays", "Keep session events", {
+            numberControl("retentionDays", t("keepEvents"), {
                 min: 0,
-                unit: "days",
-                hint: "Events of older sessions are deleted. 0 keeps everything.",
+                unit: t("days"),
+                hint: t("retentionHint"),
             }),
-            numberControl("generations", "View generations", {
+            numberControl("generations", t("viewGenerations"), {
                 min: 1,
                 max: 20,
-                hint: "Older Markdown views kept for restore.",
+                hint: t("viewGenerationsHint"),
             }),
         ),
         status
             ? card(
-                  "Locations",
+                  t("locations"),
                   null,
                   h(
                       "dl",
                       { class: "facts" },
-                      fact("Memory home", h("code", {}, status.home)),
-                      fact("Markdown views", h("code", {}, status.views)),
-                      fact("Current generation", generationName(status.generation)),
+                      fact(t("memoryHome"), h("code", {}, status.home)),
+                      fact(t("markdownViews"), h("code", {}, status.views)),
+                      fact(t("currentGeneration"), generationName(status.generation)),
                   ),
-                  h(
-                      "p",
-                      { class: "card-note" },
-                      "Set LUNE_MEMORY_HOME before the daemon starts to move the memory home.",
-                  ),
+                  h("p", { class: "card-note" }, t("memoryHomeHint")),
               )
             : null,
     ];
@@ -1457,17 +1538,10 @@ function renderStorage() {
 // Rendering: models and keys -----------------------------------------------------------------
 
 function renderModels() {
-    if (!state.providers) return loading("Loading providers");
+    if (!state.providers) return loading(t("loadingProviders"));
     const stored = new Set(state.credentials.map((entry) => entry.providerId));
-    const filter = state.providerFilter.trim().toLowerCase();
     const keyed = state.providers
         .filter((provider) => provider.apiKey)
-        .filter(
-            (provider) =>
-                !filter ||
-                provider.name.toLowerCase().includes(filter) ||
-                provider.id.toLowerCase().includes(filter),
-        )
         .sort(
             (a, b) =>
                 Number(b.custom) - Number(a.custom) ||
@@ -1476,47 +1550,54 @@ function renderModels() {
         );
     const others = state.providers.filter((provider) => !provider.apiKey);
 
+    const list = h("div", { class: "list" });
+    const total = h("span", { class: "muted small", "aria-live": "polite" });
+    const filterProviders = () => {
+        const filter = state.providerFilter.trim().toLowerCase();
+        const matches = keyed.filter(
+            (provider) =>
+                provider.name.toLowerCase().includes(filter) ||
+                provider.id.toLowerCase().includes(filter),
+        );
+        total.textContent = quantity("providersCount", matches.length);
+        list.replaceChildren(
+            ...(matches.length === 0
+                ? [empty(t("noProviderMatch"))]
+                : matches.map((provider) => providerRow(provider, stored.has(provider.id)))),
+        );
+    };
+    const updateFilter = (event) => {
+        if (event.target.value === state.providerFilter) return;
+        state.providerFilter = event.target.value;
+        filterProviders();
+    };
     const search = h("input", {
         type: "search",
         id: "provider-filter",
         class: "input",
-        placeholder: "Filter providers",
+        placeholder: t("filterProviders"),
+        "aria-label": t("filterProviders"),
         value: state.providerFilter,
         oninput: (event) => {
-            state.providerFilter = event.target.value;
-            renderView();
+            if (!event.isComposing) updateFilter(event);
         },
+        oncompositionend: updateFilter,
     });
+    filterProviders();
 
-    const addButton = h("button", { type: "button", class: "btn primary" }, "Add provider");
+    const addButton = h("button", { type: "button", class: "btn primary" }, t("addProvider"));
     addButton.addEventListener("click", addProviderDialog);
 
     return [
         providersNotice(),
-        h(
-            "div",
-            { class: "toolbar" },
-            addButton,
-            search,
-            h("span", { class: "muted small" }, `${plural(keyed.length, "provider")}`),
-        ),
-        h(
-            "div",
-            { class: "list" },
-            keyed.length === 0
-                ? empty("No provider matches the filter.")
-                : keyed.map((provider) => providerRow(provider, stored.has(provider.id))),
-        ),
+        h("div", { class: "toolbar" }, addButton, search, total),
+        list,
         others.length
             ? h(
                   "details",
                   { class: "more" },
-                  h("summary", {}, `${plural(others.length, "provider")} without API keys`),
-                  h(
-                      "p",
-                      { class: "card-note" },
-                      "These providers sign in another way, for example OAuth through Pi or cloud credentials. lune-memory uses them when they are set up.",
-                  ),
+                  h("summary", {}, quantity("providersWithoutKeys", others.length)),
+                  h("p", { class: "card-note" }, t("otherProvidersHint")),
                   h(
                       "ul",
                       { class: "plain" },
@@ -1527,8 +1608,8 @@ function renderModels() {
                               provider.name,
                               " ",
                               provider.configured
-                                  ? badge(sourceText(provider.source) || "Ready", "success")
-                                  : badge("Not set up"),
+                                  ? badge(sourceText(provider.source) || t("ready"), "success")
+                                  : badge(t("notSetUp")),
                           ),
                       ),
                   ),
@@ -1541,16 +1622,16 @@ function providerRow(provider, hasStoredKey) {
     const setButton = h(
         "button",
         { type: "button", class: "btn small" },
-        hasStoredKey ? "Replace key" : "Set key",
+        hasStoredKey ? t("replaceKey") : t("setKey"),
     );
     setButton.addEventListener("click", () =>
         dialog({
-            title: `${provider.name} API key`,
-            text: "The key is saved in the local credential file with owner-only access. It is not shown again.",
-            confirm: "Save key",
+            title: t("providerApiKey", { provider: provider.name }),
+            text: t("keySaveHint"),
+            confirm: t("saveKey"),
             fields: () =>
                 field(
-                    "API key",
+                    t("apiKey"),
                     h("input", {
                         type: "password",
                         name: "key",
@@ -1564,26 +1645,26 @@ function providerRow(provider, hasStoredKey) {
                 const key = form.elements.key.value.trim();
                 if (!key) return false;
                 await api("PUT", `/api/credentials/${encodeURIComponent(provider.id)}`, { key });
-                toast(`Key saved for ${provider.name}`, "success");
+                toast(() => t("keySaved", { provider: provider.name }), "success");
                 await loadProviders();
                 return true;
             },
         }),
     );
     const removeButton = hasStoredKey
-        ? h("button", { type: "button", class: "btn small ghost danger-text" }, "Remove key")
+        ? h("button", { type: "button", class: "btn small ghost danger-text" }, t("removeKey"))
         : null;
     removeButton?.addEventListener("click", () =>
         dialog({
-            title: `Remove the ${provider.name} key?`,
-            text: "Dreaming stops for models of this provider until a key is set again, unless an environment variable gives one.",
-            confirm: "Remove key",
+            title: t("removeKeyTitle", { provider: provider.name }),
+            text: t("removeKeyHint"),
+            confirm: t("removeKey"),
             danger: true,
             submit: async () => {
                 await api("PUT", `/api/credentials/${encodeURIComponent(provider.id)}`, {
                     key: "",
                 });
-                toast(`Key removed for ${provider.name}`, "success");
+                toast(() => t("keyRemoved", { provider: provider.name }), "success");
                 await loadProviders();
                 return true;
             },
@@ -1602,7 +1683,7 @@ function providerRow(provider, hasStoredKey) {
                 " ",
                 h("code", { class: "muted" }, provider.id),
                 provider.custom
-                    ? [" ", badge(API_NAMES[provider.api] ?? "Custom", "outline")]
+                    ? [" ", badge(API_NAMES[provider.api] ?? t("custom"), "outline")]
                     : null,
             ),
             provider.custom && provider.baseUrl
@@ -1612,10 +1693,10 @@ function providerRow(provider, hasStoredKey) {
                 "div",
                 { class: "row-sub" },
                 provider.configured
-                    ? badge(sourceText(provider.source) || "Ready", "success")
-                    : badge("No key"),
+                    ? badge(sourceText(provider.source) || t("ready"), "success")
+                    : badge(t("noKey")),
                 " ",
-                plural(provider.models.length, "model"),
+                quantity("modelsCount", provider.models.length),
             ),
         ),
         h(
@@ -1630,31 +1711,38 @@ function providerRow(provider, hasStoredKey) {
 
 /** Rescan and remove buttons of a provider that models.json holds. */
 function customProviderActions(provider) {
-    const scanButton = h("button", { type: "button", class: "btn small" }, "Scan models");
+    const scanButton = h("button", { type: "button", class: "btn small" }, t("scanModels"));
     scanButton.addEventListener("click", () =>
         act(scanButton, async () => {
             const result = await api(
                 "POST",
                 `/api/providers/${encodeURIComponent(provider.id)}/scan`,
             );
-            toast(`${provider.name}: ${plural(result.models, "model")} listed`, "success");
+            toast(
+                () =>
+                    t("modelsListed", {
+                        provider: provider.name,
+                        models: quantity("modelsCount", result.models),
+                    }),
+                "success",
+            );
             await loadProviders();
         }),
     );
     const removeButton = h(
         "button",
         { type: "button", class: "btn small ghost danger-text" },
-        "Remove provider",
+        t("removeProvider"),
     );
     removeButton.addEventListener("click", () =>
         dialog({
-            title: `Remove ${provider.name}?`,
-            text: "The provider leaves models.json and its stored key is deleted. Dreaming stops while one of its models is selected.",
-            confirm: "Remove provider",
+            title: t("removeProviderTitle", { provider: provider.name }),
+            text: t("removeProviderHint"),
+            confirm: t("removeProvider"),
             danger: true,
             submit: async () => {
                 await api("DELETE", `/api/providers/${encodeURIComponent(provider.id)}`);
-                toast(`${provider.name} removed`, "success");
+                toast(() => t("providerRemoved", { provider: provider.name }), "success");
                 await loadProviders();
                 return true;
             },
@@ -1665,12 +1753,12 @@ function customProviderActions(provider) {
 
 function addProviderDialog() {
     dialog({
-        title: "Add a provider",
-        text: "An endpoint that speaks one of the three protocols. lune-memory asks it for its models and keeps them in models.json, which has the format of the models.json of Pi.",
-        confirm: "Add provider",
+        title: t("addProviderTitle"),
+        text: t("addProviderHint"),
+        confirm: t("addProvider"),
         fields: () => [
             field(
-                "Provider id",
+                t("providerId"),
                 h("input", {
                     name: "id",
                     class: "input mono",
@@ -1680,11 +1768,14 @@ function addProviderDialog() {
                     autocomplete: "off",
                     spellcheck: "false",
                 }),
-                "Model references read my-gateway/model-id. Letters, digits, dots, dashes and underscores.",
+                t("providerIdHint"),
             ),
-            field("Name", h("input", { name: "name", class: "input", placeholder: "Optional" })),
             field(
-                "Protocol",
+                t("name"),
+                h("input", { name: "name", class: "input", placeholder: t("optional") }),
+            ),
+            field(
+                t("protocol"),
                 h(
                     "select",
                     { name: "api", class: "input select" },
@@ -1692,7 +1783,7 @@ function addProviderDialog() {
                 ),
             ),
             field(
-                "Base URL",
+                t("baseUrl"),
                 h("input", {
                     name: "baseUrl",
                     type: "url",
@@ -1701,10 +1792,10 @@ function addProviderDialog() {
                     placeholder: "https://api.example.com/v1",
                     spellcheck: "false",
                 }),
-                "With the OpenAI protocols, the URL ends in /v1. With Anthropic Messages, it is the host without /v1.",
+                t("baseUrlHint"),
             ),
             field(
-                "API key",
+                t("apiKey"),
                 h("input", {
                     type: "password",
                     name: "key",
@@ -1712,13 +1803,13 @@ function addProviderDialog() {
                     autocomplete: "off",
                     spellcheck: "false",
                 }),
-                "Dreaming needs a key. Any text works for a local endpoint that ignores keys. It stays in the local credential file.",
+                t("customKeyHint"),
             ),
             h(
                 "label",
                 { class: "check" },
                 h("input", { type: "checkbox", name: "scan", checked: true }),
-                "List the models of the endpoint after adding it",
+                t("scanOnAdd"),
             ),
         ],
         submit: async (form) => {
@@ -1735,13 +1826,20 @@ function addProviderDialog() {
             await loadProviders();
             if (added.scanError) {
                 toast(
-                    `${added.id} was added, but listing its models failed: ${added.scanError}`,
+                    () => t("providerScanFailed", { provider: added.id, error: added.scanError }),
                     "danger",
                 );
             } else if (added.scan) {
-                toast(`${added.id} added with ${plural(added.scan.models, "model")}`, "success");
+                toast(
+                    () =>
+                        t("providerAddedWithModels", {
+                            provider: added.id,
+                            models: quantity("modelsCount", added.scan.models),
+                        }),
+                    "success",
+                );
             } else {
-                toast(`${added.id} added`, "success");
+                toast(() => t("providerAdded", { provider: added.id }), "success");
             }
             return true;
         },
@@ -1754,7 +1852,7 @@ function providersNotice() {
     return h(
         "div",
         { class: "notice danger" },
-        "models.json has a problem. A provider that fails to load is missing, and Dreaming does not run while the file cannot be read.",
+        t("providersError"),
         h("pre", {}, state.providersError),
     );
 }
@@ -1765,16 +1863,16 @@ function renderProjects() {
     const registerButton = h(
         "button",
         { type: "button", class: "btn primary" },
-        "Register project",
+        t("registerProject"),
     );
     registerButton.addEventListener("click", () =>
         dialog({
-            title: "Register a project",
-            text: "Sessions under this folder, or under other clones of the same repository, join the project.",
-            confirm: "Register",
+            title: t("registerProjectTitle"),
+            text: t("registerProjectHint"),
+            confirm: t("register"),
             fields: () => [
                 field(
-                    "Folder",
+                    t("folder"),
                     h("input", {
                         name: "path",
                         class: "input mono",
@@ -1784,8 +1882,8 @@ function renderProjects() {
                     }),
                 ),
                 field(
-                    "Name",
-                    h("input", { name: "name", class: "input", placeholder: "Optional" }),
+                    t("name"),
+                    h("input", { name: "name", class: "input", placeholder: t("optional") }),
                 ),
             ],
             submit: async (form) => {
@@ -1795,7 +1893,7 @@ function renderProjects() {
                     path,
                     ...(name ? { name } : {}),
                 });
-                toast(`Registered ${project.name}`, "success");
+                toast(() => t("projectRegistered", { project: project.name }), "success");
                 await loadProjects();
                 return true;
             },
@@ -1813,7 +1911,7 @@ function renderProjects() {
                 quietly(loadProjects());
             },
         }),
-        "Show merged projects",
+        t("showMerged"),
     );
     const projects = state.projects;
     return [
@@ -1821,23 +1919,21 @@ function renderProjects() {
         h(
             "div",
             { class: "list" },
-            projects.length === 0
-                ? empty("No projects yet. They appear when sessions are imported.")
-                : projects.map(projectRow),
+            projects.length === 0 ? empty(t("noProjects")) : projects.map(projectRow),
         ),
     ];
 }
 
 function projectRow(project) {
     const active = state.projects.filter((entry) => !entry.mergedInto && entry.id !== project.id);
-    const rename = h("button", { type: "button", class: "btn small ghost" }, "Rename");
+    const rename = h("button", { type: "button", class: "btn small ghost" }, t("rename"));
     rename.addEventListener("click", () =>
         dialog({
-            title: "Rename project",
-            confirm: "Rename",
+            title: t("renameProject"),
+            confirm: t("rename"),
             fields: () =>
                 field(
-                    "Name",
+                    t("name"),
                     h("input", {
                         name: "name",
                         class: "input",
@@ -1849,7 +1945,7 @@ function projectRow(project) {
                 await api("POST", `/api/projects/${encodeURIComponent(project.id)}/rename`, {
                     name: form.elements.name.value.trim(),
                 });
-                toast("Project renamed", "success");
+                toast(() => t("projectRenamed"), "success");
                 await loadProjects();
                 return true;
             },
@@ -1858,17 +1954,17 @@ function projectRow(project) {
     const merge = h(
         "button",
         { type: "button", class: "btn small ghost", disabled: active.length === 0 },
-        "Merge into…",
+        t("mergeInto"),
     );
     merge.addEventListener("click", () =>
         dialog({
-            title: `Merge ${project.name}`,
-            text: "Its sessions, memory and locators move to the target project. A locator seen again later brings the project back.",
-            confirm: "Merge",
+            title: t("mergeProject", { project: project.name }),
+            text: t("mergeProjectHint"),
+            confirm: t("merge"),
             danger: true,
             fields: () =>
                 field(
-                    "Target project",
+                    t("targetProject"),
                     h(
                         "select",
                         { name: "target", class: "input select" },
@@ -1880,7 +1976,7 @@ function projectRow(project) {
                     source: project.id,
                     target: form.elements.target.value,
                 });
-                toast(`Merged ${project.name}`, "success");
+                toast(() => t("projectMerged", { project: project.name }), "success");
                 await loadProjects();
                 return true;
             },
@@ -1890,17 +1986,17 @@ function projectRow(project) {
     const split = h(
         "button",
         { type: "button", class: "btn small ghost", disabled: locators.length < 2 },
-        "Split…",
+        t("splitAction"),
     );
     split.addEventListener("click", () =>
         dialog({
-            title: `Split ${project.name}`,
-            text: "Move one locator, and the sessions it matches, to a project of its own. When the locator made a project that was merged away, that project comes back. Those sessions are analyzed again.",
-            confirm: "Split",
+            title: t("splitProject", { project: project.name }),
+            text: t("splitProjectHint"),
+            confirm: t("split"),
             danger: true,
             fields: () => [
                 field(
-                    "Locator",
+                    t("locator"),
                     h(
                         "select",
                         { name: "locator", class: "input select" },
@@ -1908,14 +2004,17 @@ function projectRow(project) {
                             h(
                                 "option",
                                 { value: String(index) },
-                                `${LOCATOR_NAMES[locator.kind] ?? locator.kind}: ${locator.value}`,
+                                t("locatorOption", {
+                                    kind: enumLabel("locator", locator.kind),
+                                    value: locator.value,
+                                }),
                             ),
                         ),
                     ),
                 ),
                 field(
-                    "Project name",
-                    h("input", { name: "name", class: "input", placeholder: "Optional" }),
+                    t("projectName"),
+                    h("input", { name: "name", class: "input", placeholder: t("optional") }),
                 ),
             ],
             submit: async (form) => {
@@ -1926,7 +2025,7 @@ function projectRow(project) {
                     value: locator.value,
                     ...(name ? { name } : {}),
                 });
-                toast("Project split", "success");
+                toast(() => t("projectSplit"), "success");
                 await loadProjects();
                 return true;
             },
@@ -1946,7 +2045,14 @@ function projectRow(project) {
                 { class: "row-title" },
                 project.name,
                 project.mergedInto
-                    ? [" ", badge(`Merged into ${mergedInto?.name ?? shortId(project.mergedInto)}`)]
+                    ? [
+                          " ",
+                          badge(
+                              t("projectMergedInto", {
+                                  project: mergedInto?.name ?? shortId(project.mergedInto),
+                              }),
+                          ),
+                      ]
                     : null,
             ),
             project.root ? h("div", { class: "row-sub" }, h("code", {}, project.root)) : null,
@@ -1957,11 +2063,7 @@ function projectRow(project) {
                     h(
                         "span",
                         { class: "chip small", title: locator.value },
-                        h(
-                            "span",
-                            { class: "chip-kind" },
-                            LOCATOR_NAMES[locator.kind] ?? locator.kind,
-                        ),
+                        h("span", { class: "chip-kind" }, enumLabel("locator", locator.kind)),
                         locator.value,
                     ),
                 ),
@@ -1979,16 +2081,17 @@ function renderSessions() {
         {
             id: "session-project",
             class: "input select",
+            "aria-label": t("projectFilter"),
             onchange: (event) => {
                 state.sessionProject = event.target.value;
                 quietly(loadSessions());
             },
         },
-        h("option", { value: "", selected: state.sessionProject === "" }, "All projects"),
+        h("option", { value: "", selected: state.sessionProject === "" }, t("allProjects")),
         h(
             "option",
             { value: UNASSIGNED, selected: state.sessionProject === UNASSIGNED },
-            "No project",
+            t("noProject"),
         ),
         state.projects
             .filter((project) => !project.mergedInto)
@@ -2006,13 +2109,18 @@ function renderSessions() {
             "div",
             { class: "toolbar" },
             filter,
-            h("span", { class: "muted small" }, plural(sessions.length, "session")),
+            h("span", { class: "muted small" }, quantity("sessionsCount", sessions.length)),
         ),
         sessions.length === 0
-            ? empty("No sessions here yet.")
+            ? empty(t("noSessions"))
             : h(
                   "div",
-                  { class: "table-wrap" },
+                  {
+                      class: "table-wrap",
+                      tabindex: "0",
+                      role: "region",
+                      "aria-labelledby": "page-title",
+                  },
                   h(
                       "table",
                       { class: "table" },
@@ -2022,8 +2130,12 @@ function renderSessions() {
                           h(
                               "tr",
                               {},
-                              ["Session", "Project", "Updated", "Dreaming", ""].map((label) =>
-                                  h("th", {}, label),
+                              ["session", "project", "updated", "dreaming", "actions"].map((key) =>
+                                  h(
+                                      "th",
+                                      { scope: "col", class: key === "actions" ? "end" : null },
+                                      t(key),
+                                  ),
                               ),
                           ),
                       ),
@@ -2038,26 +2150,30 @@ function sessionState(session) {
         return h(
             "span",
             { title: session.lastError },
-            badge(`Failed ${session.attempts}×`, "danger"),
+            badge(t("sessionFailed", { attempts: count(session.attempts) }), "danger"),
         );
     }
-    return session.processed ? badge("Done", "success") : badge("Waiting", "neutral");
+    return session.processed ? badge(t("done"), "success") : badge(t("waiting"), "neutral");
 }
 
 function sessionRow(session) {
-    const forget = h("button", { type: "button", class: "btn small ghost danger-text" }, "Forget");
+    const forget = h(
+        "button",
+        { type: "button", class: "btn small ghost danger-text" },
+        t("forget"),
+    );
     forget.addEventListener("click", () =>
         dialog({
-            title: "Forget this session?",
-            text: "This deletes the session, its events and its transcript copy, and retires memory that rests only on it. The source file of the harness stays. This cannot be undone.",
-            confirm: "Forget session",
+            title: t("forgetSessionTitle"),
+            text: t("forgetSessionHint"),
+            confirm: t("forgetSession"),
             danger: true,
             submit: async () => {
                 await api("POST", "/api/sessions/forget", {
                     harness: session.harness,
                     sessionId: session.id,
                 });
-                toast("Session forgotten", "success");
+                toast(() => t("sessionForgotten"), "success");
                 await loadSessions();
                 return true;
             },
@@ -2074,7 +2190,7 @@ function sessionRow(session) {
                 { class: "cell-title" },
                 badge(HARNESS_NAMES[session.harness] ?? session.harness, "outline"),
                 " ",
-                session.title || h("span", { class: "muted" }, "Untitled"),
+                session.title || h("span", { class: "muted" }, t("untitled")),
             ),
             h(
                 "div",
@@ -2094,11 +2210,10 @@ function sessionRow(session) {
 
 function renderRuns() {
     const runs = state.runs;
-    if (runs.length === 0)
-        return empty("No runs yet. A run appears when a Dreaming pass commits memory.");
+    if (runs.length === 0) return empty(t("noRuns"));
     return h(
         "div",
-        { class: "table-wrap" },
+        { class: "table-wrap", tabindex: "0", role: "region", "aria-labelledby": "page-title" },
         h(
             "table",
             { class: "table" },
@@ -2108,8 +2223,8 @@ function renderRuns() {
                 h(
                     "tr",
                     {},
-                    ["Run", "Project", "Started", "Status", "Detail", ""].map((label) =>
-                        h("th", {}, label),
+                    ["run", "project", "started", "status", "detail", "actions"].map((key) =>
+                        h("th", { scope: "col", class: key === "actions" ? "end" : null }, t(key)),
                     ),
                 ),
             ),
@@ -2121,26 +2236,33 @@ function renderRuns() {
 function runRow(run) {
     const canRevert = run.status === "ok" && run.kind !== "revert";
     const revert = canRevert
-        ? h("button", { type: "button", class: "btn small ghost" }, "Revert")
+        ? h("button", { type: "button", class: "btn small ghost" }, t("revert"))
         : null;
     revert?.addEventListener("click", () =>
         dialog({
-            title: `Revert run #${run.id}?`,
-            text: "Memory items this run created go away, and items it changed go back to their earlier state.",
-            confirm: "Revert run",
+            title: t("revertTitle", { run: run.id }),
+            text: t("revertHint"),
+            confirm: t("revertRun"),
             danger: true,
             fields: () =>
                 h(
                     "label",
                     { class: "check" },
                     h("input", { type: "checkbox", name: "reprocess", checked: true }),
-                    "Analyze its sessions again in the next pass",
+                    t("reprocess"),
                 ),
             submit: async (form) => {
                 const result = await api("POST", `/api/runs/${run.id}/revert`, {
                     reprocess: form.elements.reprocess.checked,
                 });
-                toast(`Run #${run.id} reverted (${plural(result.items ?? 0, "item")})`, "success");
+                toast(
+                    () =>
+                        t("runReverted", {
+                            run: run.id,
+                            items: quantity("itemsCount", result.items ?? 0),
+                        }),
+                    "success",
+                );
                 await loadRuns();
                 return true;
             },
@@ -2148,7 +2270,8 @@ function runRow(run) {
     );
     const detail = [];
     if (run.model) detail.push(h("code", {}, run.model));
-    if (run.sessions?.length) detail.push(h("span", {}, plural(run.sessions.length, "session")));
+    if (run.sessions?.length)
+        detail.push(h("span", {}, quantity("sessionsCount", run.sessions.length)));
     const usage = usageText(run.usage);
     if (usage) detail.push(h("span", {}, usage));
     const time = duration(run.startedAt, run.finishedAt);
@@ -2163,11 +2286,11 @@ function runRow(run) {
                 "div",
                 { class: "cell-title" },
                 `#${run.id} `,
-                h("span", { class: "muted" }, run.kind),
+                h("span", { class: "muted" }, enumLabel("run", run.kind)),
             ),
-            h("div", { class: "cell-sub" }, run.trigger),
+            h("div", { class: "cell-sub" }, enumLabel("trigger", run.trigger)),
         ),
-        h("td", {}, run.kind === "global" ? "All projects" : projectName(run.projectId)),
+        h("td", {}, run.kind === "global" ? t("allProjects") : projectName(run.projectId)),
         h("td", { class: "nowrap" }, stamp(run.startedAt)),
         h("td", {}, statusBadge(run.status)),
         h(
@@ -2191,26 +2314,7 @@ function runRow(run) {
 
 // Rendering: logs ----------------------------------------------------------------------------
 
-const LOG_LEVELS = {
-    INFO: { tone: "accent", symbol: "ℹ" },
-    WARN: { tone: "warning", symbol: "⚠" },
-    ERROR: { tone: "danger", symbol: "✕" },
-    OUTPUT: { tone: "neutral", symbol: "›" },
-};
-const LOG_SOURCES = {
-    DAEMON: "Daemon",
-    IMPORT: "Import",
-    DREAMING: "Dreaming",
-    VIEWS: "Views",
-    HTTP: "HTTP",
-};
-const logTimeFormat = new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-});
+const LOG_TONES = { INFO: "accent", WARN: "warning", ERROR: "danger", OUTPUT: "neutral" };
 
 function logRow(line) {
     const prefix = line.match(
@@ -2220,8 +2324,8 @@ function logRow(line) {
     const text = date ? line.slice(prefix[0].length) : line;
     const metadata = text.match(/^\[(INFO|WARN|ERROR)\] \[(DAEMON|IMPORT|DREAMING|VIEWS|HTTP)\] /);
     const level = metadata?.[1] ?? "OUTPUT";
-    const source = metadata ? LOG_SOURCES[metadata[2]] : "Process";
-    const { tone, symbol } = LOG_LEVELS[level];
+    const source = metadata ? t(`logSource.${metadata[2]}`) : t("process");
+    const tone = LOG_TONES[level];
     return h(
         "div",
         { class: `log-row ${tone}` },
@@ -2234,13 +2338,8 @@ function logRow(line) {
                       { class: "log-time", datetime: date.toISOString(), title: prefix[1] },
                       logTimeFormat.format(date),
                   )
-                : h("span", { class: "log-time", title: "Timestamp unavailable" }, "—"),
-            h(
-                "span",
-                { class: `badge log-level ${tone}` },
-                h("span", { "aria-hidden": "true" }, symbol),
-                level,
-            ),
+                : h("span", { class: "log-time", title: t("noTimestamp") }, "—"),
+            h("span", { class: `badge log-level ${tone}` }, t(`logLevel.${level}`)),
             h("span", { class: "badge outline" }, source),
         ),
         h("pre", { class: "log-message" }, metadata ? text.slice(metadata[0].length) : text),
@@ -2250,7 +2349,7 @@ function logRow(line) {
 function renderLogs() {
     const logs = state.logs;
     return card(
-        "Daemon log",
+        t("daemonLog"),
         h(
             "button",
             {
@@ -2260,38 +2359,42 @@ function renderLogs() {
                 disabled: logsLoading,
                 onclick: () => void loadLogs(),
             },
-            logsLoading ? "Refreshing…" : "Refresh",
+            logsLoading ? t("refreshing") : t("refresh"),
         ),
         h(
             "p",
             { class: "card-note" },
-            "Up to 200 recent complete lines, oldest first.",
-            logs?.truncated ? " Older log content is omitted." : null,
+            t("logLimit"),
+            logs?.truncated ? [" ", t("logTruncated")] : null,
         ),
         logs ? h("p", { class: "card-note" }, h("code", {}, logs.path)) : null,
         state.logsError
-            ? h("p", { class: "cell-error log-error" }, `Could not load logs: ${state.logsError}`)
+            ? h(
+                  "p",
+                  { class: "cell-error log-error" },
+                  t("logReadError", { error: state.logsError }),
+              )
             : null,
         state.logsWriteError
             ? h(
                   "p",
                   { class: "cell-error log-error" },
-                  `Could not write log: ${state.logsWriteError}`,
+                  t("logWriteError", { error: state.logsWriteError }),
               )
             : null,
         logs === null
             ? state.logsError
                 ? null
-                : loading("Loading logs…")
+                : loading(t("loadingLogs"))
             : logs.lines.length === 0
-              ? empty("No log entries yet.")
+              ? empty(t("noLogs"))
               : h(
                     "div",
                     {
                         id: "log-content",
                         class: "log-content",
                         tabindex: "0",
-                        "aria-label": "Recent daemon log",
+                        "aria-label": t("recentDaemonLog"),
                     },
                     logs.lines.map(logRow),
                 ),
@@ -2314,16 +2417,85 @@ const RENDERERS = {
 
 function sectionFromHash() {
     const id = location.hash.replace(/^#/, "");
-    return SECTIONS.some((section) => section.id === id) ? id : "overview";
+    return Object.hasOwn(RENDERERS, id) ? id : "overview";
 }
 
 function navigate() {
     state.section = sectionFromHash();
     renderNav();
     renderView();
-    if (state.section === "overview") renderActivity();
     if (state.section === "logs") void loadLogs();
-    $("main").scrollTo?.(0, 0);
+    window.scrollTo(0, 0);
+}
+
+function applyLocale(value) {
+    locale = value;
+    relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+    numberFormat = new Intl.NumberFormat(locale);
+    logTimeFormat = new Intl.DateTimeFormat(locale, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+    });
+    document.documentElement.lang = locale;
+    document.title = t("documentTitle");
+    $("locale").value = locale;
+    $("nav").setAttribute("aria-label", t("sections"));
+    for (const element of document.querySelectorAll("[data-message]")) {
+        element.textContent = t(element.dataset.message);
+    }
+    for (const [element, getText] of localizedToasts) element.textContent = getText();
+    if (state.token) {
+        renderConn();
+        renderNav();
+        renderView();
+        updateSavebar();
+    }
+}
+
+function persistPreference(key, value) {
+    try {
+        localStorage.setItem(key, value);
+    } catch (error) {
+        toast(() => t("preferencesWriteError", { error: error.message }), "danger");
+    }
+}
+
+function setupPreferences() {
+    let savedLocale;
+    let savedTheme;
+    let storageError;
+    try {
+        savedLocale = localStorage.getItem(LOCALE_KEY);
+        savedTheme = localStorage.getItem(THEME_KEY);
+    } catch (error) {
+        storageError = error;
+    }
+    const theme = $("theme");
+    theme.value = THEMES.includes(savedTheme) ? savedTheme : "system";
+    const system = matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => {
+        document.documentElement.dataset.theme =
+            theme.value === "system" ? (system.matches ? "dark" : "light") : theme.value;
+    };
+    applyTheme();
+    system.addEventListener("change", applyTheme);
+    theme.addEventListener("change", () => {
+        applyTheme();
+        persistPreference(THEME_KEY, theme.value);
+    });
+    applyLocale(LOCALES.includes(savedLocale) ? savedLocale : preferredLocale(navigator.languages));
+    $("locale").addEventListener("change", (event) => {
+        const value = event.target.value;
+        applyLocale(value);
+        persistPreference(LOCALE_KEY, value);
+    });
+    $("masthead").hidden = false;
+    if (storageError) {
+        toast(() => t("preferencesReadError", { error: storageError.message }), "danger");
+    }
 }
 
 async function refreshAll() {
@@ -2332,6 +2504,7 @@ async function refreshAll() {
 }
 
 async function start() {
+    setupPreferences();
     state.token = readToken();
     if (!state.token) {
         lock();
@@ -2339,11 +2512,18 @@ async function start() {
     }
     $("locked").hidden = true;
     $("app").hidden = false;
+    $("brand-sub").hidden = true;
+    $("conn").hidden = false;
+    $("skip-link").hidden = false;
+    $("skip-link").addEventListener("click", (event) => {
+        event.preventDefault();
+        $("main").focus();
+    });
     $("save").addEventListener("click", () => void saveConfig());
     $("discard").addEventListener("click", discardConfig);
     window.addEventListener("hashchange", navigate);
     window.addEventListener("beforeunload", (event) => {
-        if (dirty()) event.preventDefault();
+        if (hasPendingChanges()) event.preventDefault();
     });
     document.addEventListener("keydown", (event) => {
         if ((event.metaKey || event.ctrlKey) && event.key === "s" && dirty()) {

@@ -6,24 +6,47 @@
         <meta name="referrer" content="no-referrer" />
         <title>Lune Memory Settings</title>
         <link rel="stylesheet" href="/ui/app.css" />
-        <script type="module" src="/ui/app.js"></script>
+        <script type="module" blocking="render" src="/ui/app.js"></script>
     </head>
     <body>
+        <a class="skip-link" id="skip-link" href="#main" data-message="skipToContent" hidden>
+            Skip to content
+        </a>
+        <header class="masthead" id="masthead" hidden>
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <div>
+                    <div class="brand-name" lang="en">Lune Memory</div>
+                    <div class="brand-sub" id="brand-sub" data-message="localSettings">
+                        Local settings
+                    </div>
+                    <span class="conn" id="conn" hidden></span>
+                </div>
+            </div>
+            <div class="preferences">
+                <label class="preference">
+                    <span data-message="theme">Theme</span>
+                    <select class="input preference-select" id="theme">
+                        <option value="system" data-message="themeSystem">System</option>
+                        <option value="light" data-message="themeLight">Light</option>
+                        <option value="dark" data-message="themeDark">Dark</option>
+                    </select>
+                </label>
+                <label class="preference">
+                    <span data-message="language">Language</span>
+                    <select class="input preference-select" id="locale">
+                        <option value="en" lang="en">English</option>
+                        <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+                        <option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+                    </select>
+                </label>
+            </div>
+        </header>
         <div class="app" id="app" hidden>
             <aside class="sidebar">
-                <div class="brand">
-                    <span class="brand-mark" aria-hidden="true"></span>
-                    <div>
-                        <div class="brand-name">Lune Memory</div>
-                        <div class="brand-sub">Local settings</div>
-                    </div>
-                </div>
-                <nav class="nav" id="nav" aria-label="Sections"></nav>
-                <div class="sidebar-foot">
-                    <span class="conn" id="conn">Connecting</span>
-                </div>
+                <nav class="nav" id="nav" aria-label="Settings sections"></nav>
             </aside>
-            <main class="main" id="main">
+            <main class="main" id="main" tabindex="-1">
                 <header class="page-head">
                     <h1 id="page-title"></h1>
                     <p class="lede" id="page-lede"></p>
@@ -32,34 +55,36 @@
             </main>
         </div>
 
-        <section class="locked" id="locked" hidden>
+        <main class="locked" id="locked" hidden>
             <div class="locked-card">
-                <span class="brand-mark large" aria-hidden="true"></span>
-                <h1>Open settings from your terminal</h1>
-                <p>
-                    This page needs the access token of the local lune-memory daemon. Run the
-                    command below. It starts the daemon when needed and opens this page with a fresh
+                <h1 data-message="lockedTitle">Open settings from your terminal</h1>
+                <p data-message="lockedDescription">
+                    This page needs an access token from the local lune-memory daemon. Run the
+                    command below to start the daemon if needed and open settings with a fresh
                     token.
                 </p>
                 <pre class="command"><code>lune-memory settings</code></pre>
-                <p class="hint">
-                    The token stays in this browser tab only. It is never stored on disk by the
-                    page.
+                <p class="hint" data-message="lockedHint">
+                    The page keeps the token in this browser tab for the duration of the session.
                 </p>
             </div>
-        </section>
+        </main>
 
         <div class="savebar" id="savebar" hidden>
             <div class="savebar-inner">
                 <span class="savebar-text" id="savebar-text">You have unsaved changes</span>
                 <div class="savebar-actions">
-                    <button type="button" class="btn ghost" id="discard">Discard</button>
-                    <button type="button" class="btn primary" id="save">Save changes</button>
+                    <button type="button" class="btn ghost" id="discard" data-message="discard">
+                        Discard
+                    </button>
+                    <button type="button" class="btn primary" id="save" data-message="saveChanges">
+                        Save changes
+                    </button>
                 </div>
             </div>
         </div>
 
         <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
-        <dialog class="dialog" id="dialog"></dialog>
+        <dialog class="dialog" id="dialog" aria-labelledby="dialog-title"></dialog>
     </body>
 </html>

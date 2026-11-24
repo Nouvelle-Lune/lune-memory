@@ -19,6 +19,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Web logs.** The settings page's Logs section shows recent daemon output with time, severity and source badges, and updates while open. File import failures record their paths and reasons in the same log.
 - **Custom providers.** Add endpoints for OpenAI Chat Completions, OpenAI Responses or Anthropic Messages through the settings page, `provider add|list|scan|remove` commands or local API, and scan their models. Configuration uses Pi's `models.json` format, keys stay in `credentials.json`, and pi-ai sends the requests. Resolved keys and headers are validated before requests without exposing their values in errors. Calls reject redirects, and an unreadable configuration stops Dreaming to prevent sending sessions to the wrong endpoint.
 - **Model picker.** Choose the Dreaming model in a dialog with a search box and one list of models for each provider, instead of one drop-down with every model of every provider. Providers with a key come first.
+- **Web appearance and language.** The settings page offers light, dark and system themes, plus English, Simplified Chinese and Traditional Chinese. The browser remembers both choices for the current settings address.
 
 ### Changed
 
@@ -28,6 +29,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Model judgment for preferences.** Let the Dreaming models decide generality, withdrawal and preference matching from evidence and context. Remove the backend's semantic keyword lists, negation patterns and word matching; retain source, citation, scope and revision validation. When global preferences exist, new trusted user statements from eligible sessions outside a project reach the global model for review.
 - **Shorter startup entries.** L1 shows titles and excerpts under shared headings, with a short file ID when a title alone cannot identify the entry in its index. The indexes and complete list link to individual notes.
 - **Session Analyzer guidance.** Dreaming asks the Analyzer to cite the suggestion and the user's acceptance and to keep their agreed scope. It lists update targets separately from other project titles and includes review instructions when the session has items to review.
+- **Web settings layout.** The overview puts index counts in a single panel, while the navigation, forms and model picker fit narrow screens and show clearer keyboard focus.
 
 ### Fixed
 

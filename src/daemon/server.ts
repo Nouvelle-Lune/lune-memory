@@ -45,6 +45,7 @@ const UI_FILES: Record<string, { file: string; type: string }> = {
     "/": { file: "index.html", type: "text/html; charset=utf-8" },
     "/ui/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
     "/ui/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+    "/ui/i18n.js": { file: "i18n.js", type: "text/javascript; charset=utf-8" },
 };
 
 function hostName(host: string | undefined): string | null {
