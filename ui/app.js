@@ -635,9 +635,16 @@ async function saveConfig() {
         return;
     const section = state.section;
     const savedFocus = document.activeElement?.id;
+    const focusWatch = savedFocus?.startsWith("cfg-") ? new AbortController() : null;
     state.savingConfig = true;
     updateSavebar();
     if (CONFIG_SECTIONS.has(state.section)) renderView();
+    if (focusWatch) {
+        const cancel = () => focusWatch.abort();
+        const options = { capture: true, signal: focusWatch.signal };
+        document.addEventListener("focusin", cancel, options);
+        document.addEventListener("pointerdown", cancel, options);
+    }
     try {
         await act(null, async () => {
             const saved = await api("PUT", "/api/config", state.draft);
@@ -647,15 +654,17 @@ async function saveConfig() {
             quietly(loadStatus());
         });
     } finally {
+        // BODY can be focused because the field was disabled or because the user moved away.
+        const restoreFocus =
+            focusWatch &&
+            !focusWatch.signal.aborted &&
+            state.section === section &&
+            document.activeElement === document.body;
+        focusWatch?.abort();
         state.savingConfig = false;
         updateSavebar();
         if (state.token && CONFIG_SECTIONS.has(state.section)) {
-            const restoreFocus =
-                state.section === section &&
-                savedFocus?.startsWith("cfg-") &&
-                document.activeElement === document.body;
             renderView();
-            // A shortcut can save from a field that lost focus when it was disabled.
             if (restoreFocus) $(savedFocus)?.focus({ preventScroll: true });
         }
     }
