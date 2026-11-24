@@ -189,3 +189,33 @@ test("an adopted suggestion commits both cited events as a project preference", 
         ["assistant", "user"],
     );
 });
+
+test("event tags mark instruction file events as not citable and Ask answers as user answers", async (t) => {
+    const env = createDreamEnv(t);
+    env.addProject("p1", "Project one");
+    env.addSession({
+        id: "s1",
+        projectId: "p1",
+        events: [
+            { text: "Read the instructions." },
+            { role: "tool_result", text: "AGENTS.md text.", instructionDerived: true },
+            { role: "assistant", text: "Memory note.", memoryDerived: true },
+            { role: "tool_result", text: "Answer: yes.", userAnswer: true },
+        ],
+    });
+    emptyScript(env);
+
+    await env.pass();
+
+    const user = analyzerInput(env);
+    const eventTags = [...user.matchAll(/^\[(e\d+)\] ([^\n]+):$/gmu)].map(([, label, fields]) => {
+        assert.ok(fields);
+        return [label, ...fields.split(", ").slice(0, -1)];
+    });
+    assert.deepEqual(eventTags, [
+        ["e1", "user", "new"],
+        ["e2", "tool_result", "instruction file", "not citable"],
+        ["e3", "assistant", "memory", "not citable"],
+        ["e4", "tool_result", "new", EVENT_MARKERS.userAnswer],
+    ]);
+});

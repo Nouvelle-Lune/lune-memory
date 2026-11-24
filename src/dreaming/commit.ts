@@ -37,6 +37,13 @@ import {
     uniqueSources,
     type EventPins,
 } from "./evidence.ts";
+import type { InstructionCheck } from "./instruction-check.ts";
+import {
+    checkable,
+    hasUncheckedChange,
+    saveSnapshots,
+    type InstructionView,
+} from "./instructions.ts";
 import type { Usage } from "./model.ts";
 import type { CreateOp, MergeOp, OrganizerOp, RetireOp, UpdateOp } from "./organizer.ts";
 import { reviewEarlier } from "./review.ts";
@@ -75,7 +82,22 @@ export interface ProjectCommitInput {
      * `pinItemSources`. An operation that cites such a source after it changed is rejected.
      */
     itemPins?: EventPins;
+    /**
+     * The shared instruction files that the instruction check saw, with its checks against them.
+     * The commit applies the checks and stores the files as checked.
+     */
+    instructions?: InstructionReview;
     now?: number;
+}
+
+/** The instruction files that the instruction check saw, and the items it found in them. */
+export interface InstructionReview {
+    views: InstructionView[];
+    checks: InstructionCheck[];
+    /** Content hash of each item that the instruction check showed. */
+    seen: Map<string, string>;
+    /** Items whose body the input shows only in part. A check does not retire them. */
+    partial: Set<string>;
 }
 
 export function sessionLabel(snapshot: Pick<SessionSnapshot, "session">): string {
@@ -189,6 +211,17 @@ class ProjectCommit {
         return checked.events;
     }
 
+    /**
+     * A preference is a rule of the user, so its evidence must hold the user's own words: a
+     * message, or an answer to a question of the agent. Tool output or an assistant's claim alone
+     * never makes one, also not at inference trust.
+     */
+    private requireUserStatement(kind: ItemKind, events: readonly EventRow[], what: string): void {
+        if (kind === "preference" && !hasUserEvent(events)) {
+            reject(`${what} has no user statement in its evidence`);
+        }
+    }
+
     private save(before: Item | null, after: Item): void {
         putItem(this.store, after);
         recordHistory(this.store, this.runId, after.id, before, after);
@@ -283,6 +316,12 @@ class ProjectCommit {
         if (reviewed.events.length === 0) {
             this.warnings.push(
                 `Note ${note.id}: the review cites no live evidence. It stays provisional.`,
+            );
+            return;
+        }
+        if (note.kind === "preference" && !hasUserEvent(events)) {
+            this.warnings.push(
+                `Note ${note.id}: no user statement supports the preference. It stays provisional.`,
             );
             return;
         }
@@ -476,6 +515,7 @@ class ProjectCommit {
         // cannot prove itself (§6): it cites the events it sums up, directly or through `from`.
         const events = this.evidence(evidence, op.kind);
         if (!events.length) reject(`"${op.title}" has no evidence`);
+        this.requireUserStatement(op.kind, events, `preference "${op.title}"`);
         const sources = uniqueSources([
             ...events.map(eventSource),
             ...this.linkSources(op.links, op.kind),
@@ -533,6 +573,7 @@ class ProjectCommit {
         ]);
         const events = this.evidence(sources, before.kind);
         if (!events.length) reject(`item ${before.id} would have no evidence`);
+        this.requireUserStatement(before.kind, events, `preference ${before.id}`);
         const general =
             before.kind === "preference" ? (op.general ?? before.general) : before.general;
         if (general !== before.general && !hasUserEvent(this.evidence(cited, before.kind))) {
@@ -608,6 +649,7 @@ class ProjectCommit {
         ]).filter((source) => source.kind !== "item" || !op.ids.includes(source.itemId));
         const events = this.evidence(sources, keep.kind);
         if (!events.length) reject("the merged item would have no evidence");
+        this.requireUserStatement(keep.kind, events, "the merged preference");
         const claimed = items.reduce<Trust>(
             (best, item) => (TRUST_RANK[item.trust] > TRUST_RANK[best] ? item.trust : best),
             "inference",
@@ -631,6 +673,84 @@ class ProjectCommit {
         this.save(keep, after);
         for (const item of rest) this.retireItem(item);
         this.counts.merged++;
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Instruction files
+
+    /**
+     * Apply the instruction checks, then store the files as checked. A line that is new or changed
+     * since the last check retires an item that it states. It retires an item that it contradicts
+     * only when the item did not change after the last check, because only then is the line the
+     * newer rule. Every other check stays a warning for the user.
+     */
+    checkInstructions(review: InstructionReview): void {
+        const views = new Map(review.views.map((view) => [view.file.path, view]));
+        for (const check of review.checks) {
+            try {
+                this.applyCheck(check, views, review);
+            } catch (error) {
+                if (!(error instanceof Rejected)) throw error;
+                this.counts.rejected++;
+                this.warnings.push(`Rejected instruction check: ${error.message}`);
+            }
+        }
+        for (const view of review.views.filter(hasUncheckedChange)) {
+            this.warnings.push(
+                `Instruction file ${view.file.path}: changed lines after line ${view.shown} were not checked`,
+            );
+        }
+        saveSnapshots(
+            this.store,
+            this.projectId,
+            review.views.map((view) => view.file),
+            this.at,
+        );
+    }
+
+    private applyCheck(
+        check: InstructionCheck,
+        views: Map<string, InstructionView>,
+        review: InstructionReview,
+    ): void {
+        const view = views.get(check.file);
+        if (!view) reject(`${check.file} is not a shared instruction file`);
+        if (check.line > view.shown)
+            reject(`the input shows no line ${check.line} of ${check.file}`);
+        const current = getItem(this.store, check.id);
+        // The item is retired already, by an operation or a review of this commit, or by the user
+        // while the model call ran. Like a retire operation, the check then has nothing to do.
+        if (current?.status === "retired" && current.projectId === this.projectId) return;
+        const item = this.target(check.id);
+        if (!checkable(item))
+            reject(`instruction checks do not apply to ${item.kind} item ${item.id}`);
+        const hash = review.seen.get(item.id);
+        if (hash === undefined) reject(`item ${item.id} was not in the instruction check input`);
+
+        const where = `${check.file}:${check.line}`;
+        const reason = check.reason ? `: ${check.reason}` : "";
+        let keep: string | null = null;
+        if (item.contentHash !== hash || this.touched.has(item.id)) {
+            keep = "the item changed in this pass";
+        } else if (review.partial.has(item.id)) {
+            keep = "the input showed only part of the item";
+        } else if (!view.changed.has(check.line - 1)) {
+            keep = "the line did not change since the last check";
+        } else if (check.relation === "contradicts") {
+            if (!view.previous) keep = "first check of the file";
+            else if (item.updatedAt > view.previous.checkedAt) {
+                keep = "the item changed after the last check";
+            }
+        }
+        if (keep) {
+            const verb = check.relation === "covers" ? "repeats" : "contradicts";
+            this.warnings.push(`Item ${item.id} ${verb} ${where} (not retired: ${keep})${reason}`);
+            return;
+        }
+        this.retireItem(item);
+        this.counts.retired++;
+        const verb = check.relation === "covers" ? "covered" : "contradicted";
+        this.warnings.push(`Retired ${item.id}: ${verb} by ${where}${reason}`);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -773,8 +893,8 @@ export function markProcessed(
 }
 
 /**
- * Validate and commit the Organizer operations of one project in one transaction. A rejected
- * operation becomes a warning.
+ * Validate and commit the Organizer operations and the instruction checks of one project in one
+ * transaction. A rejected operation or check becomes a warning.
  */
 export function commitProject(store: Store, input: ProjectCommitInput): CommitResult {
     const sessions = input.results.map((result) => sessionLabel(result.snapshot));
@@ -800,6 +920,7 @@ export function commitProject(store: Store, input: ProjectCommitInput): CommitRe
         for (const op of input.ops) commit.apply(op);
         for (const result of input.results) commit.reviewEarlier(result);
         for (const branch of input.closedBranches) commit.closeBranch(branch);
+        if (input.instructions) commit.checkInstructions(input.instructions);
         for (const result of input.results) {
             markProcessed(
                 store,

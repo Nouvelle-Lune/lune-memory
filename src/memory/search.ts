@@ -42,6 +42,8 @@ export interface SearchContextEvent {
     truncated: boolean;
     untrusted: boolean;
     memoryDerived: boolean;
+    instructionDerived: boolean;
+    userAnswer: boolean;
     active: boolean;
 }
 
@@ -70,6 +72,8 @@ export interface SearchHit {
     sourceLine: number | null;
     untrusted: boolean;
     memoryDerived: boolean;
+    instructionDerived: boolean;
+    userAnswer: boolean;
     active: boolean;
     /** BM25 rank. A lower value is a better match. Null for a substring-only search. */
     rank: number | null;
@@ -157,6 +161,8 @@ function contextEvent(row: Row): SearchContextEvent {
         truncated,
         untrusted: event.untrusted,
         memoryDerived: event.memoryDerived,
+        instructionDerived: event.instructionDerived,
+        userAnswer: event.userAnswer,
         active: event.active,
     };
 }
@@ -261,6 +267,8 @@ export function transcriptSearch(store: Store, options: SearchOptions): SearchRe
             sourceLine: event.sourceLine,
             untrusted: event.untrusted,
             memoryDerived: event.memoryDerived,
+            instructionDerived: event.instructionDerived,
+            userAnswer: event.userAnswer,
             active: event.active,
             rank: typeof rank === "number" ? rank : null,
         };

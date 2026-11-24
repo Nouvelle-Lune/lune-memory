@@ -23,6 +23,8 @@ function hit(overrides: Partial<SearchHit> = {}): SearchHit {
         textLength: 10,
         untrusted: false,
         memoryDerived: false,
+        instructionDerived: false,
+        userAnswer: false,
         active: true,
         before: [],
         after: [],
@@ -76,6 +78,75 @@ describe("formatSearchResult", () => {
         assert.match(actual, /assistant bash/u);
         assert.match(actual, /: …the needle line…/u);
         assert.match(actual, /more hits can exist/u);
+    });
+});
+
+describe("formatSearchResult instruction and answer flags", () => {
+    function format(hits: SearchHit[]): string {
+        return formatSearchResult({ query: "q", hits, limited: false } as unknown as SearchResult);
+    }
+
+    function context(overrides: Record<string, unknown>) {
+        return {
+            seq: 1,
+            role: "tool_result",
+            toolName: "read",
+            text: "context text",
+            truncated: false,
+            untrusted: false,
+            memoryDerived: false,
+            instructionDerived: false,
+            userAnswer: false,
+            active: true,
+            ...overrides,
+        } as SearchHit["before"][number];
+    }
+
+    it("marks an instruction-file hit", () => {
+        const actual = format([hit({ instructionDerived: true })]);
+
+        assert.match(actual, />> 4 assistant \[instruction file\]: /u);
+    });
+
+    it("marks a user-answer hit", () => {
+        const actual = format([hit({ userAnswer: true })]);
+
+        assert.match(actual, />> 4 assistant \[user answer\]: /u);
+    });
+
+    it("lists every flag in a fixed order", () => {
+        const actual = format([
+            hit({
+                untrusted: true,
+                memoryDerived: true,
+                instructionDerived: true,
+                userAnswer: true,
+                active: false,
+            }),
+        ]);
+
+        assert.match(
+            actual,
+            /\[untrusted, memory-derived, instruction file, user answer, abandoned branch\]/u,
+        );
+    });
+
+    it("marks the context events before and after a hit", () => {
+        const actual = format([
+            hit({
+                before: [context({ seq: 3, instructionDerived: true })],
+                after: [context({ seq: 5, userAnswer: true })],
+            }),
+        ]);
+
+        assert.match(actual, /^ {3}3 tool_result read \[instruction file\]: context text$/mu);
+        assert.match(actual, /^ {3}5 tool_result read \[user answer\]: context text$/mu);
+    });
+
+    it("adds no bracket for an event without flags", () => {
+        const actual = format([hit()]);
+
+        assert.doesNotMatch(actual, /\[/u);
     });
 });
 

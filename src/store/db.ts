@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
 /** Schema version of `memory.db`. Increment it and add a step to `MIGRATIONS` for a change. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -235,7 +235,40 @@ WHERE memory_derived = 0 AND processed_hash IS NOT NULL AND length(text) > 1000
     );
 `;
 
-const MIGRATIONS: Record<number, string> = { 1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3 };
+/**
+ * Version 4: project instruction files.
+ *
+ * - `events.instruction_derived`: the event reads or edits a project instruction file, such as
+ *   AGENTS.md or CLAUDE.md. The user owns that file, so the event is not evidence.
+ * - `events.user_answer`: the event is a structured answer of the user, such as an Ask tool
+ *   result. It is a user statement.
+ * - `instruction_files`: the text of each shared instruction file of a project, as the last
+ *   instruction check of the project saw it. A changed file starts an instruction check of the
+ *   project items.
+ *
+ * Events of earlier imports keep 0 in the new columns until their session file changes. The
+ * first instruction check after the upgrade sees every line as new, so it also checks the items
+ * that such events support.
+ */
+const SCHEMA_V4 = `
+ALTER TABLE events ADD COLUMN instruction_derived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN user_answer INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE instruction_files (
+    project_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    text TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, path)
+);
+`;
+
+const MIGRATIONS: Record<number, string> = {
+    1: SCHEMA_V1,
+    2: SCHEMA_V2,
+    3: SCHEMA_V3,
+    4: SCHEMA_V4,
+};
 
 /** Steps of a migration that need more than SQL. Each runs after the SQL of its version. */
 const MIGRATION_STEPS: Record<number, (db: DatabaseSync) => void> = { 3: rekeyCodexSessions };

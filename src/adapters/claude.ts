@@ -1,4 +1,5 @@
-import { basename, relative, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { EventRole } from "../core/types.ts";
 import {
@@ -8,10 +9,16 @@ import {
     bump,
     containsMemoryContext,
     findJsonlFiles,
+    folderEntries,
+    isInstructionToolCall,
     isMemoryToolCall,
     knownContent,
+    loadedFileTest,
     obj,
     parseJsonl,
+    readFileText,
+    realFile,
+    realFolder,
     rejectUnknownTextBlock,
     str,
 } from "./common.ts";
@@ -19,6 +26,7 @@ import {
     AdapterFormatError,
     type EvidenceEvent,
     type HarnessAdapter,
+    type InstructionFileTest,
     type ParseContext,
     type SessionEvidence,
 } from "./types.ts";
@@ -80,6 +88,8 @@ interface Piece {
     toolName?: string;
     untrusted: boolean;
     memoryDerived?: boolean;
+    instructionDerived?: boolean;
+    userAnswer?: boolean;
     shellCommand?: string;
     shellOutput?: boolean;
 }
@@ -96,8 +106,13 @@ interface Pending {
 interface ToolCall {
     name?: string;
     memory: boolean;
+    /** True when the call only reads or changes an instruction file. */
+    instruction: boolean;
     recordUuid?: string;
 }
+
+/** Claude Code's tool that asks the person questions with choices. */
+const ASK_TOOL = "AskUserQuestion";
 
 /** Remove `<system-reminder>` blocks that the harness injects. Count each removed block. */
 function stripReminders(text: string, filtered: Record<string, number>): string {
@@ -206,6 +221,21 @@ function contentBlocks(content: unknown): unknown[] {
     return Array.isArray(content) ? content : [];
 }
 
+/**
+ * True when a tool result holds the person's answers to `AskUserQuestion`. The record keeps
+ * the structured result in `toolUseResult`, so the check needs one tool result per record. A
+ * rejected question has `is_error` and a text result.
+ */
+function isAskAnswer(call: ToolCall | undefined, block: Rec | undefined, record: Rec): boolean {
+    if (call?.name !== ASK_TOOL || block?.is_error === true) return false;
+    const results = contentBlocks(obj(record.message)?.content).filter(
+        (value) => obj(value)?.type === "tool_result",
+    );
+    if (results.length !== 1) return false;
+    const answers = obj(obj(record.toolUseResult)?.answers);
+    return answers !== undefined && Object.keys(answers).length > 0;
+}
+
 function isOwnFileDepth(root: string, path: string): boolean {
     return relative(root, path).split(sep).length === 2;
 }
@@ -242,6 +272,8 @@ function parseClaudeSession(
     const sessionCwd = firstCwd(entries, sessionId);
     const callCwd = (record: Record<string, unknown>): string | undefined =>
         str(record.cwd) ?? sessionCwd;
+    // Claude Code loads the instruction files of the folder where the session starts.
+    const instructionFile = claudeInstructionTest(sessionCwd);
 
     // First pass: index records and tool calls. The file order is not always the chain order,
     // for example a tool result can come before the record of its call. The events are sorted
@@ -264,13 +296,22 @@ function parseClaudeSession(
                 memoryPath,
                 callCwd(record),
             );
-            toolCalls.set(id, uuid ? { name, memory, recordUuid: uuid } : { name, memory });
+            const instruction = isInstructionToolCall(
+                name,
+                call.input,
+                instructionFile,
+                callCwd(record),
+            );
+            const info: ToolCall = { name, memory, instruction };
+            if (uuid) info.recordUuid = uuid;
+            toolCalls.set(id, info);
         }
     }
 
     reconnectPreservedSegments(entries, byUuid, sessionId);
 
-    const shellMemory = (entry: Entry): boolean => {
+    /** The shell-mode command that a shell result belongs to, with the record that holds it. */
+    const shellInput = (entry: Entry): { command: string; record: Rec } | undefined => {
         const seen = new Set<Entry>();
         let current: Entry | undefined = entry;
         while (current && !seen.has(current)) {
@@ -281,14 +322,7 @@ function parseClaudeSession(
             for (const value of contentBlocks(content)) {
                 const raw = str(obj(value)?.text)?.replace(SYSTEM_REMINDER, "").trim() ?? "";
                 const tag = START_TAG.exec(raw)?.[1];
-                if (tag === "bash-input") {
-                    return isMemoryToolCall(
-                        "bash",
-                        tagText(raw, "bash-input"),
-                        memoryPath,
-                        callCwd(record),
-                    );
-                }
+                if (tag === "bash-input") return { command: tagText(raw, "bash-input"), record };
                 shellContinuation ||= /^(?:local-command|bash)-(?:stdout|stderr|caveat)$/u.test(
                     tag ?? "",
                 );
@@ -305,7 +339,26 @@ function parseClaudeSession(
             }
             current = current.parent ? byUuid.get(current.parent) : undefined;
         }
-        return false;
+        return undefined;
+    };
+    const shellMemory = (entry: Entry): boolean => {
+        const input = shellInput(entry);
+        return (
+            input !== undefined &&
+            isMemoryToolCall("bash", input.command, memoryPath, callCwd(input.record))
+        );
+    };
+    const shellInstruction = (entry: Entry): boolean => {
+        const input = shellInput(entry);
+        return (
+            input !== undefined &&
+            isInstructionToolCall(
+                "bash",
+                { command: input.command },
+                instructionFile,
+                callCwd(input.record),
+            )
+        );
     };
 
     const foreignIds = new Set<string>();
@@ -378,6 +431,12 @@ function parseClaudeSession(
                     memoryPath,
                     callCwd(record),
                 );
+                piece.instructionDerived = isInstructionToolCall(
+                    "bash",
+                    { command: piece.shellCommand },
+                    instructionFile,
+                    callCwd(record),
+                );
             }
             pieces.push(callId ? { ...piece, part, callId } : { ...piece, part });
         };
@@ -428,7 +487,15 @@ function parseClaudeSession(
                             filtered,
                         );
                         const result = block?.is_error === true ? `[error] ${output}` : output;
-                        const piece: Piece = { role: "tool_result", text: result, untrusted: true };
+                        // The words of an answer come from the person, so they are not
+                        // outside text.
+                        const answer = isAskAnswer(call, block, record);
+                        const piece: Piece = {
+                            role: "tool_result",
+                            text: result,
+                            untrusted: !answer,
+                        };
+                        if (answer) piece.userAnswer = true;
                         if (call?.name) piece.toolName = call.name;
                         add(part, piece, callId);
                     } else {
@@ -468,6 +535,12 @@ function parseClaudeSession(
                                 name,
                                 args,
                                 memoryPath,
+                                callCwd(record),
+                            ),
+                            instructionDerived: isInstructionToolCall(
+                                name,
+                                block?.input,
+                                instructionFile,
                                 callCwd(record),
                             ),
                         };
@@ -536,6 +609,9 @@ function parseClaudeSession(
             if (last && last.role === "user" && piece.role === "user") {
                 last.text = `${last.text}\n${piece.text}`;
                 last.memoryDerived ||= piece.memoryDerived === true;
+                // Other words in the same message stay citable.
+                last.instructionDerived =
+                    last.instructionDerived === true && piece.instructionDerived === true;
             } else {
                 merged.push({ ...piece });
             }
@@ -553,7 +629,12 @@ function parseClaudeSession(
                     (piece.shellOutput === true && shellMemory(entry)) ||
                     call?.memory === true ||
                     containsMemoryContext(piece.text),
+                instructionDerived:
+                    piece.instructionDerived === true ||
+                    call?.instruction === true ||
+                    (piece.shellOutput === true && shellInstruction(entry)),
                 untrusted: piece.untrusted,
+                userAnswer: piece.userAnswer === true,
                 active: false,
             };
             if (time) event.time = time;
@@ -795,4 +876,186 @@ export const claudeAdapter: HarnessAdapter = {
             .sort((a, b) => a.path.localeCompare(b.path));
     },
     parse: parseClaudeSession,
+    instructionFiles(cwd) {
+        return claudeInstructionFiles(cwd);
+    },
 };
+
+/** Claude Code follows `@path` imports up to this depth. */
+const IMPORT_HOPS = 5;
+
+/** The files that Claude Code loads from each folder, in addition to its rules. */
+const CLAUDE_NAMES = ["CLAUDE.md", join(".claude", "CLAUDE.md"), "CLAUDE.local.md"];
+
+/**
+ * The instruction files that Claude Code loads when a session starts in `cwd`: the managed file
+ * of the system, `CLAUDE.md` and the rules of the config folder, the files and the rules of each
+ * folder from `cwd` up to the root of the file system (not the root itself), and the files that
+ * these import. Without an absolute `cwd` that names a folder, only the managed file and the files
+ * of the config folder are known.
+ */
+function claudeInstructionFiles(cwd: string | undefined): string[] {
+    const files: string[] = [];
+    const add = (path: string): void => {
+        const file = readableFile(path);
+        if (file !== null) files.push(file);
+    };
+    add(claudeManagedFile());
+    const config = claudeConfigDir(cwd);
+    if (config !== undefined) {
+        add(join(config, "CLAUDE.md"));
+        files.push(...ruleFiles(join(config, "rules")));
+    }
+    const start = sessionFolder(cwd);
+    for (let dir = start; dir !== null && dirname(dir) !== dir; dir = dirname(dir)) {
+        for (const name of CLAUDE_NAMES) add(join(dir, name));
+        files.push(...ruleFiles(join(dir, ".claude", "rules")));
+    }
+    return withImports(files);
+}
+
+/** The real path of a file that can be read, or null. A harness skips a file that it cannot read. */
+function readableFile(path: string): string | null {
+    const file = realFile(path);
+    return file !== null && readFileText(file) !== null ? file : null;
+}
+
+/** The real path of the session folder, or null when `cwd` is not an absolute path of a folder. */
+function sessionFolder(cwd: string | undefined): string | null {
+    return cwd !== undefined && isAbsolute(cwd) ? realFolder(cwd) : null;
+}
+
+/**
+ * The Claude Code config folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`. Claude Code resolves a
+ * relative value from its own working folder, which is the session folder, so a relative value is
+ * unknown without an absolute `cwd`.
+ */
+function claudeConfigDir(cwd: string | undefined): string | undefined {
+    const env = process.env.CLAUDE_CONFIG_DIR?.trim();
+    if (!env) return join(homedir(), ".claude");
+    if (isAbsolute(env)) return resolve(env);
+    return cwd !== undefined && isAbsolute(cwd) ? resolve(cwd, env) : undefined;
+}
+
+/** The managed instruction file that an administrator can put on the system. */
+function claudeManagedFile(): string {
+    if (process.platform === "darwin") return "/Library/Application Support/ClaudeCode/CLAUDE.md";
+    if (process.platform === "win32") return "C:\\Program Files\\ClaudeCode\\CLAUDE.md";
+    return "/etc/claude-code/CLAUDE.md";
+}
+
+/**
+ * The `.md` files of a rules folder and of all its subfolders. The walk follows symlinks and reads
+ * each real folder only once, so a symlink loop ends.
+ */
+function ruleFiles(folder: string): string[] {
+    const files: string[] = [];
+    const seen = new Set<string>();
+    const walk = (dir: string): void => {
+        if (seen.has(dir)) return;
+        seen.add(dir);
+        for (const entry of folderEntries(dir)) {
+            const path = join(dir, entry.name);
+            const child = realFolder(path);
+            if (child !== null) {
+                walk(child);
+            } else if (entry.name.endsWith(".md")) {
+                const file = readableFile(path);
+                if (file !== null) files.push(file);
+            }
+        }
+    };
+    const root = realFolder(folder);
+    if (root !== null) walk(root);
+    return files;
+}
+
+/** The files and the files that they import, up to the import depth. Each file occurs once. */
+function withImports(files: readonly string[]): string[] {
+    const found = new Set<string>();
+    let queue = files;
+    for (let hop = 0; queue.length; hop++) {
+        const next: string[] = [];
+        for (const file of queue) {
+            if (found.has(file)) continue;
+            found.add(file);
+            if (hop < IMPORT_HOPS) next.push(...importsOf(file));
+        }
+        queue = next;
+    }
+    return [...found];
+}
+
+/**
+ * The files that the `@path` tokens of a file import. A relative path resolves from the folder of
+ * the file, and `~/` names the home folder. A token in code does not count, and a token that names
+ * no file imports nothing.
+ */
+function importsOf(file: string): string[] {
+    const source = readFileText(file);
+    if (source === null) return [];
+    const targets: string[] = [];
+    for (const match of prose(source.replace(/^\uFEFF/, "")).matchAll(/(?:^|\s)@(\S+)/g)) {
+        const token = match[1]!;
+        const path = token.startsWith("~/")
+            ? join(homedir(), token.slice(2))
+            : resolve(dirname(file), token);
+        const target = readableFile(path);
+        if (target !== null) targets.push(target);
+    }
+    return targets;
+}
+
+/** The text without fenced code blocks and inline code spans. */
+function prose(source: string): string {
+    const lines: string[] = [];
+    let fence: string | null = null;
+    for (const line of source.split("\n")) {
+        const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+        if (fence) {
+            if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+            continue;
+        }
+        if (marker) {
+            fence = marker;
+            continue;
+        }
+        lines.push(line.replace(/`[^`]*`/g, ""));
+    }
+    return lines.join("\n");
+}
+
+/**
+ * True when a file is a `CLAUDE.md` or `CLAUDE.local.md` file, or a file of a `.claude/rules`
+ * folder, in a subfolder of `cwd`. Claude Code loads such a file later, when it reads files in
+ * that subfolder.
+ */
+function isNestedClaudeFile(file: string, cwd: string): boolean {
+    const path = relative(cwd, file);
+    if (path === "" || isAbsolute(path)) return false;
+    const parts = path.split(sep);
+    if (parts[0] === "..") return false;
+    const name = parts[parts.length - 1]!;
+    if (parts.length >= 2 && (name === "CLAUDE.md" || name === "CLAUDE.local.md")) return true;
+    return (
+        name.endsWith(".md") &&
+        parts.some(
+            (part, i) =>
+                i >= 1 && part === ".claude" && parts[i + 1] === "rules" && i + 2 < parts.length,
+        )
+    );
+}
+
+/**
+ * Test for the instruction files of a Claude Code session that started in `cwd`: the files that
+ * load at the start, and the files of subfolders that load later.
+ */
+function claudeInstructionTest(cwd: string | undefined): InstructionFileTest {
+    const loaded = loadedFileTest(() => claudeInstructionFiles(cwd));
+    let start: string | null | undefined;
+    return (file) => {
+        if (loaded(file)) return true;
+        if (start === undefined) start = sessionFolder(cwd);
+        return start !== null && isNestedClaudeFile(file, start);
+    };
+}

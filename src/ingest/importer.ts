@@ -48,7 +48,9 @@ interface PreparedEvent {
     time: string | null;
     sourceLine: number;
     memoryDerived: boolean;
+    instructionDerived: boolean;
     untrusted: boolean;
+    userAnswer: boolean;
     active: boolean;
     hash: string;
 }
@@ -60,14 +62,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * revision changes the context of the events around it, but no remaining event changed its text,
  * so the pass would not see it. A seam is a remaining event whose predecessor changed, or the new
  * last event when the earlier last event left. A new event needs no seam: it is unprocessed
- * already. The nearest event that is not memory-derived stands in for the seam, forward first,
- * because a pass never reads memory-derived events. `previous` holds the earlier event keys in
- * their earlier order.
+ * already. The nearest event that is not a background event stands in for the seam, forward
+ * first, because a pass never processes memory-derived or instruction-file events. `previous`
+ * holds the earlier event keys in their earlier order.
  */
 export function revisionSeams(
     previous: readonly string[],
-    events: readonly Pick<PreparedEvent, "key" | "memoryDerived">[],
+    events: readonly Pick<PreparedEvent, "key" | "memoryDerived" | "instructionDerived">[],
 ): string[] {
+    const background = (event: Pick<PreparedEvent, "memoryDerived" | "instructionDerived">) =>
+        event.memoryDerived || event.instructionDerived;
     const known = new Set(previous);
     const predecessor = new Map(previous.map((key, index) => [key, previous[index - 1] ?? null]));
     const anchors = new Set<number>();
@@ -82,35 +86,42 @@ export function revisionSeams(
     const seams = new Set<string>();
     for (const anchor of anchors) {
         const seam =
-            events.slice(anchor).find((event) => !event.memoryDerived) ??
+            events.slice(anchor).find((event) => !background(event)) ??
             events
                 .slice(0, anchor)
                 .reverse()
-                .find((event) => !event.memoryDerived);
+                .find((event) => !background(event));
         if (seam) seams.add(seam.key);
     }
     return [...seams];
 }
 
-/** Hash of the parts of an event that matter for Dreaming. A changed hash means unprocessed. */
+/**
+ * Hash of the parts of an event that matter for Dreaming. A changed hash means unprocessed. The
+ * instruction and answer flags join the hash only when they are set: an event without them keeps
+ * the hash of earlier versions, so an upgrade does not make every imported event pending again.
+ */
 export function eventHash(event: {
     role: string;
     toolName: string | null;
     text: string;
     memoryDerived: boolean;
+    instructionDerived: boolean;
     untrusted: boolean;
+    userAnswer: boolean;
     active: boolean;
 }): string {
-    return sha256(
-        JSON.stringify([
-            event.role,
-            event.toolName ?? "",
-            event.text,
-            event.memoryDerived,
-            event.untrusted,
-            event.active,
-        ]),
-    );
+    const parts: unknown[] = [
+        event.role,
+        event.toolName ?? "",
+        event.text,
+        event.memoryDerived,
+        event.untrusted,
+        event.active,
+    ];
+    if (event.instructionDerived) parts.push("instruction");
+    if (event.userAnswer) parts.push("answer");
+    return sha256(JSON.stringify(parts));
 }
 
 function timeMs(value: string | null | undefined): number | null {
@@ -340,7 +351,9 @@ export class Importer {
                 time: event.time ?? null,
                 sourceLine: event.sourceLine,
                 memoryDerived: event.memoryDerived,
+                instructionDerived: event.instructionDerived,
                 untrusted: event.untrusted,
+                userAnswer: event.userAnswer,
                 active: event.active,
                 hash: "",
             };
@@ -426,15 +439,17 @@ export class Importer {
             for (const event of events) {
                 this.store.run(
                     `INSERT INTO events(harness, session_id, key, seq, role, tool_name, text, time,
-                        source_line, transcript_line, memory_derived, untrusted, active, hash,
-                        processed_hash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
+                        source_line, transcript_line, memory_derived, instruction_derived,
+                        untrusted, user_answer, active, hash, processed_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(harness, session_id, key) DO UPDATE SET
                         seq = excluded.seq, role = excluded.role, tool_name = excluded.tool_name,
                         text = excluded.text, time = excluded.time,
                         source_line = excluded.source_line,
                         memory_derived = excluded.memory_derived,
-                        untrusted = excluded.untrusted, active = excluded.active,
+                        instruction_derived = excluded.instruction_derived,
+                        untrusted = excluded.untrusted, user_answer = excluded.user_answer,
+                        active = excluded.active,
                         hash = excluded.hash,
                         processed_chars = CASE WHEN events.hash = excluded.hash
                             THEN events.processed_chars ELSE NULL END
@@ -451,7 +466,9 @@ export class Importer {
                     event.time,
                     event.sourceLine,
                     bit(event.memoryDerived),
+                    bit(event.instructionDerived),
                     bit(event.untrusted),
+                    bit(event.userAnswer),
                     bit(event.active),
                     event.hash,
                     markProcessed ? event.hash : null,

@@ -48,9 +48,15 @@ its API key there. Without a model, import and search work, but no Dreaming pass
 - **Dream in the background.** After a session is idle for 6 hours, an Analyzer reads its new
   events and an Organizer updates the project memory. Every change cites its evidence and every
   pass can be reverted.
+- **Leave AGENTS.md and CLAUDE.md to you.** Dreaming reads the instruction files that every
+  session of a project loads, global files such as `~/.claude/CLAUDE.md` included, and keeps only
+  what they do not say. When a file changes, it retires the items that the changed lines repeat or
+  replace. When an agent reads or edits a file that its own harness loads, global files included,
+  Dreaming takes the call as context, not evidence.
 - **Know what is stored.** Import and note writes keep the text as it is, with no redaction for
   now. Keys and tokens in a session reach the database, the Markdown views and the Dreaming
-  model. A setting that turns redaction on is planned.
+  model. The shared instruction files of each project, global files included, reach the Dreaming
+  model too. A setting that turns redaction on is planned.
 - **Stay local.** The daemon listens on loopback only, with a random token. All data stays in
   `~/.lune-memory`.
 
@@ -77,6 +83,13 @@ A pass has three steps:
 3. **Organizer and global pass.** One model call for each project merges the results into the
    project items and the wiki. A last call keeps the global preferences that apply in every
    project.
+
+The Analyzer and the Organizer also see the instruction files that every session of the project
+loads, such as `AGENTS.md`, `CLAUDE.md` and `~/.claude/CLAUDE.md`, and do not record what these
+files say. When a file changes, an instruction check after the Organizer compares the project
+items with the changed lines. It retires an item that a changed line states, and an item that a
+changed line contradicts when the item is older than the change. See
+[Instruction files](docs/reference.md#instruction-files).
 
 The daemon scans every 10 minutes. `lune-memory dream` starts a pass at once, and `--force`
 ignores the idle time. `lune-memory runs` lists passes and `lune-memory revert <run>` undoes one.

@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import type { EventRow, Item, ItemKind } from "../../src/core/types.ts";
-import { clampTrust } from "../../src/dreaming/evidence.ts";
+import {
+    clampTrust,
+    hasUserEvent,
+    isBackgroundEvent,
+    isUserStatement,
+    supportedTrust,
+} from "../../src/dreaming/evidence.ts";
 import { retractNote, updateNote, writeNote } from "../../src/memory/notes.ts";
 import { ProjectResolver } from "../../src/projects/resolver.ts";
 import { Store } from "../../src/store/db.ts";
@@ -211,7 +217,11 @@ describe("updateNote and retractNote", () => {
 });
 
 describe("evidence clamps trust", () => {
-    function event(role: EventRow["role"], untrusted = false): EventRow {
+    function event(
+        role: EventRow["role"],
+        untrusted = false,
+        flags: Partial<Pick<EventRow, "instructionDerived" | "userAnswer" | "memoryDerived">> = {},
+    ): EventRow {
         return {
             harness: "pi",
             sessionId: "s",
@@ -224,11 +234,14 @@ describe("evidence clamps trust", () => {
             sourceLine: null,
             transcriptLine: null,
             memoryDerived: false,
+            instructionDerived: false,
             untrusted,
+            userAnswer: false,
             active: true,
             hash: "h",
             processedHash: null,
             processedChars: null,
+            ...flags,
         };
     }
 
@@ -246,5 +259,46 @@ describe("evidence clamps trust", () => {
     it("gives no more than inference without evidence, and never tool trust to a preference", () => {
         assert.equal(clampTrust("user", [], "fact"), "inference");
         assert.equal(clampTrust("tool", [event("tool_result", true)], "preference"), "inference");
+    });
+
+    describe("answers of the user and instruction files", () => {
+        const answer = event("tool_result", false, { userAnswer: true });
+        const untrustedAnswer = event("tool_result", true, { userAnswer: true });
+        const instruction = event("tool_result", true, { instructionDerived: true });
+
+        it("counts a trusted userAnswer event as a user statement", () => {
+            assert.equal(isUserStatement(answer), true);
+            assert.equal(hasUserEvent([answer]), true);
+            assert.equal(supportedTrust([answer]), "user");
+            assert.equal(clampTrust("user", [answer], "preference"), "user");
+        });
+
+        it("does not count an untrusted userAnswer event as a user statement", () => {
+            assert.equal(isUserStatement(untrustedAnswer), false);
+            assert.equal(hasUserEvent([untrustedAnswer]), false);
+            assert.equal(supportedTrust([untrustedAnswer]), "tool");
+            assert.equal(clampTrust("user", [untrustedAnswer], "decision"), "tool");
+        });
+
+        it("does not count a tool result without the flag as a user statement", () => {
+            assert.equal(isUserStatement(event("tool_result")), false);
+            assert.equal(hasUserEvent([event("tool_result")]), false);
+        });
+
+        it("treats memory-derived and instruction-file events as background", () => {
+            assert.equal(isBackgroundEvent(instruction), true);
+            assert.equal(
+                isBackgroundEvent(event("tool_result", true, { memoryDerived: true })),
+                true,
+            );
+            assert.equal(isBackgroundEvent(event("user")), false);
+            assert.equal(isBackgroundEvent(answer), false);
+        });
+
+        it("gives an instruction-file tool result tool trust but never preference trust", () => {
+            assert.equal(supportedTrust([instruction]), "tool");
+            assert.equal(clampTrust("user", [instruction], "decision"), "tool");
+            assert.equal(clampTrust("tool", [instruction], "preference"), "inference");
+        });
     });
 });

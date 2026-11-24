@@ -10,7 +10,14 @@ import { MemoryService } from "../../src/service.ts";
 
 export const TEST_TOKEN = "test-token-not-real";
 
-const ENV_KEYS = ["LUNE_MEMORY_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
+const ENV_KEYS = [
+    "LUNE_MEMORY_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "HOME",
+    "USERPROFILE",
+    "PI_CODING_AGENT_DIR",
+] as const;
 
 export interface TestEnv {
     /** Root of the temp tree. */
@@ -31,6 +38,10 @@ export function createTestEnv(): TestEnv {
     process.env.LUNE_MEMORY_HOME = home;
     process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
     process.env.CODEX_HOME = join(root, "codex");
+    // Keep the global instruction files of the real user out of the tests.
+    process.env.HOME = join(root, "user");
+    process.env.USERPROFILE = join(root, "user");
+    process.env.PI_CODING_AGENT_DIR = join(root, "pi");
     return {
         root,
         home,

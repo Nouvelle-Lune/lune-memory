@@ -1,4 +1,6 @@
-import { basename } from "node:path";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { MEMORY_CONTEXT_TAG, type EventRole } from "../core/types.ts";
 import { hash8, sha256 } from "../core/util.ts";
@@ -9,11 +11,17 @@ import {
     bump,
     containsMemoryContext,
     findJsonlFiles,
+    isInstructionToolCall,
     isMemoryToolCall,
     isMemoryToolName,
     knownContent,
+    linkStat,
+    loadedFileTest,
     obj,
     parseJsonl,
+    readFileText,
+    realFile,
+    realFolder,
     rejectUnknownTextBlock,
     str,
 } from "./common.ts";
@@ -21,6 +29,7 @@ import {
     AdapterFormatError,
     type EvidenceEvent,
     type HarnessAdapter,
+    type InstructionFileTest,
     type MemoryPathTest,
     type ParseContext,
     type SessionEvidence,
@@ -107,11 +116,14 @@ interface Header {
 interface CallInfo {
     toolName: string;
     memory: boolean;
+    /** The call only touches instruction files, so its output is background too. */
+    instruction: boolean;
 }
 
 interface EmitOptions {
     toolName?: string;
     memoryDerived?: boolean;
+    instructionDerived?: boolean;
     untrusted?: boolean;
 }
 
@@ -129,6 +141,8 @@ interface State {
     contextCwd?: string;
     /** Extra test for memory file paths of the home in use. */
     memoryPath?: MemoryPathTest;
+    /** Test for the instruction files that Codex loads in this session. */
+    instructionFile: InstructionFileTest;
     /** Working folder of the current turn: the latest `turn_context`, else the session start. */
     cwd?: string;
     line: number;
@@ -151,7 +165,10 @@ function emit(state: State, role: EventRole, text: string, options: EmitOptions 
         text,
         sourceLine: state.line,
         memoryDerived: options.memoryDerived ?? containsMemoryContext(text),
+        instructionDerived: options.instructionDerived ?? false,
         untrusted: options.untrusted ?? false,
+        // Codex keeps the reply to a question of the agent as a user message.
+        userAnswer: false,
         active: true,
     };
     if (state.time !== undefined) event.time = state.time;
@@ -275,22 +292,31 @@ function handleItem(state: State, item: Rec): void {
             handleMessage(state, item);
             return;
         case "function_call":
-            emitCall(state, str(item.call_id), toolName(item), compactArguments(item.arguments));
+            emitCall(
+                state,
+                str(item.call_id),
+                toolName(item),
+                compactArguments(item.arguments),
+                item.arguments,
+            );
             return;
         case "custom_tool_call":
-            emitCall(state, str(item.call_id), toolName(item), str(item.input) ?? "");
+            emitCall(state, str(item.call_id), toolName(item), str(item.input) ?? "", item.input);
             return;
         case "local_shell_call": {
             const action = obj(item.action);
             const command = Array.isArray(action?.command)
                 ? action.command.filter((part) => typeof part === "string").join(" ")
                 : argumentsToText(action);
-            emitCall(state, str(item.call_id) ?? str(item.id), "local_shell", command);
+            emitCall(state, str(item.call_id) ?? str(item.id), "local_shell", command, {
+                command: action?.command,
+                workdir: action?.working_directory,
+            });
             return;
         }
         case "web_search_call":
             // Codex runs web search on the server. No output item follows.
-            emitCall(state, undefined, "web_search", argumentsToText(item.action));
+            emitCall(state, undefined, "web_search", argumentsToText(item.action), item.action);
             return;
         case "function_call_output":
         case "custom_tool_call_output":
@@ -416,14 +442,26 @@ function compactArguments(value: unknown): string {
     }
 }
 
-function emitCall(state: State, callId: string | undefined, name: string, args: string): void {
+/**
+ * Emit a tool call. `args` is the text of the event, and `rawArgs` is the recorded arguments
+ * value, which the instruction-file test reads.
+ */
+function emitCall(
+    state: State,
+    callId: string | undefined,
+    name: string,
+    args: string,
+    rawArgs: unknown,
+): void {
+    const cwd = state.cwd ?? state.contextCwd;
     const memory =
-        isMemoryToolCall(name, args, state.memoryPath, state.cwd ?? state.contextCwd) ||
-        containsMemoryContext(args);
-    if (callId !== undefined) state.calls.set(callId, { toolName: name, memory });
+        isMemoryToolCall(name, args, state.memoryPath, cwd) || containsMemoryContext(args);
+    const instruction = isInstructionToolCall(name, rawArgs, state.instructionFile, cwd);
+    if (callId !== undefined) state.calls.set(callId, { toolName: name, memory, instruction });
     emit(state, "tool_call", args ? `${name} ${args}` : name, {
         toolName: name,
         memoryDerived: memory,
+        instructionDerived: instruction,
     });
 }
 
@@ -465,6 +503,7 @@ function handleOutput(state: State, item: Rec): void {
     emit(state, "tool_result", text, {
         toolName: name,
         memoryDerived: memory || containsMemoryContext(text),
+        instructionDerived: call?.instruction ?? false,
         untrusted: true,
     });
 }
@@ -595,6 +634,10 @@ function parseCodexSession(
         turnStarts: [],
         inTurn: false,
         turnHasUser: false,
+        // Codex lists the instruction files once, for the folder where the session starts.
+        instructionFile: loadedFileTest(() =>
+            codexInstructionFiles(header.cwd ?? state.contextCwd),
+        ),
         line: first.line,
         record: "",
         part: 0,
@@ -640,4 +683,83 @@ export const codexAdapter: HarnessAdapter = {
             .sort((a, b) => a.path.localeCompare(b.path));
     },
     parse: parseCodexSession,
+    instructionFiles(cwd) {
+        return codexInstructionFiles(cwd);
+    },
 };
+
+/** In each folder, Codex loads the override file when there is one, else AGENTS.md. */
+const CODEX_NAMES = ["AGENTS.override.md", "AGENTS.md"];
+
+/**
+ * The instruction files that Codex loads when a session starts in `cwd`: the file of the Codex
+ * home, then one file in each folder from the Git root down to `cwd`. Outside a Git repository,
+ * Codex reads only `cwd`. Codex has no imports. Without an absolute `cwd` that names a folder,
+ * only the file of the Codex home is known.
+ *
+ * This port does not follow `project_doc_fallback_filenames` and `project_doc_max_bytes` of the
+ * Codex config. It also lists the project files when an error other than a missing entry stops
+ * Codex from reading them.
+ */
+function codexInstructionFiles(cwd: string | undefined): string[] {
+    const files = new Set<string>();
+    const home = codexHome(cwd);
+    const global = home === undefined ? null : codexGlobalFile(home);
+    if (global !== null) files.add(global);
+    const start = cwd !== undefined && isAbsolute(cwd) ? realFolder(cwd) : null;
+    if (start === null) return [...files];
+    for (const dir of codexSearchFolders(start)) {
+        const file = codexFolderFile(dir);
+        if (file !== null) files.add(file);
+    }
+    return [...files];
+}
+
+/**
+ * The Codex home: `CODEX_HOME`, else `~/.codex`. Codex resolves a relative home from its own
+ * working folder, which is the session folder, so a relative home is unknown without an absolute
+ * `cwd`.
+ */
+function codexHome(cwd: string | undefined): string | undefined {
+    const env = process.env.CODEX_HOME?.trim();
+    if (!env) return join(homedir(), ".codex");
+    if (isAbsolute(env)) return resolve(env);
+    return cwd !== undefined && isAbsolute(cwd) ? resolve(cwd, env) : undefined;
+}
+
+/** The first candidate of the Codex home that has text other than white space. */
+function codexGlobalFile(home: string): string | null {
+    for (const name of CODEX_NAMES) {
+        const file = realFile(join(home, name));
+        if (file !== null && readFileText(file)?.trim()) return file;
+    }
+    return null;
+}
+
+/**
+ * The folders where Codex looks for a project file, from the top down: from the Git root to `cwd`,
+ * or `cwd` alone outside a repository. The Git root is the nearest folder with a `.git` entry.
+ * Like Codex, do not look for `.git` in the root folder of the file system.
+ */
+function codexSearchFolders(cwd: string): string[] {
+    const chain: string[] = [];
+    for (let dir = cwd; dirname(dir) !== dir; dir = dirname(dir)) {
+        chain.push(dir);
+        if (existsSync(join(dir, ".git"))) return chain.reverse();
+    }
+    return [cwd];
+}
+
+/**
+ * The real path of the project file of a folder. Codex takes the first candidate that is a file or
+ * a symlink. A symlink that names no file gives no file for the folder: Codex does not try the
+ * next candidate.
+ */
+function codexFolderFile(dir: string): string | null {
+    for (const name of CODEX_NAMES) {
+        const path = join(dir, name);
+        const stat = linkStat(path);
+        if (stat?.isFile() || stat?.isSymbolicLink()) return realFile(path);
+    }
+    return null;
+}

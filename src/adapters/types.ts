@@ -18,8 +18,19 @@ export interface EvidenceEvent {
     sourceLine: number;
     /** The content came from lune-memory itself: injected L1, a memory file read, or a memory tool. */
     memoryDerived: boolean;
+    /**
+     * The event reads or edits an instruction file that the harness of the session loads, such as
+     * AGENTS.md or CLAUDE.md in the project or in the global folder of the harness. The user owns
+     * that file and the harness loads it, so the event is not evidence for memory.
+     */
+    instructionDerived: boolean;
     /** The content came from outside the conversation, such as tool output or fetched text. */
     untrusted: boolean;
+    /**
+     * The user answered a question of the agent in a structured form, such as an Ask tool. The
+     * event keeps its tool or notice role, but its text is a user statement.
+     */
+    userAnswer: boolean;
     /** False when the event is off the active conversation path: rolled back or on an abandoned branch. */
     active: boolean;
 }
@@ -58,6 +69,12 @@ export interface SessionFileRef {
  */
 export type MemoryPathTest = (text: string, cwd?: string) => boolean;
 
+/**
+ * True when a file is an instruction file that the harness of the session loads. `file` is the
+ * real path of an existing file.
+ */
+export type InstructionFileTest = (file: string) => boolean;
+
 /** Facts of this install that an adapter needs to classify events. */
 export interface ParseContext {
     /**
@@ -77,6 +94,13 @@ export interface HarnessAdapter {
      * critical record has an unknown format.
      */
     parse(path: string, text: string, context?: ParseContext): SessionEvidence | null;
+    /**
+     * Real paths of the instruction files that the harness loads when a session starts in `cwd`:
+     * its global files, the files of `cwd` and its parent folders, and the files that these
+     * import. Missing files are not listed, and nor are files that load later, such as a
+     * CLAUDE.md in a subfolder. Read-only.
+     */
+    instructionFiles(cwd: string): string[];
 }
 
 /** An unknown critical format. Import records it on the session and never drops events silently. */
