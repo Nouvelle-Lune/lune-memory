@@ -633,6 +633,8 @@ async function saveConfig() {
         state.invalid.size > 0
     )
         return;
+    const section = state.section;
+    const savedFocus = document.activeElement?.id;
     state.savingConfig = true;
     updateSavebar();
     if (CONFIG_SECTIONS.has(state.section)) renderView();
@@ -647,7 +649,15 @@ async function saveConfig() {
     } finally {
         state.savingConfig = false;
         updateSavebar();
-        if (state.token && CONFIG_SECTIONS.has(state.section)) renderView();
+        if (state.token && CONFIG_SECTIONS.has(state.section)) {
+            const restoreFocus =
+                state.section === section &&
+                savedFocus?.startsWith("cfg-") &&
+                document.activeElement === document.body;
+            renderView();
+            // A shortcut can save from a field that lost focus when it was disabled.
+            if (restoreFocus) $(savedFocus)?.focus({ preventScroll: true });
+        }
     }
 }
 
