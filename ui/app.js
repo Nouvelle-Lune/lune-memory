@@ -33,6 +33,7 @@ const state = {
     config: null,
     draft: null,
     invalid: new Map(),
+    savingConfig: false,
     providers: null,
     providersError: null,
     credentials: [],
@@ -219,6 +220,27 @@ function projectName(id) {
 
 class LockedError extends Error {}
 
+class DaemonStatusError extends Error {
+    constructor(status) {
+        super(`HTTP ${status}`);
+        this.status = status;
+    }
+}
+
+function errorText(error) {
+    return error instanceof DaemonStatusError
+        ? t("apiStatus", { status: error.status })
+        : error?.message || String(error);
+}
+
+function actionError(error) {
+    return t("actionFailed", { error: errorText(error) });
+}
+
+function showActionError(error) {
+    toast(() => actionError(error), "danger");
+}
+
 async function api(method, path, body) {
     const response = await fetch(path, {
         method,
@@ -243,26 +265,48 @@ async function api(method, path, body) {
         }
     }
     if (!response.ok) {
-        const message =
-            data && typeof data === "object" && typeof data.error === "string"
-                ? data.error
-                : t("apiStatus", { status: response.status });
-        throw new Error(message);
+        if (data && typeof data === "object" && typeof data.error === "string")
+            throw new Error(data.error);
+        throw new DaemonStatusError(response.status);
     }
     return data;
 }
 
 /** Run an action, keeping its button busy until the result is known. */
-async function act(button, work, showError = (message) => toast(message, "danger")) {
+async function act(button, work, showError = showActionError) {
+    if (button?.disabled) return undefined;
     if (button) button.disabled = true;
     try {
         return await work();
     } catch (error) {
-        if (!(error instanceof LockedError)) showError(error.message || String(error));
+        if (!(error instanceof LockedError)) showError(error);
         return undefined;
     } finally {
         if (button) button.disabled = false;
     }
+}
+
+const pendingActions = new Set();
+
+function actionButton(id, label, work, { className = "btn", unavailable = () => false } = {}) {
+    const button = h(
+        "button",
+        { type: "button", id, class: className, disabled: unavailable() || pendingActions.has(id) },
+        label,
+    );
+    button.addEventListener("click", async () => {
+        if (pendingActions.has(id) || unavailable()) return;
+        // Live updates and locale changes can replace the button while the action is in flight.
+        pendingActions.add(id);
+        try {
+            await act(button, work);
+        } finally {
+            pendingActions.delete(id);
+            const current = $(id);
+            if (current) current.disabled = unavailable();
+        }
+    });
+    return button;
 }
 
 // Token --------------------------------------------------------------------------------------
@@ -308,10 +352,9 @@ function lock() {
 
 const localizedToasts = new Map();
 
-function toast(message, tone = "neutral") {
-    const getText = typeof message === "function" ? message : null;
-    const item = h("div", { class: `toast ${tone}` }, getText ? getText() : message);
-    if (getText) localizedToasts.set(item, getText);
+function toast(getText, tone = "neutral") {
+    const item = h("div", { class: `toast ${tone}` }, getText());
+    localizedToasts.set(item, getText);
     $("toasts").append(item);
     setTimeout(() => item.classList.add("leaving"), tone === "danger" ? 7000 : 3500);
     setTimeout(
@@ -361,16 +404,33 @@ function dialog({ title, text, fields, confirm, danger = false, submit }) {
         const done = await act(
             confirmButton,
             () => submit(form),
-            (message) => {
+            (error) => {
                 if (box.open && box.contains(form)) {
-                    errorMessage.textContent = t("actionFailed", { error: message });
+                    errorMessage.textContent = actionError(error);
                     errorMessage.hidden = false;
                 } else {
-                    toast(message, "danger");
+                    showActionError(error);
                 }
             },
         );
         if (done === true && box.contains(form)) box.close();
+    });
+    // The native tooltip would otherwise use the browser UI language rather than this page's.
+    form.addEventListener(
+        "invalid",
+        (event) => {
+            const input = event.target;
+            if (!(input instanceof HTMLInputElement)) return;
+            const { valueMissing, typeMismatch, patternMismatch } = input.validity;
+            if (valueMissing) input.setCustomValidity(t("requiredField"));
+            else if (typeMismatch) input.setCustomValidity(t("invalidUrl"));
+            else if (patternMismatch) input.setCustomValidity(t("invalidProviderId"));
+            errorMessage.hidden = true;
+        },
+        true,
+    );
+    form.addEventListener("input", (event) => {
+        if (event.target.validity?.customError) event.target.setCustomValidity("");
     });
     box.append(form);
     box.showModal();
@@ -411,11 +471,17 @@ function hasPendingChanges() {
 }
 
 function updateSavebar() {
-    const visible = hasPendingChanges() && state.token !== null;
+    const visible = (state.savingConfig || hasPendingChanges()) && state.token !== null;
     $("savebar").hidden = !visible;
-    $("save").disabled = state.invalid.size > 0;
-    $("savebar-text").textContent =
-        state.invalid.size > 0 ? t("invalidValues") : t("unsavedChanges");
+    $("save").disabled = state.savingConfig || state.invalid.size > 0;
+    $("discard").disabled = state.savingConfig;
+    $("savebar-text").textContent = t(
+        state.savingConfig
+            ? "savingChanges"
+            : state.invalid.size > 0
+              ? "invalidValues"
+              : "unsavedChanges",
+    );
     document.body.classList.toggle("has-savebar", visible);
 }
 
@@ -442,6 +508,7 @@ function toggleControl(path, label, hint) {
                 type: "checkbox",
                 id,
                 role: "switch",
+                disabled: state.savingConfig,
                 checked: Boolean(getPath(state.draft, path)),
                 onchange: (event) => setDraft(path, event.target.checked),
             }),
@@ -485,6 +552,7 @@ function numberControl(path, label, { min, max, step = 1, unit, hint }) {
                 }
             },
         });
+    input.disabled = state.savingConfig;
     const range =
         max === undefined
             ? t("rangeMin", { min: count(min) })
@@ -522,6 +590,7 @@ function textControl(path, label, hint) {
             type: "text",
             id,
             class: "input mono",
+            disabled: state.savingConfig,
             spellcheck: "false",
             autocomplete: "off",
             value: String(getPath(state.draft, path) ?? ""),
@@ -547,6 +616,7 @@ function selectControl(path, label, options, hint) {
             {
                 id,
                 class: "input select",
+                disabled: state.savingConfig,
                 onchange: (event) => setDraft(path, event.target.value || null),
             },
             options(current),
@@ -555,20 +625,34 @@ function selectControl(path, label, options, hint) {
 }
 
 async function saveConfig() {
-    if (!dirty() || state.invalid.size > 0) return;
-    await act($("save"), async () => {
-        const saved = await api("PUT", "/api/config", state.draft);
-        state.config = saved;
-        state.draft = structuredClone(saved);
-        state.invalid.clear();
+    if (
+        !state.token ||
+        state.savingConfig ||
+        $("dialog").open ||
+        !dirty() ||
+        state.invalid.size > 0
+    )
+        return;
+    state.savingConfig = true;
+    updateSavebar();
+    if (CONFIG_SECTIONS.has(state.section)) renderView();
+    try {
+        await act(null, async () => {
+            const saved = await api("PUT", "/api/config", state.draft);
+            state.config = saved;
+            state.draft = structuredClone(saved);
+            toast(() => t("settingsSaved"), "success");
+            quietly(loadStatus());
+        });
+    } finally {
+        state.savingConfig = false;
         updateSavebar();
-        renderView();
-        toast(() => t("settingsSaved"), "success");
-        void loadStatus();
-    });
+        if (state.token && CONFIG_SECTIONS.has(state.section)) renderView();
+    }
 }
 
 function discardConfig() {
+    if (state.savingConfig) return;
     state.draft = structuredClone(state.config);
     state.invalid.clear();
     updateSavebar();
@@ -640,7 +724,7 @@ async function loadLogs() {
                 state.logsError = null;
             } catch (error) {
                 if (error instanceof LockedError) return;
-                state.logsError = error.message || String(error);
+                state.logsError = error;
             }
             if (state.section === "logs") renderView();
         } while (logsPending && state.token && state.section === "logs");
@@ -895,6 +979,9 @@ function renderView() {
     $("page-title").textContent = t(section);
     $("page-lede").textContent = t(`${section}Lede`);
     const focused = document.activeElement?.id;
+    const providersOpen = $("providers-without-keys")?.open;
+    const tableId = `${section}-table`;
+    const tableLeft = $(tableId)?.scrollLeft;
     const previousLog = $("log-content");
     const logTop = previousLog?.scrollTop ?? 0;
     const logLeft = previousLog?.scrollLeft ?? 0;
@@ -904,6 +991,10 @@ function renderView() {
     // replaceChildren turns a null into the text "null".
     view.replaceChildren(...[RENDERERS[section]()].flat().filter(Boolean));
     if (section === "overview") renderActivity();
+    const otherProviders = $("providers-without-keys");
+    if (otherProviders && providersOpen) otherProviders.open = true;
+    const table = $(tableId);
+    if (table && tableLeft !== undefined) table.scrollLeft = tableLeft;
     const log = $("log-content");
     if (log) {
         log.scrollTop = followLogs ? log.scrollHeight : logTop;
@@ -955,44 +1046,40 @@ function renderOverview() {
     const dreaming = status.dreaming ?? {};
     const noModel = !dreaming.model;
 
-    const importButton = h("button", { type: "button", class: "btn" }, t("importNow"));
-    importButton.addEventListener("click", () =>
-        act(importButton, async () => {
-            const result = await api("POST", "/api/import", {});
-            toast(
-                () =>
-                    t("importDone", {
-                        imported: count(result.imported),
-                        unchanged: count(result.unchanged),
-                    }),
-                "success",
-            );
-            await loadStatus();
-        }),
-    );
-    const dreamButton = h(
-        "button",
-        { type: "button", class: "btn primary", disabled: busy || noModel },
+    const importButton = actionButton("import-now", t("importNow"), async () => {
+        const result = await api("POST", "/api/import", {});
+        toast(
+            () =>
+                t("importDone", {
+                    imported: count(result.imported),
+                    unchanged: count(result.unchanged),
+                }),
+            "success",
+        );
+        await loadStatus();
+    });
+    const dreamButton = actionButton(
+        "dream-now",
         busy ? t("dreamingActive") : t("dreamNow"),
-    );
-    dreamButton.addEventListener("click", () =>
-        act(dreamButton, async () => {
+        async () => {
             await api("POST", "/api/dream", { force: true, wait: false });
             toast(() => t("dreamStarted"), "success");
             await loadStatus();
-        }),
+        },
+        {
+            className: "btn primary",
+            unavailable: () =>
+                Boolean(state.status?.daemon?.busy || !state.status?.dreaming?.model),
+        },
     );
-    const regenerateButton = h("button", { type: "button", class: "btn" }, t("regenerateViews"));
-    regenerateButton.addEventListener("click", () =>
-        act(regenerateButton, async () => {
-            const result = await api("POST", "/api/regenerate", {});
-            toast(
-                () => t("viewsRegenerated", { generation: generationName(result.generation) }),
-                "success",
-            );
-            await loadStatus();
-        }),
-    );
+    const regenerateButton = actionButton("regenerate-views", t("regenerateViews"), async () => {
+        const result = await api("POST", "/api/regenerate", {});
+        toast(
+            () => t("viewsRegenerated", { generation: generationName(result.generation) }),
+            "success",
+        );
+        await loadStatus();
+    });
 
     const pass = status.lastPass;
     const harnesses = HARNESSES.map((id) => {
@@ -1219,7 +1306,12 @@ function modelControl(path, label, hint) {
     }
     const button = h(
         "button",
-        { type: "button", id, class: "input picker-button", disabled: !state.providers },
+        {
+            type: "button",
+            id,
+            class: "input picker-button",
+            disabled: state.savingConfig || !state.providers,
+        },
         h("span", { class: "picker-text" }, shown),
     );
     button.addEventListener("click", () =>
@@ -1595,7 +1687,7 @@ function renderModels() {
         others.length
             ? h(
                   "details",
-                  { class: "more" },
+                  { class: "more", id: "providers-without-keys" },
                   h("summary", {}, quantity("providersWithoutKeys", others.length)),
                   h("p", { class: "card-note" }, t("otherProvidersHint")),
                   h(
@@ -1711,9 +1803,10 @@ function providerRow(provider, hasStoredKey) {
 
 /** Rescan and remove buttons of a provider that models.json holds. */
 function customProviderActions(provider) {
-    const scanButton = h("button", { type: "button", class: "btn small" }, t("scanModels"));
-    scanButton.addEventListener("click", () =>
-        act(scanButton, async () => {
+    const scanButton = actionButton(
+        `scan-provider-${provider.id}`,
+        t("scanModels"),
+        async () => {
             const result = await api(
                 "POST",
                 `/api/providers/${encodeURIComponent(provider.id)}/scan`,
@@ -1727,7 +1820,8 @@ function customProviderActions(provider) {
                 "success",
             );
             await loadProviders();
-        }),
+        },
+        { className: "btn small" },
     );
     const removeButton = h(
         "button",
@@ -2116,6 +2210,7 @@ function renderSessions() {
             : h(
                   "div",
                   {
+                      id: "sessions-table",
                       class: "table-wrap",
                       tabindex: "0",
                       role: "region",
@@ -2213,7 +2308,13 @@ function renderRuns() {
     if (runs.length === 0) return empty(t("noRuns"));
     return h(
         "div",
-        { class: "table-wrap", tabindex: "0", role: "region", "aria-labelledby": "page-title" },
+        {
+            id: "runs-table",
+            class: "table-wrap",
+            tabindex: "0",
+            role: "region",
+            "aria-labelledby": "page-title",
+        },
         h(
             "table",
             { class: "table" },
@@ -2372,7 +2473,7 @@ function renderLogs() {
             ? h(
                   "p",
                   { class: "cell-error log-error" },
-                  t("logReadError", { error: state.logsError }),
+                  t("logReadError", { error: errorText(state.logsError) }),
               )
             : null,
         state.logsWriteError
@@ -2537,7 +2638,7 @@ async function start() {
         await refreshAll();
         navigate();
     } catch (error) {
-        if (!(error instanceof LockedError)) toast(error.message || String(error), "danger");
+        if (!(error instanceof LockedError)) showActionError(error);
     }
     if (state.token) void streamEvents();
 }
