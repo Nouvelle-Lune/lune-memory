@@ -1,19 +1,19 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ADAPTERS } from "../adapters/index.ts";
-import { isHarness, type Item, type Project } from "../core/types.ts";
+import { isHarness, type Harness, type Item, type Project } from "../core/types.ts";
 import { sha256 } from "../core/util.ts";
-import { text, type Store } from "../store/db.ts";
+import { text, textOrNull, type Store } from "../store/db.ts";
 
 /** Maximum characters of instruction text that one model call sees for a project. */
 export const INSTRUCTION_CHARS = 32_000;
 
 export interface InstructionFile {
     /**
-     * Label of the file, made from its real path: the path relative to the project root for a file
-     * in the project, `~` and the path relative to the home folder for another file in the home
-     * folder, else the absolute path. The label is also the key of the snapshot of the file.
+     * Label of the file: for a file in a checkout of the project, its path from the top folder of
+     * the checkout; for another file in the home folder, `~` and its path from the home folder;
+     * else its absolute real path. The label is also the key of the snapshot of the file.
      */
     path: string;
     /** File text without a byte order mark, with LF line ends. */
@@ -28,38 +28,120 @@ export interface InstructionSnapshot {
 }
 
 /**
- * The instruction files that every harness with sessions in the project loads, as each adapter
- * lists them for a session at the root: files in the project, files in parent folders and global
- * files. Only these files are loaded in every session, so only they can make an item redundant.
- * Files are compared by real path: on a case-insensitive file system two names can be one file,
- * and a symlink can make one file the global file of two harnesses. The files in the project come
- * first, so a file outside the project never takes the character budget of a project file.
+ * The instruction files that every session of the project loads. These are the files that every
+ * harness with sessions in the project lists at every folder where a session of the project
+ * starts: the project root while it exists, each session folder that still exists, and the top
+ * folder of the checkout of each. Only these files are loaded in every session, so only they can
+ * make an item redundant.
+ *
+ * Each worktree and each clone of the project is a checkout of its own. A file in a checkout is the
+ * same file in each checkout when its path from the top folder of the checkout and its text are
+ * the same. A file that only one checkout has, or that a branch changed, is thus not shared. Files
+ * outside a checkout, such as files in parent folders and global files, are compared by real path:
+ * on a case-insensitive file system two names can be one file, and a symlink can make one file the
+ * global file of two harnesses. The files in a checkout come first, so a file outside a checkout
+ * never takes the character budget of a checkout file.
  */
 export function sharedInstructionFiles(store: Store, project: Project): InstructionFile[] {
-    if (!project.root || !existsSync(project.root)) return [];
     // Sessions of a merged project keep its id, and they load the same files.
-    const harnesses = store
-        .all(
-            "SELECT DISTINCT harness FROM sessions WHERE project_id = ? OR project_id IN (SELECT id FROM projects WHERE merged_into = ?)",
-            project.id,
-            project.id,
-        )
-        .map((row) => text(row, "harness"));
-    if (!harnesses.length) return [];
-    const root = realpathSync.native(project.root);
-    const sets = harnesses.map((harness) => {
+    const rows = store.all(
+        "SELECT DISTINCT harness, cwd FROM sessions WHERE project_id = ? OR project_id IN (SELECT id FROM projects WHERE merged_into = ?)",
+        project.id,
+        project.id,
+    );
+    const harnesses = new Set<Harness>();
+    for (const row of rows) {
+        const harness = text(row, "harness");
         if (!isHarness(harness)) throw new Error(`Unknown harness ${harness}`);
-        return new Set(ADAPTERS[harness].instructionFiles(root));
-    });
-    const shared = [...sets[0]!].filter((file) => sets.every((set) => set.has(file)));
+        harnesses.add(harness);
+    }
+    if (!harnesses.size) return [];
+    const root = project.root && isFolder(project.root) ? realpathSync.native(project.root) : null;
+    // Each folder, with the top folder of its checkout, or null for a folder outside a checkout.
+    const folders = new Map<string, string | null>();
+    const addFolder = (folder: string): void => {
+        if (folders.has(folder)) return;
+        const top = checkoutTop(folder, root);
+        folders.set(folder, top);
+        // A later session can start at the top folder of the checkout.
+        if (top !== null && !folders.has(top)) folders.set(top, top);
+    };
+    if (root !== null) addFolder(root);
+    for (const row of rows) {
+        const cwd = textOrNull(row, "cwd");
+        // The folder of a removed worktree loads no files any more.
+        if (cwd && isFolder(cwd)) addFolder(realpathSync.native(cwd));
+    }
+    const sources = new Map<string, SharedSource>();
+    // The keys of the files that one harness lists at one folder, for each harness and folder.
+    const sets: Set<string>[] = [];
+    for (const [folder, top] of folders) {
+        for (const harness of harnesses) {
+            const keys = new Set<string>();
+            for (const file of ADAPTERS[harness].instructionFiles(folder)) {
+                const path = top !== null && inside(top, file) ? relative(top, file) : null;
+                const key = path === null ? `real:${file}` : `checkout:${path}`;
+                keys.add(key);
+                let source = sources.get(key);
+                if (!source) {
+                    source = { inCheckout: path !== null, path: path ?? file, files: new Set() };
+                    sources.set(key, source);
+                }
+                source.files.add(file);
+            }
+            sets.push(keys);
+        }
+    }
+    // No folder of the project exists.
+    if (!sets.length) return [];
     const home = homeFolder();
-    return [
-        ...shared.filter((file) => inside(root, file)).sort(),
-        ...shared.filter((file) => !inside(root, file)).sort(),
-    ].map((file) => {
-        const source = readText(file);
-        return { path: fileLabel(root, home, file), text: source, hash: sha256(source) };
-    });
+    const ordered = [...sets[0]!]
+        .filter((key) => sets.every((set) => set.has(key)))
+        .map((key) => sources.get(key)!)
+        .sort(
+            (a, b) =>
+                Number(b.inCheckout) - Number(a.inCheckout) ||
+                (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+        );
+    const files: InstructionFile[] = [];
+    for (const source of ordered) {
+        const texts = [...source.files].map(readText);
+        const content = texts[0]!;
+        // A branch changed the file, or a checkout has other text: no one text loads everywhere.
+        if (texts.some((other) => other !== content)) continue;
+        files.push({ path: fileLabel(source, home), text: content, hash: sha256(content) });
+    }
+    return files;
+}
+
+/** A file that sessions of the project load. */
+interface SharedSource {
+    /** True for a file in a checkout of the project. */
+    inCheckout: boolean;
+    /**
+     * The path from the top folder of the checkout, or the real path of a file outside a
+     * checkout.
+     */
+    path: string;
+    /** The real paths of the file: one for each checkout, or one for a file outside a checkout. */
+    files: Set<string>;
+}
+
+/** True when the path is a folder. A path that does not exist is not a folder. */
+function isFolder(path: string): boolean {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+}
+
+/**
+ * The top folder of the checkout that holds `folder`: the nearest folder with a `.git` entry, or
+ * the project root of a project outside Git. Null when neither is at or above the folder.
+ */
+function checkoutTop(folder: string, root: string | null): string | null {
+    for (let dir = folder; ; dir = dirname(dir)) {
+        if (existsSync(join(dir, ".git"))) return dir;
+        if (dir === root) return dir;
+        if (dirname(dir) === dir) return null;
+    }
 }
 
 function inside(root: string, file: string): boolean {
@@ -74,14 +156,13 @@ function homeFolder(): string | null {
 }
 
 /** The label of a file. See `InstructionFile.path`. */
-function fileLabel(root: string, home: string | null, file: string): string {
-    if (inside(root, file)) {
-        const path = relative(root, file);
-        // A folder named `~` in the project must not give the label of a file in the home folder.
-        return path.split(sep)[0] === "~" ? `.${sep}${path}` : path;
+function fileLabel(source: SharedSource, home: string | null): string {
+    if (source.inCheckout) {
+        // A folder named `~` in a checkout must not give the label of a file in the home folder.
+        return source.path.split(sep)[0] === "~" ? `.${sep}${source.path}` : source.path;
     }
-    if (home !== null && inside(home, file)) return join("~", relative(home, file));
-    return file;
+    if (home !== null && inside(home, source.path)) return join("~", relative(home, source.path));
+    return source.path;
 }
 
 /**
@@ -134,7 +215,7 @@ export function renderInstructionSection(files: InstructionFile[]): string | nul
     const out = [
         "# Project instructions",
         "",
-        "Shared instruction files that every session of this project loads. A relative path starts at the project folder, and `~` is the home folder.",
+        "Shared instruction files that every session of this project loads. A relative path starts at the top folder of the project checkout, and `~` is the home folder.",
     ];
     for (const { file, lines, shown } of shownLines(files)) {
         out.push("", `## ${file.path}`, "");
@@ -201,12 +282,16 @@ export function hasUncheckedChange(view: InstructionView): boolean {
 }
 
 /**
- * Items that an instruction check can retire. Provisional notes wait for note review. Wiki pages
- * and the Project Index sum up other items, so one instruction line does not state them.
+ * Items that an instruction check can retire. Provisional notes are checkable too: note review can
+ * make a note active in the commit of the check, and a note that a file states repeats the file in
+ * either status. Wiki pages and the Project Index sum up other items, so one instruction line does
+ * not state them.
  */
 export function checkable(item: Item): boolean {
     return (
-        (item.status === "active" || item.status === "source-missing") &&
+        (item.status === "active" ||
+            item.status === "source-missing" ||
+            item.status === "provisional") &&
         item.kind !== "wiki" &&
         item.kind !== "index"
     );

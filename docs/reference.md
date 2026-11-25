@@ -318,7 +318,9 @@ A file that did not change is not imported again.
 - A call counts when every path of a read, edit or write tool, or every file of an `apply_patch`,
   is an instruction file of the session. A shell command counts when it only prints such files
   with `cat`, `head`, `tail`, `nl` or `sed -n`, also when the user runs it with `!` in Claude
-  Code or Pi. A call that also does other work is a normal event. Import compares real paths, so
+  Code or Pi. A call that also does other work is a normal event. A Pi code tool that runs a
+  script is a normal event too, also when each call of the script reads an instruction file,
+  because the script can print other output. Import compares real paths, so
   a symlink names the file that it points to. A path that names no file at import time does not
   count, and a relative path counts only when the working folder of the call is known. Dreaming
   does not take these events as evidence.
@@ -505,19 +507,31 @@ relative `PI_CODING_AGENT_DIR`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR` starts at th
 Lune Memory does not read the Codex settings `project_doc_fallback_filenames` and
 `project_doc_max_bytes`, so it does not mark a fallback file of Codex.
 
-A file is shared when every harness with sessions in the project loads it for a session in the
-project root. Sessions of merged projects count too. A file that only some of these harnesses
-load is not shared. For example, a project with Pi and Claude Code sessions shares `AGENTS.md`
-only when `CLAUDE.md` imports it. Files of parent folders and global files count too: a project
-with only Claude Code sessions shares `~/.claude/CLAUDE.md`, but a project with Claude Code and
-Codex sessions does not. Files are compared by real path, so a symlink can make one file the
-global file of two harnesses.
+A file is shared when every harness with sessions in the project loads it in every folder where a
+session of the project starts. These folders are the project root while it exists, each session
+folder that still exists, and the top folder of the checkout of each of these folders. So the
+folder of a removed worktree does not count. Sessions of merged projects count too. A file that
+only some of these harnesses load is not shared. For example, a project with Pi and Claude Code
+sessions shares `AGENTS.md` only when `CLAUDE.md` imports it. Files of parent folders and global
+files count too: a project with only Claude Code sessions shares `~/.claude/CLAUDE.md`, but a
+project with Claude Code and Codex sessions does not.
 
-The model sees a label for each file. A file in the project has its path in the project, such as
-`AGENTS.md`. A file in the home folder has `~/` and its path in the home folder, such as
-`~/.claude/CLAUDE.md`. Another file has its absolute path. The files in the project come first,
-and the files outside the project follow, each group in the order of the real paths. So a file
-outside the project never takes the place of a project file in the character limit.
+Each worktree and each clone of the project is a checkout of its own. The top folder of a
+checkout is the nearest folder with a `.git` entry, or the project root of a project outside Git.
+A file in a checkout is the same file in each checkout when its path from the top folder and its
+text are the same. So a file that only one checkout has, such as an `AGENTS.md` that is not
+committed, is not shared, and a file that a branch changed is not shared either. In a worktree
+inside the main checkout, a file of the main checkout is a file of a parent folder. It is not
+shared, also when the sessions in the main checkout load it. Files outside a checkout are
+compared by real path, so a symlink can make one file the global file of two harnesses.
+
+The model sees a label for each file. A file in a checkout has its path from the top folder of the
+checkout, such as `AGENTS.md` or `.claude/rules/testing.md`. When this path starts with a folder
+named `~`, the label starts with `./`. A file in the home folder has `~/` and its path in the home
+folder, such as `~/.claude/CLAUDE.md`. Another file has its absolute path. The files in a
+checkout come first, in the order of their paths, and the other files follow in the order of
+their real paths. So a file outside the checkout never takes the place of a checkout file in the
+character limit.
 
 The Analyzer and the Organizer see up to 32,000 characters of the shared files, in whole lines.
 They do not record what the files say. So a preference that a shared global file states does not
@@ -533,9 +547,10 @@ changed, an instruction check runs in the project run, after the Organizer:
 1. It marks the lines that are new or changed since the last check. A line that moved counts as
    unchanged. On the first check of a file, every line counts as new.
 2. It shows the files and the project items to the model, one call for about 40,000 characters
-   of items. It checks active and `source-missing` items, but not wiki pages, the Project Index
-   or provisional notes. A call shows up to 4,000 characters of an item body, and an item with a
-   longer body is never retired.
+   of items. It checks active, `source-missing` and provisional items, but not wiki pages or the
+   Project Index. A note review can make a provisional note active in this pass or later, and a
+   later check sees only the lines that change after it. A call shows up to 4,000 characters of
+   an item body, and an item with a longer body is never retired.
 3. The model lists the items that a line covers or contradicts. The backend retires an item only
    when that line is marked:
     - **Covers.** The files state all of the item, and the marked line states its main rule or
@@ -544,7 +559,12 @@ changed, an instruction check runs in the project run, after the Organizer:
       backend retires the item only when it did not change after the last check, so that the
       line is the newer rule. On the first check of a file, the age of a line is unknown, and a
       contradiction is only a warning.
-4. The retirements and the stored files commit in the transaction of the project run.
+4. The retirements and the stored files commit in the transaction of the project run. First, the
+   commit reads the shared files again. When a file or the list of shared files changed after the
+   check read them, the commit applies no check and does not store the files, and the next pass
+   checks them again. The run then has the warning
+   `Instruction files changed after the instruction check read them: no check was applied, and the next pass checks the files again`.
+   When the files cannot be read at this time, the project run fails.
 
 An item that the Organizer changed in the same pass, or that changed after the call saw it,
 stays. Every finding that does not retire an item is a warning of the project run, for example

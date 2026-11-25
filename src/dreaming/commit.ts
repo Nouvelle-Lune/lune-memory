@@ -3,10 +3,11 @@ import {
     type EventRow,
     type Item,
     type ItemKind,
+    type Project,
     type SourceRef,
     type Trust,
 } from "../core/types.ts";
-import { newId, nowIso } from "../core/util.ts";
+import { errorMessage, newId, nowIso } from "../core/util.ts";
 import { contentHash } from "../memory/notes.ts";
 import type { Store } from "../store/db.ts";
 import {
@@ -42,6 +43,8 @@ import {
     checkable,
     hasUncheckedChange,
     saveSnapshots,
+    sharedInstructionFiles,
+    type InstructionFile,
     type InstructionView,
 } from "./instructions.ts";
 import type { Usage } from "./model.ts";
@@ -84,7 +87,8 @@ export interface ProjectCommitInput {
     itemPins?: EventPins;
     /**
      * The shared instruction files that the instruction check saw, with its checks against them.
-     * The commit applies the checks and stores the files as checked.
+     * The commit reads the files again. When they did not change, it applies the checks and
+     * stores the files as checked.
      */
     instructions?: InstructionReview;
     now?: number;
@@ -683,8 +687,30 @@ class ProjectCommit {
      * since the last check retires an item that it states. It retires an item that it contradicts
      * only when the item did not change after the last check, because only then is the line the
      * newer rule. Every other check stays a warning for the user.
+     *
+     * The commit reads the shared files of `project` again first. When a file or the set of files
+     * changed after the check read them, a check can rest on a line that is gone. The commit then
+     * applies no check and keeps the last snapshots, so the next pass checks the files again.
      */
-    checkInstructions(review: InstructionReview): void {
+    checkInstructions(review: InstructionReview, project: Project): void {
+        let files: InstructionFile[];
+        try {
+            files = sharedInstructionFiles(this.store, project);
+        } catch (error) {
+            throw new Error(`Instruction files: ${errorMessage(error)}`, { cause: error });
+        }
+        const read = review.views.map((view) => view.file);
+        const same =
+            files.length === read.length &&
+            files.every(
+                (file, index) => read[index]?.path === file.path && read[index]?.hash === file.hash,
+            );
+        if (!same) {
+            this.warnings.push(
+                "Instruction files changed after the instruction check read them: no check was applied, and the next pass checks the files again",
+            );
+            return;
+        }
         const views = new Map(review.views.map((view) => [view.file.path, view]));
         for (const check of review.checks) {
             try {
@@ -717,11 +743,14 @@ class ProjectCommit {
         if (!view) reject(`${check.file} is not a shared instruction file`);
         if (check.line > view.shown)
             reject(`the input shows no line ${check.line} of ${check.file}`);
-        const current = getItem(this.store, check.id);
+        // Not `target`: a check can retire a provisional note.
+        const item = getItem(this.store, check.id);
+        if (!item || item.scope !== "project" || item.projectId !== this.projectId) {
+            reject(`item ${check.id} is not an item of this project`);
+        }
         // The item is retired already, by an operation or a review of this commit, or by the user
         // while the model call ran. Like a retire operation, the check then has nothing to do.
-        if (current?.status === "retired" && current.projectId === this.projectId) return;
-        const item = this.target(check.id);
+        if (item.status === "retired") return;
         if (!checkable(item))
             reject(`instruction checks do not apply to ${item.kind} item ${item.id}`);
         const hash = review.seen.get(item.id);
@@ -920,7 +949,7 @@ export function commitProject(store: Store, input: ProjectCommitInput): CommitRe
         for (const op of input.ops) commit.apply(op);
         for (const result of input.results) commit.reviewEarlier(result);
         for (const branch of input.closedBranches) commit.closeBranch(branch);
-        if (input.instructions) commit.checkInstructions(input.instructions);
+        if (input.instructions) commit.checkInstructions(input.instructions, project);
         for (const result of input.results) {
             markProcessed(
                 store,

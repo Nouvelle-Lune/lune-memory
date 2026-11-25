@@ -3,7 +3,13 @@ import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { INSTRUCTION_CHARS, readSnapshots } from "../../src/dreaming/instructions.ts";
+import {
+    INSTRUCTION_CHARS,
+    readSnapshots,
+    saveSnapshots,
+} from "../../src/dreaming/instructions.ts";
+import { revertRun } from "../../src/memory/revert.ts";
+import { contentHash } from "../../src/memory/notes.ts";
 import { getItem, listRuns } from "../../src/store/rows.ts";
 import {
     analyzerReply,
@@ -109,7 +115,7 @@ test("the Analyzer and Organizer inputs show the shared instruction files indent
     const expected = [
         SECTION,
         "",
-        "Shared instruction files that every session of this project loads. A relative path starts at the project folder, and `~` is the home folder.",
+        "Shared instruction files that every session of this project loads. A relative path starts at the top folder of the project checkout, and `~` is the home folder.",
         "",
         "## CLAUDE.md",
         "",
@@ -276,7 +282,7 @@ test("the first pass without a checkable item saves the snapshots and makes no m
     const { env } = setup(t, { "CLAUDE.md": lines(FIRST, SECOND) });
     addItem(env, "wiki1", { kind: "wiki" });
     addItem(env, "idx1", { kind: "index" });
-    addItem(env, "prov1", { status: "provisional" });
+    addItem(env, "ret1", { status: "retired" });
     env.route({ instruction: checkReply() });
 
     const summary = await env.pass();
@@ -631,4 +637,196 @@ test("a snapshot of a global file uses its label, and a later change of the file
     assert.ok(env.calls[0]?.user.includes(`+ 2: ${THIRD}`));
     assert.equal(getItem(env.store, "i1")?.status, "retired");
     assert.equal(readSnapshots(env.store, "p1").get(label)?.text, lines("Global one.", THIRD));
+});
+
+// ---------------------------------------------------------------------------------------------
+// The commit reads the files again
+
+test("a file that changes while the check call runs gets no check, keeps its snapshot, and is checked again in the next pass", async (t) => {
+    const { env, write } = setup(t, { "CLAUDE.md": lines(FIRST, SECOND) });
+    await env.pass();
+    addItem(env, "i1");
+    write("CLAUDE.md", lines(FIRST, SECOND, THIRD));
+    env.route({
+        instruction: () => {
+            // The file changes after the check read it and before the commit reads it again.
+            write("CLAUDE.md", lines(FIRST, SECOND, "Answer in French."));
+            return checkReply(covers("i1", "CLAUDE.md", 3));
+        },
+    });
+
+    const summary = await env.pass();
+
+    assert.deepEqual(env.calledRoles(), ["instruction"]);
+    assert.equal(getItem(env.store, "i1")?.status, "active");
+    const [project] = summary.projects;
+    assert.ok(
+        project?.warnings.includes(
+            "Instruction files changed after the instruction check read them: no check was applied, and the next pass checks the files again",
+        ),
+    );
+    assert.equal(readSnapshots(env.store, "p1").get("CLAUDE.md")?.text, lines(FIRST, SECOND));
+
+    env.route({ instruction: checkReply(covers("i1", "CLAUDE.md", 3)) });
+    await env.pass();
+
+    assert.deepEqual(env.calledRoles(), ["instruction", "instruction"]);
+    assert.equal(getItem(env.store, "i1")?.status, "retired");
+    assert.equal(
+        readSnapshots(env.store, "p1").get("CLAUDE.md")?.text,
+        lines(FIRST, SECOND, "Answer in French."),
+    );
+});
+
+// ---------------------------------------------------------------------------------------------
+// Provisional notes
+
+const NOTE_TITLE = "Cache clears at startup";
+const NOTE_BODY = "The cache is cleared at startup.";
+
+/** A provisional note of a new session that holds the evidence of its review. */
+function addNote(env: DreamEnv): void {
+    env.addSession({
+        id: "s1",
+        harness: "claude",
+        projectId: "p1",
+        events: [
+            { role: "user", text: "The cache is cleared at startup, by design." },
+            { role: "assistant", text: "Understood." },
+        ],
+    });
+    env.addItem({
+        id: "n1",
+        kind: "note",
+        title: NOTE_TITLE,
+        body: NOTE_BODY,
+        projectId: "p1",
+        status: "provisional",
+        origin: "agent_note",
+        trust: "inference",
+        writerHarness: "claude",
+        writerSession: "s1",
+        contentHash: contentHash(NOTE_TITLE, NOTE_BODY),
+    });
+}
+
+function noteReview(action: string, extra: Record<string, unknown> = {}) {
+    return {
+        noteId: "n1",
+        action,
+        title: null,
+        body: null,
+        evidence: ["e1"],
+        reason: "t",
+        ...extra,
+    };
+}
+
+function reviewing(noteReviews: Array<Record<string, unknown>>) {
+    return { summary: "Reviewed.", candidates: [], noteReviews, conflicts: [] };
+}
+
+test("a provisional note is the checkable item of a pass: the call lists it, and a covers check retires it", async (t) => {
+    const { env } = setup(t, { "CLAUDE.md": lines(FIRST, SECOND) });
+    addItem(env, "n1", { kind: "note", status: "provisional", origin: "agent_note" });
+    saveSnapshots(
+        env.store,
+        "p1",
+        [{ path: "CLAUDE.md", text: lines(FIRST), hash: "old" }],
+        new Date(Date.parse("2030-01-15T00:00:00.000Z")).toISOString(),
+    );
+    env.route({ instruction: checkReply(covers("n1", "CLAUDE.md", 2)) });
+
+    await env.pass();
+
+    assert.deepEqual(env.calledRoles(), ["instruction"]);
+    assert.ok(env.calls[0]?.user.includes("[n1]"));
+    assert.ok(env.calls[0]?.user.includes(`+ 2: ${SECOND}`));
+    assert.equal(getItem(env.store, "n1")?.status, "retired");
+});
+
+test("a keep review and a covers check in one pass retire the note", async (t) => {
+    const { env } = setup(t, { "CLAUDE.md": lines(FIRST) });
+    addNote(env);
+    env.route({
+        analyzer: reviewing([noteReview("keep")]),
+        organizer: { summary: "", ops: [] },
+        instruction: checkReply(covers("n1", "CLAUDE.md", 1)),
+    });
+
+    await env.pass();
+
+    assert.ok(env.calls.find((call) => call.role === "instruction")?.user.includes("[n1]"));
+    assert.equal(getItem(env.store, "n1")?.status, "retired");
+});
+
+test("a correct review and a covers check in one pass keep the corrected note and warn", async (t) => {
+    const { env } = setup(t, { "CLAUDE.md": lines(FIRST) });
+    addNote(env);
+    env.route({
+        analyzer: reviewing([
+            noteReview("correct", {
+                title: "Cache clears on every start",
+                body: "The cache is cleared on every start.",
+            }),
+        ]),
+        organizer: { summary: "", ops: [] },
+        instruction: checkReply(covers("n1", "CLAUDE.md", 1)),
+    });
+
+    const summary = await env.pass();
+
+    const note = getItem(env.store, "n1");
+    assert.equal(note?.status, "active");
+    assert.equal(note?.body, "The cache is cleared on every start.");
+    assert.ok(
+        summary.projects[0]?.warnings.includes(
+            "Item n1 repeats CLAUDE.md:1 (not retired: the item changed in this pass): The line states it.",
+        ),
+    );
+});
+
+test("a keep review and a contradicts check keep the note that changed after the last check", async (t) => {
+    const { env } = setup(t, { "CLAUDE.md": lines(FIRST, THIRD) });
+    saveSnapshots(
+        env.store,
+        "p1",
+        [{ path: "CLAUDE.md", text: lines(FIRST), hash: "old" }],
+        "2030-01-14T00:00:00.000Z",
+    );
+    addNote(env);
+    env.route({
+        analyzer: reviewing([noteReview("keep")]),
+        organizer: { summary: "", ops: [] },
+        instruction: checkReply({
+            id: "n1",
+            file: "CLAUDE.md",
+            line: 2,
+            relation: "contradicts",
+            reason: "The line says otherwise.",
+        }),
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(getItem(env.store, "n1")?.status, "active");
+    assert.ok(
+        summary.projects[0]?.warnings.includes(
+            "Item n1 contradicts CLAUDE.md:2 (not retired: the item changed after the last check): The line says otherwise.",
+        ),
+    );
+});
+
+test("a revert of the run that retired a provisional note brings the note back as provisional", async (t) => {
+    const { env } = setup(t, { "CLAUDE.md": lines(FIRST, SECOND) });
+    addItem(env, "n1", { kind: "note", status: "provisional", origin: "agent_note" });
+    env.route({ instruction: checkReply(covers("n1", "CLAUDE.md", 1)) });
+    await env.pass();
+    assert.equal(getItem(env.store, "n1")?.status, "retired");
+    const run = listRuns(env.store, 10).find((entry) => entry.kind === "project");
+    assert.ok(run);
+
+    revertRun(env.store, env.paths, run.id, { reprocess: false, generations: 3 });
+
+    assert.equal(getItem(env.store, "n1")?.status, "provisional");
 });

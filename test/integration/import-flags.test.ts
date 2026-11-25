@@ -202,27 +202,25 @@ describe("import of the instruction and answer flags", () => {
     it("updates the columns and the hash when a re-import changes only a flag", () => {
         env = createIngestEnv({ now: NOW });
         isolate();
-        writeText(join(env.cwd, "AGENTS.md"), "rules\n");
-        const messages = (complete: boolean) => [
+        const messages = (extra: Array<Record<string, unknown>>) => [
             { role: "user", content: "start" },
             {
                 role: "assistant",
                 content: [
-                    { type: "toolCall", id: "c1", name: "run_code", arguments: { code: "x" } },
+                    { type: "toolCall", id: "c1", name: "read", arguments: { path: "AGENTS.md" } },
                 ],
             },
-            result("c1", "run_code", {
-                nestedCalls: {
-                    complete,
-                    calls: [{ name: "read", arguments: { path: "AGENTS.md" } }],
-                },
-            }),
+            result("c1", "read", {}),
+            ...extra,
         ];
-        writePi(env, "s1", messages(false));
+        // AGENTS.md does not exist yet: the read is not an instruction read.
+        writePi(env, "s1", messages([]));
         env.importer.importAll();
         const before = columns(env, "s1");
 
-        writePi(env, "s1", messages(true));
+        // The file now exists, and the session grew, so the importer reads it again.
+        writeText(join(env.cwd, "AGENTS.md"), "rules\n");
+        writePi(env, "s1", messages([{ role: "user", content: "next" }]));
         env.importer.importAll();
         const after = columns(env, "s1");
 
@@ -232,7 +230,7 @@ describe("import of the instruction and answer flags", () => {
         );
         assert.deepEqual(
             after.map((row) => row.instruction),
-            [0, 1, 1],
+            [0, 1, 1, 0],
         );
         assert.equal(after[0]?.hash, before[0]?.hash);
         assert.notEqual(after[1]?.hash, before[1]?.hash);

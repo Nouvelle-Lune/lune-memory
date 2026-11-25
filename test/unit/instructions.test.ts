@@ -21,7 +21,7 @@ import {
     type InstructionFile,
     type InstructionSnapshot,
 } from "../../src/dreaming/instructions.ts";
-import { createDreamEnv, type DreamEnv } from "../harness/dreaming.ts";
+import { createDreamEnv, git, type DreamEnv } from "../harness/dreaming.ts";
 import { createInstructionSandbox } from "../harness/instructions.ts";
 
 /** A temp project root with the given files, and a project row with sessions of the harnesses. */
@@ -608,6 +608,194 @@ describe("sharedInstructionFiles: paths, text and hashes", () => {
     });
 });
 
+describe("sharedInstructionFiles: checkouts and session folders", () => {
+    interface Checkouts {
+        env: DreamEnv;
+        /** A temp folder with the real path. */
+        tmp: string;
+        /** A Git repository with one commit. */
+        main: string;
+        project(): Project;
+    }
+
+    function checkouts(t: TestContext): Checkouts {
+        const env = createDreamEnv(t);
+        const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lune-instr-git-")));
+        t.after(() => rmSync(tmp, { recursive: true, force: true }));
+        const main = join(tmp, "main");
+        mkdirSync(main);
+        git(main, "init", "-q", "-b", "main");
+        write(main, "a.txt", "a\n");
+        git(main, "add", ".");
+        git(main, "commit", "-q", "-m", "init");
+        return { env, tmp, main, project: () => project(env, "p1") };
+    }
+
+    /** Add a worktree with its own branch. */
+    function worktree(main: string, dir: string, branch: string): string {
+        git(main, "worktree", "add", "-q", "-b", branch, dir);
+        return realpathSync(dir);
+    }
+
+    function commitAll(dir: string, message: string): void {
+        git(dir, "add", ".");
+        git(dir, "commit", "-q", "-m", message);
+    }
+
+    const sessions = (
+        env: DreamEnv,
+        root: string | null,
+        ...cwds: Array<[Harness, string | null]>
+    ) => {
+        env.addProject("p1", "Project", root);
+        cwds.forEach(([harness, cwd], index) =>
+            env.addSession({ id: `s${index}`, harness, projectId: "p1", cwd }),
+        );
+    };
+
+    it("shares nothing when only the main checkout has an untracked AGENTS.md", (t) => {
+        const { env, tmp, main, project: p } = checkouts(t);
+        const wt = worktree(main, join(tmp, "wt"), "wt");
+        write(main, "AGENTS.md", "rules\n");
+        sessions(env, main, ["pi", main], ["pi", wt]);
+
+        assert.deepEqual(sharedInstructionFiles(env.store, p()), []);
+    });
+
+    it("shares nothing for a worktree inside the main checkout, which loads the file of the main checkout as a parent file", (t) => {
+        const { env, main, project: p } = checkouts(t);
+        mkdirSync(join(main, ".claude", "worktrees"), { recursive: true });
+        const wt = worktree(main, join(main, ".claude", "worktrees", "x"), "x");
+        write(main, "AGENTS.md", "rules\n");
+        sessions(env, main, ["pi", main], ["pi", wt]);
+
+        // A conservative result: the nested worktree sees the main file by another key.
+        assert.deepEqual(sharedInstructionFiles(env.store, p()), []);
+    });
+
+    it("shares a committed AGENTS.md of two checkouts as one file with the checkout path", (t) => {
+        const { env, tmp, main, project: p } = checkouts(t);
+        write(main, "AGENTS.md", "rules\n");
+        commitAll(main, "rules");
+        const wt = worktree(main, join(tmp, "wt"), "wt");
+        sessions(env, main, ["pi", main], ["pi", wt]);
+
+        const actual = sharedInstructionFiles(env.store, p());
+
+        assert.deepEqual(paths(actual), ["AGENTS.md"]);
+        assert.equal(actual[0]?.text, "rules\n");
+    });
+
+    it("does not share a file that the branch of a worktree changed", (t) => {
+        const { env, tmp, main, project: p } = checkouts(t);
+        write(main, "AGENTS.md", "rules\n");
+        commitAll(main, "rules");
+        const wt = worktree(main, join(tmp, "wt"), "wt");
+        write(wt, "AGENTS.md", "other rules\n");
+        commitAll(wt, "change rules");
+        sessions(env, main, ["pi", main], ["pi", wt]);
+
+        assert.deepEqual(sharedInstructionFiles(env.store, p()), []);
+    });
+
+    it("ignores a session folder that is gone and a session without a folder", (t) => {
+        const { env, tmp, main, project: p } = checkouts(t);
+        write(main, "AGENTS.md", "rules\n");
+        sessions(env, main, ["pi", join(tmp, "removed-worktree")], ["pi", null]);
+
+        assert.deepEqual(paths(sharedInstructionFiles(env.store, p())), ["AGENTS.md"]);
+    });
+
+    it("counts the top folder of the checkout when a session starts in a subfolder", (t) => {
+        const { env, main, project: p } = checkouts(t);
+        write(main, "AGENTS.md", "root rules\n");
+        write(main, "pkg/AGENTS.md", "package rules\n");
+        sessions(env, main, ["pi", join(main, "pkg")]);
+
+        // The session in pkg loads both files, and a session at the top loads only the root file.
+        assert.deepEqual(paths(sharedInstructionFiles(env.store, p())), ["AGENTS.md"]);
+    });
+
+    it("labels the files of a project outside Git by their path from the root", (t) => {
+        const {
+            env,
+            root,
+            project: p,
+        } = setup(t, [], {
+            "CLAUDE.md": "@docs/x.md\n",
+            "docs/x.md": "x\n",
+        });
+        env.addSession({
+            id: "c",
+            harness: "claude",
+            projectId: "p1",
+            cwd: join(realpathSync(root), "sub"),
+        });
+        mkdirSync(join(root, "sub"));
+
+        assert.deepEqual(paths(sharedInstructionFiles(env.store, p)), [
+            "CLAUDE.md",
+            join("docs", "x.md"),
+        ]);
+    });
+
+    it("takes the files from the session folders when the root is gone", (t) => {
+        const { env, tmp, main, project: p } = checkouts(t);
+        write(main, "AGENTS.md", "rules\n");
+        sessions(env, join(tmp, "removed-root"), ["pi", main]);
+
+        assert.deepEqual(paths(sharedInstructionFiles(env.store, p())), ["AGENTS.md"]);
+    });
+
+    it("returns [] when neither the root nor a session folder exists", (t) => {
+        const { env, tmp, project: p } = checkouts(t);
+        sessions(
+            env,
+            join(tmp, "removed-root"),
+            ["pi", join(tmp, "removed-worktree")],
+            ["pi", null],
+        );
+
+        assert.deepEqual(sharedInstructionFiles(env.store, p()), []);
+    });
+
+    describe("a project merged into the project", () => {
+        function merged(c: Checkouts, harness: Harness, cwd: string | null): void {
+            c.env.addProject("p2", "Merged", null);
+            c.env.store.run("UPDATE projects SET merged_into = 'p1' WHERE id = 'p2'");
+            c.env.addSession({ id: "m", harness, projectId: "p2", cwd });
+        }
+
+        it("counts the harness of its sessions", (t) => {
+            const c = checkouts(t);
+            write(c.main, "AGENTS.md", "rules\n");
+            sessions(c.env, c.main, ["pi", c.main]);
+            assert.deepEqual(paths(sharedInstructionFiles(c.env.store, c.project())), [
+                "AGENTS.md",
+            ]);
+
+            // Claude does not load AGENTS.md, so the file is not in every session.
+            merged(c, "claude", c.main);
+
+            assert.deepEqual(sharedInstructionFiles(c.env.store, c.project()), []);
+        });
+
+        it("counts the folder of its sessions", (t) => {
+            const c = checkouts(t);
+            const wt = worktree(c.main, join(c.tmp, "wt"), "wt");
+            write(c.main, "AGENTS.md", "rules\n");
+            sessions(c.env, c.main, ["pi", c.main]);
+            assert.deepEqual(paths(sharedInstructionFiles(c.env.store, c.project())), [
+                "AGENTS.md",
+            ]);
+
+            merged(c, "pi", wt);
+
+            assert.deepEqual(sharedInstructionFiles(c.env.store, c.project()), []);
+        });
+    });
+});
+
 describe("shownLines and renderInstructionSection", () => {
     it("shows all lines within the budget", () => {
         const [actual] = shownLines([file("A.md", "ab\ncd\n")], 100);
@@ -645,7 +833,7 @@ describe("shownLines and renderInstructionSection", () => {
         const expected = [
             "# Project instructions",
             "",
-            "Shared instruction files that every session of this project loads. A relative path starts at the project folder, and `~` is the home folder.",
+            "Shared instruction files that every session of this project loads. A relative path starts at the top folder of the project checkout, and `~` is the home folder.",
             "",
             "## AGENTS.md",
             "",
@@ -746,9 +934,10 @@ describe("instruction views", () => {
 });
 
 describe("checkable", () => {
-    it("accepts active and source-missing items of ordinary kinds", () => {
+    it("accepts active, source-missing and provisional items of ordinary kinds", () => {
         assert.equal(checkable(item({ status: "active" })), true);
         assert.equal(checkable(item({ status: "source-missing", kind: "decision" })), true);
+        assert.equal(checkable(item({ status: "provisional", kind: "note" })), true);
     });
 
     it("rejects wiki and index kinds", () => {
@@ -756,9 +945,10 @@ describe("checkable", () => {
         assert.equal(checkable(item({ kind: "index" })), false);
     });
 
-    it("rejects provisional and retired statuses", () => {
-        assert.equal(checkable(item({ status: "provisional", kind: "note" })), false);
+    it("rejects the retired status, also for a note", () => {
         assert.equal(checkable(item({ status: "retired" })), false);
+        assert.equal(checkable(item({ status: "retired", kind: "note" })), false);
+        assert.equal(checkable(item({ status: "provisional", kind: "wiki" })), false);
     });
 });
 

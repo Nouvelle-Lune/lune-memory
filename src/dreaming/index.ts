@@ -317,7 +317,7 @@ async function runLocked(
             const checked = listItems(store, {
                 scope: "project",
                 projectId: project.id,
-                status: ["active", "source-missing"],
+                status: ["active", "source-missing", "provisional"],
             }).some(checkable);
             if (checked && views.some(hasMarkedLine)) {
                 projectWork(project.id).instructionCheck = true;
@@ -698,13 +698,14 @@ async function runProject(
                 throw new Error("The instruction check needs a model, and none is configured");
             }
             const views = instructionViews(files, readSnapshots(store, project.id));
-            // The check sees the items before the Organizer ops, which commit first. The commit
-            // keeps an item that an op touched or whose hash changed, so no check acts on an item
-            // that it did not see as it is.
+            // The check sees the items before note review and the Organizer ops, which commit
+            // first. Provisional notes are in the input, because note review can make them active
+            // in this commit. The commit keeps an item that an op touched or whose hash changed,
+            // so no check acts on an item that it did not see as it is.
             const items = listItems(store, {
                 scope: "project",
                 projectId: project.id,
-                status: ["active", "source-missing"],
+                status: ["active", "source-missing", "provisional"],
             }).filter(checkable);
             const plan = await checkInstructionFiles(
                 model,

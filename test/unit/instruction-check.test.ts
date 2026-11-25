@@ -63,7 +63,7 @@ describe("instructionLines", () => {
         const expected = [
             "",
             "# Project instructions",
-            'Every session of this project loads these files. A relative path starts at the project folder, and `~` is the home folder. Lines marked "+" are new or changed since the last check.',
+            'Every session of this project loads these files. A relative path starts at the top folder of the project checkout, and `~` is the home folder. Lines marked "+" are new or changed since the last check.',
             "## AGENTS.md (first check: every line counts as new)",
             "+ 1: # T",
             "+ 2:",

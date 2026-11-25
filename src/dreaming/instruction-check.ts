@@ -84,7 +84,7 @@ export function instructionLines(views: InstructionView[]): string[] {
     const out = [
         "",
         "# Project instructions",
-        'Every session of this project loads these files. A relative path starts at the project folder, and `~` is the home folder. Lines marked "+" are new or changed since the last check.',
+        'Every session of this project loads these files. A relative path starts at the top folder of the project checkout, and `~` is the home folder. Lines marked "+" are new or changed since the last check.',
     ];
     for (const { file, lines, shown, changed, previous } of views) {
         const state = !previous

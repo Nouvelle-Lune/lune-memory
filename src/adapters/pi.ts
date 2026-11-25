@@ -88,7 +88,12 @@ interface ParseState {
     warned: Set<string>;
     /** Tool call ids of memory-derived tool calls. Their results are memory-derived too. */
     memoryCalls: Set<string>;
-    /** Ids of tool calls that only touch instruction files. Their results are background too. */
+    /**
+     * Ids of tool calls that only touch instruction files. Their results are background too. The
+     * call and the result of a code tool stay evidence, also when each nested call touches an
+     * instruction file: the record has no result for each nested call, and the script can print
+     * other output.
+     */
     instructionCalls: Set<string>;
     /** Test for the instruction files that Pi loads in this session. */
     instructionFile: InstructionFileTest;
@@ -142,7 +147,7 @@ function parsePiSession(
         warnings,
         warned: new Set(),
         memoryCalls: new Set(),
-        instructionCalls: instructionCodeCalls(entries, instructionFile, cwd),
+        instructionCalls: new Set(),
         instructionFile,
     };
     if (context.memoryPath) state.memoryPath = context.memoryPath;
@@ -227,37 +232,6 @@ function isSubagentRun(entries: Entry[], sessionId: string): boolean {
             entry.record.customType === SUBAGENT_RUN_TYPE &&
             obj(entry.record.data)?.runId === sessionId,
     );
-}
-
-/**
- * Ids of the tool calls whose nested calls only touch instruction files. A code tool makes these
- * calls inside its own run, and Pi records them on the tool result. The result comes after the
- * call in the file, so this pass runs before the events are made. An incomplete record can hide
- * calls, so it does not count. `test` accepts the files that Pi loads, and relative paths resolve
- * from `cwd`, the session folder.
- */
-function instructionCodeCalls(
-    entries: readonly Entry[],
-    test: InstructionFileTest,
-    cwd: string | undefined,
-): Set<string> {
-    const ids = new Set<string>();
-    for (const entry of entries) {
-        const message = entry.type === "message" ? obj(entry.record.message) : undefined;
-        if (message?.role !== "toolResult") continue;
-        const id = str(message.toolCallId);
-        const nested = obj(message.nestedCalls);
-        const calls = nested?.calls;
-        if (!id || nested?.complete !== true || !Array.isArray(calls) || calls.length === 0) {
-            continue;
-        }
-        const onlyInstructions = calls.every((call) => {
-            const record = obj(call);
-            return isInstructionToolCall(str(record?.name), record?.arguments, test, cwd);
-        });
-        if (onlyInstructions) ids.add(id);
-    }
-    return ids;
 }
 
 /** Entries from the leaf back to the root. Pi takes the last entry of the file as the leaf. */
@@ -400,9 +374,12 @@ function toolCallDraft(block: Record<string, unknown>, state: ParseState): Draft
     const memoryDerived = isMemoryToolCall(toolName, args, state.memoryPath, state.cwd);
     const id = str(block.id);
     if (memoryDerived && id) state.memoryCalls.add(id);
-    const instructionDerived =
-        (id !== undefined && state.instructionCalls.has(id)) ||
-        isInstructionToolCall(toolName, block.arguments, state.instructionFile, state.cwd);
+    const instructionDerived = isInstructionToolCall(
+        toolName,
+        block.arguments,
+        state.instructionFile,
+        state.cwd,
+    );
     if (instructionDerived && id) state.instructionCalls.add(id);
     return draft("tool_call", args, { toolName, memoryDerived, instructionDerived });
 }

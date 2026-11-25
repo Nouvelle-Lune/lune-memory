@@ -246,57 +246,33 @@ describe("Pi adapter instruction and answer flags", () => {
         });
     });
 
-    describe("nested code calls", () => {
-        const nested = (calls: unknown[], complete: unknown = true) => {
-            const events = parse([
-                toolCall("c1", "run_code", { code: "..." }),
-                toolResult("c1", "run_code", { nestedCalls: { complete, calls } }),
-            ]);
-            return events.map((event) => event.instructionDerived);
-        };
-
+    describe("code tools", () => {
         const readInstruction = { name: "read", arguments: { path: "AGENTS.md" } };
 
-        it("flags the parent call and its result when every nested call is an instruction call", () => {
-            // The file of the agent folder is an instruction file of every Pi session.
-            const global = join(sandbox.piDir, "AGENTS.md");
-            writeText(global, "global rules\n");
-
-            const actual = nested([
-                readInstruction,
-                { name: "bash", arguments: { command: `cat ${global}` } },
-                { name: "read", arguments: JSON.stringify({ path: global }) },
+        it("keeps the call and the result as evidence when every nested call reads an instruction file", () => {
+            // The result holds the output of the whole script, not only the file text.
+            const events = parse([
+                toolCall("c1", "run_code", { code: "print(read('AGENTS.md')); run_tests()" }),
+                toolResult("c1", "run_code", {
+                    nestedCalls: { complete: true, calls: [readInstruction] },
+                    content: [{ type: "text", text: "rules\n12 passed, 1 failed" }],
+                }),
             ]);
 
-            assert.deepEqual(actual, [true, true]);
-        });
-
-        it("does not flag the parent when one nested call is not an instruction call", () => {
-            const actual = nested([readInstruction, { name: "read", arguments: { path: "a.ts" } }]);
+            const actual = events.map((event) => event.instructionDerived);
 
             assert.deepEqual(actual, [false, false]);
         });
 
-        it("does not flag the parent when the nested record is incomplete", () => {
-            assert.deepEqual(nested([readInstruction], false), [false, false]);
-            assert.deepEqual(nested([readInstruction], null), [false, false]);
-            assert.deepEqual(nested([readInstruction], "true"), [false, false]);
-        });
-
-        it("does not flag the parent when there are no nested calls", () => {
-            assert.deepEqual(nested([]), [false, false]);
-        });
-
-        it("does not flag the parent when the nested calls are not a list", () => {
+        it("still flags a direct read of an instruction file and its result", () => {
             const events = parse([
-                toolCall("c1", "run_code", { code: "..." }),
-                toolResult("c1", "run_code", { nestedCalls: { complete: true, calls: "x" } }),
+                toolCall("c1", "read", { path: join(project, "AGENTS.md") }),
+                toolResult("c1", "read", { content: [{ type: "text", text: "rules" }] }),
             ]);
 
-            assert.deepEqual(
-                events.map((event) => event.instructionDerived),
-                [false, false],
-            );
+            const actual = events.map((event) => event.instructionDerived);
+
+            assert.deepEqual(actual, [true, true]);
         });
     });
 

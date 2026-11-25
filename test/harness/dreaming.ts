@@ -80,6 +80,8 @@ export interface SessionInput {
     attempts?: number;
     attemptRevision?: number | null;
     status?: "ok" | "error";
+    /** The folder where the session started. Default null. */
+    cwd?: string | null;
 }
 
 export interface DreamEnv {
@@ -229,7 +231,7 @@ export function createDreamEnv(
                 sourceMtime: 1,
                 fingerprint: `fp-${input.id}-${revision}`,
                 revision,
-                cwd: null,
+                cwd: input.cwd ?? null,
                 branch: input.branch ?? null,
                 projectId: input.projectId ?? null,
                 title: `Session ${input.id}`,
@@ -428,7 +430,7 @@ export function oversizedBody(lines = 400): string {
 // ---------------------------------------------------------------------------------------------
 // Git fixtures
 
-function git(cwd: string, ...args: string[]): string {
+export function git(cwd: string, ...args: string[]): string {
     return execFileSync(
         "git",
         ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],
