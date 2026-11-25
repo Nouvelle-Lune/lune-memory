@@ -2,11 +2,11 @@ import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
 import type { MemoryConfig } from "../core/config.ts";
 import type { MemoryPaths } from "../core/paths.ts";
-import type { Item } from "../core/types.ts";
-import { errorMessage, mapLimit, newId, takePidLock } from "../core/util.ts";
+import type { Item, Project } from "../core/types.ts";
+import { errorMessage, mapLimit, newId, nowIso, takePidLock } from "../core/util.ts";
 import { regenerateProjection } from "../memory/projection.ts";
 import type { Store } from "../store/db.ts";
-import { getProject, listItems } from "../store/rows.ts";
+import { getProject, listItems, listProjects } from "../store/rows.ts";
 import { analyzeSessions, type AnalyzerInput, type AnalyzerResult } from "./analyzer.ts";
 import {
     openBranches,
@@ -15,10 +15,28 @@ import {
     refreshBranches,
     type ClosedBranch,
 } from "./branches.ts";
-import { commitProject, recordFailure, sessionLabel, type CommitCounts } from "./commit.ts";
+import {
+    commitProject,
+    recordFailure,
+    sessionLabel,
+    type CommitCounts,
+    type InstructionReview,
+} from "./commit.ts";
 import { findEligible, markTrivial, type SessionSnapshot } from "./eligibility.ts";
 import { addPins, pinItemSources, type EventPins } from "./evidence.ts";
 import { globalWork, runGlobalPass, workOptions, type GlobalPassResult } from "./global.ts";
+import { checkInstructionFiles } from "./instruction-check.ts";
+import {
+    checkable,
+    hasMarkedLine,
+    hasUncheckedChange,
+    instructionViews,
+    readSnapshots,
+    saveSnapshots,
+    sharedInstructionFiles,
+    snapshotsMatch,
+    type InstructionFile,
+} from "./instructions.ts";
 import {
     addUsage,
     createDreamingModel,
@@ -151,11 +169,21 @@ interface ProjectWork {
     closed: ClosedBranch[];
     /** Items of the closed branches. The Organizer can keep what is still useful. */
     closedItems: Map<string, Item[]>;
+    /**
+     * Lines of the shared instruction files changed since their last check, and the instruction
+     * check compares the items with them.
+     */
+    instructionCheck: boolean;
 }
 
 function needsOrganizer(work: ProjectWork): boolean {
     if (work.results.length) return true;
     return [...work.closedItems.values()].some((items) => items.length > 0);
+}
+
+/** True when the project run calls the model, for the Organizer or for the instruction check. */
+function needsModel(work: ProjectWork): boolean {
+    return needsOrganizer(work) || work.instructionCheck;
 }
 
 /**
@@ -211,6 +239,7 @@ async function runLocked(
 ): Promise<void> {
     const now = options.now ?? Date.now();
     const { pass, trigger } = summary;
+    const instructions: InstructionCache = new Map();
 
     for (const projectId of projectsWithBranches(store)) {
         if (options.projectId !== undefined && options.projectId !== projectId) continue;
@@ -238,7 +267,13 @@ async function runLocked(
     const projectWork = (projectId: string): ProjectWork => {
         let entry = work.get(projectId);
         if (!entry) {
-            entry = { projectId, results: [], closed: [], closedItems: new Map() };
+            entry = {
+                projectId,
+                results: [],
+                closed: [],
+                closedItems: new Map(),
+                instructionCheck: false,
+            };
             work.set(projectId, entry);
         }
         return entry;
@@ -267,9 +302,42 @@ async function runLocked(
         }
     }
 
+    // A pass for chosen sessions checks no instruction files. The next pass without a session
+    // list checks them.
+    if (!options.sessions) {
+        for (const project of instructionProjects(store, options.projectId)) {
+            const files = projectInstructions(store, instructions, project.id);
+            if (files instanceof Error) {
+                summary.errors.push(`Instruction files of project ${project.id}: ${files.message}`);
+                continue;
+            }
+            const snapshots = readSnapshots(store, project.id);
+            if (snapshotsMatch(files, snapshots)) continue;
+            const views = instructionViews(files, snapshots);
+            const checked = listItems(store, {
+                scope: "project",
+                projectId: project.id,
+                status: ["active", "source-missing", "provisional"],
+            }).some(checkable);
+            if (checked && views.some(hasMarkedLine)) {
+                projectWork(project.id).instructionCheck = true;
+                continue;
+            }
+            // No item to check, or no changed line that a model can see: the files are checked.
+            if (checked) {
+                for (const view of views.filter(hasUncheckedChange)) {
+                    summary.warnings.push(
+                        `Instruction file ${view.file.path} of project ${project.id}: changed lines after line ${view.shown} were not checked`,
+                    );
+                }
+            }
+            store.tx(() => saveSnapshots(store, project.id, files, nowIso(now)));
+        }
+    }
+
     const needModel =
         found.eligible.length > 0 ||
-        [...work.values()].some(needsOrganizer) ||
+        [...work.values()].some(needsModel) ||
         globalWork(
             store,
             [],
@@ -318,11 +386,41 @@ async function runLocked(
     // Without a model, only closed branches with nothing left on them can close.
     const results: AnalyzerResult[] = [];
     if (model && found.eligible.length) {
-        const inputs = found.eligible.map((snapshot) => analyzerInput(store, snapshot));
-        results.push(
-            ...(await analyzeSessions(model, inputs, config.dreaming.concurrency, options.signal)),
-        );
-        summary.called = true;
+        const inputs: AnalyzerInput[] = [];
+        for (const snapshot of found.eligible) {
+            const files = snapshot.projectId
+                ? projectInstructions(store, instructions, snapshot.projectId)
+                : [];
+            if (!(files instanceof Error)) {
+                inputs.push(analyzerInput(store, snapshot, files));
+                continue;
+            }
+            // Without the instruction text, the Analyzer could record what the files say.
+            const label = sessionLabel(snapshot);
+            summary.failedSessions.push(label);
+            emit("session_analyzed", { session: label, ok: false });
+            recordFailure(store, {
+                pass,
+                kind: "project",
+                projectId: snapshot.projectId,
+                trigger,
+                model: model.ref,
+                snapshots: [snapshot],
+                error: `Instruction files: ${files.message}`,
+                usage: emptyUsage(),
+            });
+        }
+        if (inputs.length) {
+            results.push(
+                ...(await analyzeSessions(
+                    model,
+                    inputs,
+                    config.dreaming.concurrency,
+                    options.signal,
+                )),
+            );
+            summary.called = true;
+        }
     }
     const modelRef = model?.ref ?? null;
     const globalResults: AnalyzerResult[] = [];
@@ -369,7 +467,7 @@ async function runLocked(
         } else globalResults.push(result);
     }
 
-    const projects = [...work.values()].filter((entry) => model || !needsOrganizer(entry));
+    const projects = [...work.values()].filter((entry) => model || !needsModel(entry));
     const outcomes = await mapLimit(projects, config.dreaming.concurrency, (entry) =>
         runProject(store, model, entry, {
             pass,
@@ -377,6 +475,7 @@ async function runLocked(
             now,
             signal: options.signal,
             itemPins,
+            instructions,
         }),
     );
     for (const outcome of outcomes) {
@@ -443,8 +542,15 @@ async function runLocked(
     }
 }
 
-function analyzerInput(store: Store, snapshot: SessionSnapshot): AnalyzerInput {
-    if (!snapshot.projectId) return { snapshot, projectName: null, projectItems: [] };
+/** `instructions` holds the shared instruction files of the snapshot's project. */
+function analyzerInput(
+    store: Store,
+    snapshot: SessionSnapshot,
+    instructions: InstructionFile[],
+): AnalyzerInput {
+    if (!snapshot.projectId) {
+        return { snapshot, projectName: null, projectItems: [], instructions: [] };
+    }
     return {
         snapshot,
         projectName: getProject(store, snapshot.projectId)?.name ?? null,
@@ -453,13 +559,48 @@ function analyzerInput(store: Store, snapshot: SessionSnapshot): AnalyzerInput {
             projectId: snapshot.projectId,
             status: [...ORGANIZER_STATUSES],
         }),
+        instructions,
     };
+}
+
+/** The shared instruction files of each project, read once per pass. */
+type InstructionCache = Map<string, InstructionFile[] | Error>;
+
+/**
+ * The shared instruction files of a project. A project that does not exist has none. A read
+ * failure stays in the cache as an Error, so that each user of the files reports it.
+ */
+function projectInstructions(
+    store: Store,
+    cache: InstructionCache,
+    projectId: string,
+): InstructionFile[] | Error {
+    let files = cache.get(projectId);
+    if (!files) {
+        try {
+            const project = getProject(store, projectId);
+            files = project ? sharedInstructionFiles(store, project) : [];
+        } catch (error) {
+            files = new Error(errorMessage(error));
+        }
+        cache.set(projectId, files);
+    }
+    return files;
+}
+
+/** The live projects whose instruction files a pass with this project filter checks. */
+function instructionProjects(store: Store, projectId: string | null | undefined): Project[] {
+    if (projectId === undefined) return listProjects(store);
+    const project = projectId ? getProject(store, projectId) : null;
+    return project && !project.mergedInto ? [project] : [];
 }
 
 interface ProjectOutcome {
     result: ProjectPassResult;
     called: boolean;
-    /** Organizer usage only. The pass summary already counts the analyzer usage. */
+    /**
+     * Organizer and instruction check usage. The pass summary already counts the analyzer usage.
+     */
     usage: Usage;
 }
 
@@ -469,9 +610,13 @@ interface ProjectContext {
     now: number;
     signal: AbortSignal | undefined;
     itemPins: EventPins;
+    instructions: InstructionCache;
 }
 
-/** Organize and commit one project. A failure is recorded as a failed run, not thrown. */
+/**
+ * Organize one project, check its items against the instruction files, and commit both in one
+ * transaction. A failure is recorded as a failed run, not thrown.
+ */
 async function runProject(
     store: Store,
     model: DreamingModel | null,
@@ -479,9 +624,9 @@ async function runProject(
     context: ProjectContext,
 ): Promise<ProjectOutcome> {
     const sessions = work.results.map((result) => sessionLabel(result.snapshot));
-    // The run row records the analyzer and Organizer usage of its sessions.
+    // The run row records the analyzer, Organizer and instruction check usage of its sessions.
     const usage = emptyUsage();
-    const organizerUsage = emptyUsage();
+    const modelUsage = emptyUsage();
     const result: ProjectPassResult = {
         projectId: work.projectId,
         status: "failed",
@@ -500,6 +645,12 @@ async function runProject(
         let ops: OrganizerOp[] = [];
         const itemPins = new Map(context.itemPins);
         const warnings = work.results.flatMap((entry) => entry.warnings);
+        let files: InstructionFile[] = [];
+        if (needsModel(work)) {
+            const read = projectInstructions(store, context.instructions, project.id);
+            if (read instanceof Error) throw new Error(`Instruction files: ${read.message}`);
+            files = read;
+        }
         if (needsOrganizer(work)) {
             if (!model) throw new Error("The Organizer needs a model, and none is configured");
             const input: OrganizerInput = {
@@ -521,6 +672,7 @@ async function runProject(
                     ...branch,
                     items: work.closedItems.get(branch.name) ?? [],
                 })),
+                instructions: files,
             };
             // The model judges these items with their evidence as it is now.
             addPins(
@@ -534,11 +686,43 @@ async function runProject(
             called = true;
             const plan = await organizeProject(model, input, context.signal);
             addUsage(usage, plan.usage);
-            addUsage(organizerUsage, plan.usage);
+            addUsage(modelUsage, plan.usage);
             warnings.push(...plan.warnings);
             result.summary = plan.summary;
             if (plan.error) throw new Error(`Organizer: ${plan.error}`);
             ops = plan.ops;
+        }
+        let review: InstructionReview | undefined;
+        if (work.instructionCheck) {
+            if (!model) {
+                throw new Error("The instruction check needs a model, and none is configured");
+            }
+            const views = instructionViews(files, readSnapshots(store, project.id));
+            // The check sees the items before note review and the Organizer ops, which commit
+            // first. Provisional notes are in the input, because note review can make them active
+            // in this commit. The commit keeps an item that an op touched or whose hash changed,
+            // so no check acts on an item that it did not see as it is.
+            const items = listItems(store, {
+                scope: "project",
+                projectId: project.id,
+                status: ["active", "source-missing", "provisional"],
+            }).filter(checkable);
+            const plan = await checkInstructionFiles(
+                model,
+                { projectName: project.name, views, items },
+                context.signal,
+            );
+            if (plan.calls) called = true;
+            addUsage(usage, plan.usage);
+            addUsage(modelUsage, plan.usage);
+            warnings.push(...plan.warnings);
+            // A failed check fails the run, so the files stay unchecked and the next pass retries.
+            if (plan.error) throw new Error(`Instruction check: ${plan.error}`);
+            review = { views, checks: plan.checks, seen: plan.seen, partial: plan.partial };
+            if (!needsOrganizer(work)) {
+                const paths = views.map((view) => view.file.path).join(", ");
+                result.summary = `Checked ${items.length} items against ${paths}.`;
+            }
         }
         const committed = commitProject(store, {
             pass: context.pass,
@@ -551,13 +735,14 @@ async function runProject(
             usage,
             warnings,
             itemPins,
+            instructions: review,
             now: context.now,
         });
         result.status = "ok";
         result.runId = committed.runId;
         result.counts = committed.counts;
         result.warnings = committed.warnings;
-        return { result, called, usage: organizerUsage };
+        return { result, called, usage: modelUsage };
     } catch (error) {
         result.error = errorMessage(error);
         result.runId = recordFailure(store, {
@@ -571,6 +756,6 @@ async function runProject(
             usage,
             warnings: result.warnings,
         });
-        return { result, called, usage: organizerUsage };
+        return { result, called, usage: modelUsage };
     }
 }

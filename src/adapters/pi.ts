@@ -1,3 +1,7 @@
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { EventRole } from "../core/types.ts";
 import {
     PI_L1_CUSTOM_TYPE,
@@ -7,11 +11,15 @@ import {
     bump,
     containsMemoryContext,
     findJsonlFiles,
+    isInstructionToolCall,
     isMemoryToolCall,
     isMemoryToolName,
     knownContent,
+    loadedFileTest,
     obj,
     parseJsonl,
+    readFileText,
+    realFile,
     rejectUnknownTextBlock,
     str,
 } from "./common.ts";
@@ -19,6 +27,7 @@ import { AdapterFormatError } from "./types.ts";
 import type {
     EvidenceEvent,
     HarnessAdapter,
+    InstructionFileTest,
     MemoryPathTest,
     ParseContext,
     SessionEvidence,
@@ -36,6 +45,12 @@ const KNOWN_VERSION = 3;
 /** Custom entry that pi-subagent writes into a run file. Its `data.runId` is the run file id. */
 const SUBAGENT_RUN_TYPE = "lune-subagent-run";
 
+/**
+ * Custom message that pi-ask-question writes when the user answers a question of the agent
+ * outside a tool result. Its `details.status` tells whether the user answered.
+ */
+const ASK_ANSWER_TYPE = "pi-ask-question-answer";
+
 /** Entry types that hold state or settings and no conversation text. */
 const METADATA_TYPES = new Set([
     "custom",
@@ -51,7 +66,9 @@ type Draft = Omit<EvidenceEvent, "key" | "sourceLine" | "time" | "active">;
 interface DraftFlags {
     toolName?: string | undefined;
     memoryDerived?: boolean;
+    instructionDerived?: boolean;
     untrusted?: boolean;
+    userAnswer?: boolean;
 }
 
 interface Entry {
@@ -71,9 +88,18 @@ interface ParseState {
     warned: Set<string>;
     /** Tool call ids of memory-derived tool calls. Their results are memory-derived too. */
     memoryCalls: Set<string>;
+    /**
+     * Ids of tool calls that only touch instruction files. Their results are background too. The
+     * call and the result of a code tool stay evidence, also when each nested call touches an
+     * instruction file: the record has no result for each nested call, and the script can print
+     * other output.
+     */
+    instructionCalls: Set<string>;
+    /** Test for the instruction files that Pi loads in this session. */
+    instructionFile: InstructionFileTest;
     /** Extra test for memory file paths of the home in use. */
     memoryPath?: MemoryPathTest;
-    /** Working folder of the session, for relative memory paths in tool calls. */
+    /** Working folder of the session, for relative paths in tool calls. */
     cwd?: string;
 }
 
@@ -84,6 +110,9 @@ export const piAdapter: HarnessAdapter = {
     },
     parse(path, text, context) {
         return parsePiSession(path, text, context);
+    },
+    instructionFiles(cwd) {
+        return piInstructionFiles(cwd);
     },
 };
 
@@ -112,7 +141,15 @@ function parsePiSession(
     const onPath = activePath(entries);
     const omitted = omittedTargets(entries, onPath);
     const cwd = str(header.cwd);
-    const state: ParseState = { filtered: {}, warnings, warned: new Set(), memoryCalls: new Set() };
+    const instructionFile = loadedFileTest(() => piInstructionFiles(cwd));
+    const state: ParseState = {
+        filtered: {},
+        warnings,
+        warned: new Set(),
+        memoryCalls: new Set(),
+        instructionCalls: new Set(),
+        instructionFile,
+    };
     if (context.memoryPath) state.memoryPath = context.memoryPath;
     if (cwd) state.cwd = cwd;
     const events: EvidenceEvent[] = [];
@@ -337,7 +374,14 @@ function toolCallDraft(block: Record<string, unknown>, state: ParseState): Draft
     const memoryDerived = isMemoryToolCall(toolName, args, state.memoryPath, state.cwd);
     const id = str(block.id);
     if (memoryDerived && id) state.memoryCalls.add(id);
-    return draft("tool_call", args, { toolName, memoryDerived });
+    const instructionDerived = isInstructionToolCall(
+        toolName,
+        block.arguments,
+        state.instructionFile,
+        state.cwd,
+    );
+    if (instructionDerived && id) state.instructionCalls.add(id);
+    return draft("tool_call", args, { toolName, memoryDerived, instructionDerived });
 }
 
 /** A turn that did not end normally leaves a runtime marker. */
@@ -369,7 +413,40 @@ function toolResultDraft(message: Record<string, unknown>, line: number, state: 
         isMemoryToolName(toolName) ||
         containsMemoryContext(output) ||
         nestedMemoryCall(message.nestedCalls, state);
-    return draft("tool_result", text, { toolName, memoryDerived, untrusted: true });
+    const instructionDerived = callId !== undefined && state.instructionCalls.has(callId);
+    // The words of an answer come from the user, so they are not outside text.
+    const answer = message.isError !== true && isAskAnswer(toolName, obj(message.details));
+    return draft("tool_result", text, {
+        toolName,
+        memoryDerived,
+        instructionDerived,
+        untrusted: !answer,
+        userAnswer: answer,
+    });
+}
+
+/**
+ * True when the result of a pi-ask-question tool holds the answers of the user. The status, not
+ * the text, tells it: a skipped or interrupted question holds no answer.
+ */
+function isAskAnswer(
+    toolName: string | undefined,
+    details: Record<string, unknown> | undefined,
+): boolean {
+    switch (toolName) {
+        case "ask_user_questions":
+            return details?.status === "answered";
+        // The older single-question tool records a cancel flag and the answer list.
+        case "ask_user_question": {
+            const answers = details?.answers;
+            const filled = Array.isArray(answers)
+                ? answers.length > 0
+                : Object.keys(obj(answers) ?? {}).length > 0;
+            return details?.cancelled === false && filled;
+        }
+        default:
+            return false;
+    }
 }
 
 /** Calls that a tool made inside its own run. They give no events, but can read memory. */
@@ -393,6 +470,12 @@ function bashDrafts(message: Record<string, unknown>, state: ParseState): Draft[
     const command = str(message.command) ?? "";
     const output = str(message.output) ?? "";
     const memoryDerived = isMemoryToolCall("bash", command, state.memoryPath, state.cwd);
+    const instructionDerived = isInstructionToolCall(
+        "bash",
+        { command },
+        state.instructionFile,
+        state.cwd,
+    );
     const notes: string[] = [];
     if (message.cancelled === true) notes.push("[cancelled]");
     if (message.truncated === true) notes.push("[output truncated]");
@@ -401,10 +484,11 @@ function bashDrafts(message: Record<string, unknown>, state: ParseState): Draft[
     }
     const result = [output, ...notes].filter((part) => part !== "").join("\n");
     return [
-        draft("tool_call", command, { toolName: "bash", memoryDerived }),
+        draft("tool_call", command, { toolName: "bash", memoryDerived, instructionDerived }),
         draft("tool_result", result, {
             toolName: "bash",
             memoryDerived: memoryDerived || containsMemoryContext(output),
+            instructionDerived,
             untrusted: true,
         }),
     ];
@@ -412,7 +496,8 @@ function bashDrafts(message: Record<string, unknown>, state: ParseState): Draft[
 
 /**
  * An extension message. Injected L1 context is kept as memory-derived. Other messages are kept
- * only when the user sees them. Extensions write them, so their text is untrusted.
+ * only when the user sees them. Extensions write them, so their text is untrusted. An answered
+ * question of pi-ask-question is the exception: it holds the words of the user.
  */
 function customDrafts(record: Record<string, unknown>, line: number, state: ParseState): Draft[] {
     const text = blocksToText(record.content, `line ${line}: Pi custom message`);
@@ -426,7 +511,11 @@ function customDrafts(record: Record<string, unknown>, line: number, state: Pars
         return [];
     }
     if (isL1) return [draft("notice", text, { memoryDerived: true })];
-    return [draft("notice", text, { memoryDerived: containsMemoryContext(text), untrusted: true })];
+    const memoryDerived = containsMemoryContext(text);
+    if (record.customType === ASK_ANSWER_TYPE && obj(record.details)?.status === "answered") {
+        return [draft("notice", text, { memoryDerived, userAnswer: true })];
+    }
+    return [draft("notice", text, { memoryDerived, untrusted: true })];
 }
 
 function summaryDrafts(summary: string | undefined, state: ParseState): Draft[] {
@@ -460,7 +549,9 @@ function draft(role: EventRole, text: string, flags: DraftFlags = {}): Draft {
         text,
         ...(flags.toolName !== undefined ? { toolName: flags.toolName } : {}),
         memoryDerived: flags.memoryDerived ?? false,
+        instructionDerived: flags.instructionDerived ?? false,
         untrusted: flags.untrusted ?? false,
+        userAnswer: flags.userAnswer ?? false,
     };
 }
 
@@ -475,4 +566,140 @@ function isoTime(value: unknown): string | undefined {
     if (typeof value !== "string" && typeof value !== "number") return undefined;
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+/** Pi loads the first of these names that is a readable file, in each folder. */
+const PI_CONTEXT_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
+
+/**
+ * The instruction files that Pi loads when a session starts in `cwd`: the file of the agent
+ * folder, then the file of `cwd` and of each parent folder. In a Git worktree inside the main
+ * checkout, Pi skips the file of the main checkout that the worktree file replaces. Pi has no
+ * imports. Without an absolute `cwd`, only the file of the agent folder is known.
+ */
+function piInstructionFiles(cwd: string | undefined): string[] {
+    const files = new Set<string>();
+    const agentDir = piAgentDir(cwd);
+    const global = agentDir === undefined ? null : piContextFile(agentDir);
+    if (global) files.add(global.file);
+    if (cwd === undefined || !isAbsolute(cwd)) return [...files];
+    const start = resolve(cwd);
+    const shadowed = piShadowedFile(start);
+    for (let dir = start; ; dir = dirname(dir)) {
+        const found = piContextFile(dir);
+        const skip =
+            found !== null &&
+            shadowed !== undefined &&
+            samePath(join(canonical(dir), found.name), shadowed);
+        if (found && !skip) files.add(found.file);
+        if (dirname(dir) === dir) return [...files];
+    }
+}
+
+/**
+ * The agent folder of Pi: `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. Like Pi, expand a leading
+ * `~` and a `file://` URL, and resolve a relative folder. Pi resolves it from its own working
+ * folder, which is the session folder, so a relative folder is unknown without an absolute `cwd`.
+ */
+function piAgentDir(cwd: string | undefined): string | undefined {
+    const env = process.env.PI_CODING_AGENT_DIR;
+    if (!env) return join(homedir(), ".pi", "agent");
+    let dir = env === "~" ? homedir() : env.startsWith("~/") ? join(homedir(), env.slice(2)) : env;
+    // An invalid file URL throws here, as it does in Pi.
+    if (/^file:\/\//u.test(dir)) dir = fileURLToPath(dir);
+    if (isAbsolute(dir)) return resolve(dir);
+    return cwd !== undefined && isAbsolute(cwd) ? resolve(cwd, dir) : undefined;
+}
+
+/**
+ * The first candidate in `dir` that is a readable file: its real path and the candidate name.
+ * Pi skips a candidate that it cannot read.
+ */
+function piContextFile(dir: string): { file: string; name: string } | null {
+    for (const name of PI_CONTEXT_NAMES) {
+        const file = realFile(join(dir, name));
+        if (file !== null && readFileText(file) !== null) return { file, name };
+    }
+    return null;
+}
+
+/** The real path as Pi compares it. Like Pi, give the path itself when it names nothing. */
+function canonical(path: string): string {
+    try {
+        return realpathSync(path);
+    } catch {
+        return path;
+    }
+}
+
+/** The key that Pi compares paths by: the absolute path, in lower case on Windows. */
+function pathKey(path: string): string {
+    const key = resolve(path);
+    return process.platform === "win32" ? key.toLowerCase() : key;
+}
+
+function samePath(a: string, b: string): boolean {
+    return pathKey(a) === pathKey(b);
+}
+
+/** True when `child` is `parent` or a path inside it. */
+function isWithin(parent: string, child: string): boolean {
+    const parentKey = pathKey(parent);
+    const childKey = pathKey(child);
+    if (childKey === parentKey) return true;
+    // A root folder such as `/` already ends with a separator.
+    return childKey.startsWith(parentKey.endsWith(sep) ? parentKey : parentKey + sep);
+}
+
+/**
+ * The Git checkout of `cwd` as Pi finds it: the nearest folder with a `.git` entry and its common
+ * Git folder. A `.git` file links a worktree to its Git folder. Pi gives up on any error here, so
+ * this port does too.
+ */
+function piGitPaths(cwd: string): { repoDir: string; commonGitDir: string } | null {
+    for (let dir = cwd; ; dir = dirname(dir)) {
+        const gitPath = join(dir, ".git");
+        if (existsSync(gitPath)) {
+            try {
+                const stat = statSync(gitPath);
+                if (stat.isFile()) {
+                    const content = readFileSync(gitPath, "utf8").trim();
+                    if (content.startsWith("gitdir: ")) {
+                        const gitDir = resolve(dir, content.slice(8).trim());
+                        if (!existsSync(join(gitDir, "HEAD"))) return null;
+                        const commonDirFile = join(gitDir, "commondir");
+                        const commonGitDir = existsSync(commonDirFile)
+                            ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim())
+                            : gitDir;
+                        return { repoDir: dir, commonGitDir };
+                    }
+                } else if (stat.isDirectory()) {
+                    if (!existsSync(join(gitPath, "HEAD"))) return null;
+                    return { repoDir: dir, commonGitDir: gitPath };
+                }
+            } catch {
+                return null;
+            }
+        }
+        if (dirname(dir) === dir) return null;
+    }
+}
+
+/**
+ * The file of the main checkout that Pi skips for a session in a Git worktree inside that
+ * checkout: the file with the name of the worktree file. Both files apply to the same
+ * repository, so Pi loads only the worktree file.
+ */
+function piShadowedFile(cwd: string): string | undefined {
+    const git = piGitPaths(cwd);
+    if (!git) return undefined;
+    const commonGitDir = canonical(git.commonGitDir);
+    const worktreeRoot = canonical(git.repoDir);
+    const mainRoot = dirname(commonGitDir);
+    // A plain checkout, or a worktree outside the main checkout.
+    if (!isWithin(mainRoot, worktreeRoot) || samePath(worktreeRoot, mainRoot)) return undefined;
+    // A bare repository or a submodule has no main checkout at that folder.
+    if (!samePath(canonical(join(mainRoot, ".git")), commonGitDir)) return undefined;
+    const own = piContextFile(worktreeRoot);
+    return own ? join(mainRoot, own.name) : undefined;
 }

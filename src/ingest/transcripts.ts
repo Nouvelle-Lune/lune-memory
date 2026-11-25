@@ -19,6 +19,8 @@ export function eventMarkers(event: EventRow): string[] {
     const markers: string[] = [];
     if (event.untrusted) markers.push("untrusted");
     if (event.memoryDerived) markers.push("memory-derived");
+    if (event.instructionDerived) markers.push("instruction-file");
+    if (event.userAnswer) markers.push("user-answer");
     if (!event.active) markers.push("inactive");
     return markers;
 }
@@ -91,7 +93,10 @@ export function renderTranscript(
     push(
         "> L4 evidence: a verbatim record of the session, not fact. Events marked untrusted came " +
             "from tools or outside text. Events marked memory-derived came from lune-memory and " +
-            "are never evidence. Inactive events are off the final conversation path.",
+            "are never evidence. Events marked instruction-file read or edit a project " +
+            "instruction file and are never evidence. Events marked user-answer hold the " +
+            "user's answer to a question of the agent. Inactive events are off the final " +
+            "conversation path.",
     );
     for (const event of events) {
         push("");

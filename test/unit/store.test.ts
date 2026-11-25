@@ -130,6 +130,13 @@ describe("Store", () => {
     });
 });
 
+/** Remove what version 4 adds, so a database seeded at the current schema looks like version 3. */
+function dropV4Schema(raw: DatabaseSync): void {
+    raw.exec("ALTER TABLE events DROP COLUMN instruction_derived");
+    raw.exec("ALTER TABLE events DROP COLUMN user_answer");
+    raw.exec("DROP TABLE instruction_files");
+}
+
 describe("schema v2 migration", () => {
     let dir: string;
     beforeEach(() => {
@@ -137,7 +144,7 @@ describe("schema v2 migration", () => {
     });
     afterEach(() => removeDir(dir));
 
-    /** Make a database in the shape of version 1: no columns that versions 2 and 3 add. */
+    /** Make a database in the shape of version 1: no columns that versions 2 to 4 add. */
     function makeV1(path: string): void {
         const first = Store.open(path);
         first.run(
@@ -154,6 +161,7 @@ describe("schema v2 migration", () => {
         raw.exec("ALTER TABLE events DROP COLUMN processed_chars");
         raw.exec("ALTER TABLE events DROP COLUMN reset_revision");
         raw.exec("ALTER TABLE sessions DROP COLUMN review_revision");
+        dropV4Schema(raw);
         raw.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
         raw.close();
     }
@@ -224,7 +232,7 @@ describe("schema v3 migration", () => {
         untrusted, active, hash, processed_hash, processed_chars)
         VALUES (?, ?, ?, 0, 'user', ?, 0, 0, 1, 'h', 'h', ?)`;
 
-    /** Make a version 1 database: seed it at the current schema, then drop the newer columns. */
+    /** Make a version 1 database: seed it at the current schema, then drop what versions 2 to 4 add. */
     function makeV1(path: string, seed: (store: Store) => void): void {
         const first = Store.open(path);
         seed(first);
@@ -233,6 +241,7 @@ describe("schema v3 migration", () => {
         raw.exec("ALTER TABLE events DROP COLUMN processed_chars");
         raw.exec("ALTER TABLE events DROP COLUMN reset_revision");
         raw.exec("ALTER TABLE sessions DROP COLUMN review_revision");
+        dropV4Schema(raw);
         raw.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
         raw.close();
     }
@@ -480,5 +489,111 @@ describe("schema v3 migration", () => {
                 store.close();
             }
         });
+    });
+});
+
+describe("schema v4 migration", () => {
+    let dir: string;
+    beforeEach(() => {
+        dir = makeTempDir();
+    });
+    afterEach(() => removeDir(dir));
+
+    /** Make a version 3 database with one session and one processed event. */
+    function makeV3(path: string): void {
+        const first = Store.open(path);
+        first.run(
+            `INSERT INTO sessions(harness, id, source_path, source_size, source_mtime, fingerprint,
+                revision, changed_at, imported_at, status) VALUES ('pi','s','/x',1,1,'f',1,'t','t','ok')`,
+        );
+        first.run(
+            `INSERT INTO events(harness, session_id, key, seq, role, text, memory_derived,
+                untrusted, active, hash, processed_hash)
+            VALUES ('pi','s','k',0,'user','kept text',0,0,1,'h1','h1')`,
+        );
+        first.close();
+        const raw = new DatabaseSync(path);
+        dropV4Schema(raw);
+        raw.exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'");
+        raw.close();
+    }
+
+    const names = (store: Store, table: string): string[] =>
+        store.all(`PRAGMA table_info(${table})`).map((row) => String(row.name));
+
+    it("sets the schema version and adds both event columns with 0 on the existing event", () => {
+        const path = join(dir, "memory.db");
+        makeV3(path);
+
+        const store = Store.open(path);
+
+        try {
+            assert.equal(store.getMeta("schema_version"), String(SCHEMA_VERSION));
+            assert.ok(names(store, "events").includes("instruction_derived"));
+            assert.ok(names(store, "events").includes("user_answer"));
+            const row = store.get("SELECT instruction_derived AS i, user_answer AS a FROM events");
+            assert.deepEqual([row?.i, row?.a], [0, 0]);
+        } finally {
+            store.close();
+        }
+    });
+
+    it("keeps the text, hash and processed hash of an event, so it does not become pending", () => {
+        const path = join(dir, "memory.db");
+        makeV3(path);
+
+        const store = Store.open(path);
+
+        try {
+            const row = store.get("SELECT text, hash, processed_hash FROM events");
+            assert.deepEqual(
+                [row?.text, row?.hash, row?.processed_hash],
+                ["kept text", "h1", "h1"],
+            );
+        } finally {
+            store.close();
+        }
+    });
+
+    it("creates an empty instruction_files table", () => {
+        const path = join(dir, "memory.db");
+        makeV3(path);
+
+        const store = Store.open(path);
+
+        try {
+            assert.deepEqual(names(store, "instruction_files"), [
+                "project_id",
+                "path",
+                "hash",
+                "text",
+                "checked_at",
+            ]);
+            assert.equal(Number(store.get("SELECT COUNT(*) AS n FROM instruction_files")?.n), 0);
+        } finally {
+            store.close();
+        }
+    });
+
+    it("does not migrate again when the migrated database is reopened, and keeps its rows", () => {
+        const path = join(dir, "memory.db");
+        makeV3(path);
+        const migrated = Store.open(path);
+        migrated.run("UPDATE events SET instruction_derived = 1, user_answer = 1");
+        migrated.run(
+            "INSERT INTO instruction_files(project_id, path, hash, text, checked_at) VALUES ('p','/AGENTS.md','h','rules','t')",
+        );
+        migrated.close();
+
+        const store = Store.open(path);
+
+        try {
+            assert.equal(store.getMeta("schema_version"), String(SCHEMA_VERSION));
+            const row = store.get("SELECT instruction_derived AS i, user_answer AS a FROM events");
+            assert.deepEqual([row?.i, row?.a], [1, 1]);
+            assert.equal(store.get("SELECT text FROM instruction_files")?.text, "rules");
+        } finally {
+            store.close();
+        }
     });
 });

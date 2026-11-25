@@ -198,3 +198,44 @@ describe("transcriptSearch", () => {
         );
     });
 });
+
+describe("transcriptSearch instruction and answer flags", () => {
+    it("reports the flags on a hit and on its context events", () => {
+        seedSession(store, {
+            id: "s1",
+            events: [
+                { role: "tool_result", text: "AGENTS.md text" },
+                { role: "tool_result", text: "needle here" },
+                { role: "tool_result", text: "Answer: yes" },
+                { role: "tool_result", text: "plain" },
+            ],
+        });
+        store.run("UPDATE events SET instruction_derived = 1 WHERE seq = 0");
+        store.run("UPDATE events SET instruction_derived = 1, user_answer = 1 WHERE seq = 1");
+        store.run("UPDATE events SET user_answer = 1 WHERE seq = 2");
+
+        const hit = transcriptSearch(store, { query: "needle", context: 2 }).hits[0];
+
+        assert.ok(hit);
+        assert.deepEqual([hit.instructionDerived, hit.userAnswer], [true, true]);
+        assert.deepEqual(
+            hit.before.map((event) => [event.instructionDerived, event.userAnswer]),
+            [[true, false]],
+        );
+        assert.deepEqual(
+            hit.after.map((event) => [event.instructionDerived, event.userAnswer]),
+            [
+                [false, true],
+                [false, false],
+            ],
+        );
+    });
+
+    it("reports false for both flags on an event without them", () => {
+        seedSession(store, { id: "s1", events: [{ text: "needle here" }] });
+
+        const hit = transcriptSearch(store, { query: "needle" }).hits[0];
+
+        assert.deepEqual([hit?.instructionDerived, hit?.userAnswer], [false, false]);
+    });
+});

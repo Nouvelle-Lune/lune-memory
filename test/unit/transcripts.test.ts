@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { SessionRow } from "../../src/core/types.ts";
 import { eventHeading, renderTranscript } from "../../src/ingest/transcripts.ts";
 import { Store } from "../../src/store/db.ts";
-import { listEvents } from "../../src/store/rows.ts";
+import { listEvents, sessionFromRow } from "../../src/store/rows.ts";
 import { createMemoryEnv, seedSession, type SeedEvent } from "../harness/memory.ts";
 
 let store: Store;
@@ -107,6 +107,90 @@ describe("renderTranscript line numbers", () => {
         for (const { expected, actual } of headingsAtReportedLines(result)) {
             assert.equal(actual, expected);
         }
+    });
+});
+
+describe("renderTranscript markers", () => {
+    /** Seed events, then set the instruction and answer flags on the stored rows by sequence. */
+    function renderFlagged(flags: Array<{ instruction?: boolean; answer?: boolean }>): string {
+        seedSession(store, {
+            id: "s1",
+            events: flags.map((_, i) => ({ text: `event ${i}`, role: "tool_result" as const })),
+        });
+        flags.forEach((flag, seq) => {
+            store.run(
+                "UPDATE events SET instruction_derived = ?, user_answer = ? WHERE session_id = 's1' AND seq = ?",
+                flag.instruction ? 1 : 0,
+                flag.answer ? 1 : 0,
+                seq,
+            );
+        });
+        const base = seedLessSession();
+        return renderTranscript(base, listEvents(store, "pi", "s1")).text;
+    }
+
+    function seedLessSession(): SessionRow {
+        const row = store.get("SELECT * FROM sessions WHERE id = 's1'");
+        assert.ok(row);
+        return sessionFromRow(row);
+    }
+
+    it("marks an instruction-file event and a user-answer event", () => {
+        const text = renderFlagged([{ instruction: true }, { answer: true }]);
+
+        assert.match(text, /^Markers: instruction-file$/mu);
+        assert.match(text, /^Markers: user-answer$/mu);
+    });
+
+    it("lists the markers of one event in a fixed order after untrusted and memory-derived", () => {
+        seedSession(store, {
+            id: "s1",
+            events: [
+                {
+                    role: "tool_result",
+                    text: "all flags",
+                    untrusted: true,
+                    memoryDerived: true,
+                    active: false,
+                },
+            ],
+        });
+        store.run("UPDATE events SET instruction_derived = 1, user_answer = 1");
+
+        const text = renderTranscript(seedLessSession(), listEvents(store, "pi", "s1")).text;
+
+        assert.match(
+            text,
+            /^Markers: untrusted, memory-derived, instruction-file, user-answer, inactive$/mu,
+        );
+    });
+
+    it("adds no marker line for an event without flags", () => {
+        const text = renderFlagged([{}]);
+
+        assert.doesNotMatch(text, /^Markers:/mu);
+    });
+
+    it("keeps the heading lines right when the new marker lines are present", () => {
+        renderFlagged([{ instruction: true }, { answer: true }, {}]);
+        const rows = listEvents(store, "pi", "s1");
+        const result = renderTranscript(seedLessSession(), rows);
+        const rendered = result.text.split("\n");
+
+        for (const event of rows) {
+            assert.equal(rendered[(result.lines.get(event.key) ?? 0) - 1], eventHeading(event));
+        }
+    });
+
+    it("explains both markers in the legend", () => {
+        const text = renderFlagged([{}]);
+
+        assert.match(
+            text,
+            /Events marked instruction-file read or edit a project instruction file/u,
+        );
+        assert.match(text, /and are never evidence\./u);
+        assert.match(text, /Events marked user-answer hold the user's answer to a question/u);
     });
 });
 

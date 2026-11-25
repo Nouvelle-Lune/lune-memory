@@ -20,7 +20,13 @@ import {
     sourceKey,
     startRun,
 } from "../store/rows.ts";
-import { asRecords, eventHeader, type AnalyzerResult, type NoteReview } from "./analyzer.ts";
+import {
+    asRecords,
+    backgroundSource,
+    eventHeader,
+    type AnalyzerResult,
+    type NoteReview,
+} from "./analyzer.ts";
 import { assertSnapshotOwnership, markProcessed, recordFailure, sessionLabel } from "./commit.ts";
 import type { SnapshotEvent } from "./eligibility.ts";
 import {
@@ -34,6 +40,7 @@ import {
     excerpt,
     hasUserEvent,
     idemKey,
+    isBackgroundEvent,
     itemEvents,
     pinEvents,
     pinItemSources,
@@ -218,7 +225,7 @@ function userStatements(result: AnalyzerResult): [string, SnapshotEvent][] {
         ([, entry]) =>
             entry.role === "new" &&
             entry.event.active &&
-            !entry.event.memoryDerived &&
+            !isBackgroundEvent(entry.event) &&
             hasUserEvent([entry.event]),
     );
 }
@@ -789,8 +796,14 @@ class GlobalCommit {
             let claimsGeneral = true;
             if (match[2] === "e") {
                 const entry = result.labels.get(`e${match[3]}`);
-                if (!entry || entry.role === "memory" || entry.event.memoryDerived) {
-                    this.warnings.push(`Evidence ${ref} is unknown or came from lune-memory`);
+                if (!entry) {
+                    this.warnings.push(`Unknown evidence ${ref}`);
+                    continue;
+                }
+                if (entry.role === "background" || isBackgroundEvent(entry.event)) {
+                    this.warnings.push(
+                        `Evidence ${ref} came from ${backgroundSource(entry.event)} and is not evidence`,
+                    );
                     continue;
                 }
                 cited = [eventSource(entry.event)];

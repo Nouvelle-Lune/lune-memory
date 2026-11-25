@@ -9,7 +9,14 @@ import type { MemoryService } from "../../src/service.ts";
 import { bit, type Store } from "../../src/store/db.ts";
 import { finishRun, putItem, putSession, recordHistory, startRun } from "../../src/store/rows.ts";
 
-const ENV_KEYS = ["LUNE_MEMORY_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
+const ENV_KEYS = [
+    "LUNE_MEMORY_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "HOME",
+    "USERPROFILE",
+    "PI_CODING_AGENT_DIR",
+] as const;
 
 /** Runs git with no user or system configuration, so a test repository is self-contained. */
 export function git(cwd: string, ...args: string[]): string {
@@ -85,6 +92,10 @@ export async function createMemoryEnv(options: { now?: () => number } = {}): Pro
     process.env.LUNE_MEMORY_HOME = home;
     process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
     process.env.CODEX_HOME = join(root, "codex");
+    // Keep the global instruction files of the real user out of the tests.
+    process.env.HOME = join(root, "user");
+    process.env.USERPROFILE = join(root, "user");
+    process.env.PI_CODING_AGENT_DIR = join(root, "pi");
     const piRoot = join(root, "pi-sessions");
     mkdirSync(piRoot, { recursive: true });
 

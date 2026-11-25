@@ -66,11 +66,19 @@ export function pinEvents(events: readonly EventRow[]): Map<string, string> {
 }
 
 /**
- * Events that can be evidence now: they exist and did not come from lune-memory itself, which
- * cannot prove itself (§6). An event off the active conversation path is evidence only for an
- * item of `ABANDONED_KINDS`; without `kind`, only active events count. A pinned event whose text
- * changed after the analysis is dropped too: the model judged other text, and the new revision
- * waits for its own pass (§5).
+ * True when an event can never be evidence: lune-memory cannot prove itself (§6), and a project
+ * instruction file belongs to the user. The harness loads that file into every session, so a
+ * memory item that only repeats it is a duplicate.
+ */
+export function isBackgroundEvent(event: EventRow): boolean {
+    return event.memoryDerived || event.instructionDerived;
+}
+
+/**
+ * Events that can be evidence now: they exist and are not background events. An event off the
+ * active conversation path is evidence only for an item of `ABANDONED_KINDS`; without `kind`,
+ * only active events count. A pinned event whose text changed after the analysis is dropped
+ * too: the model judged other text, and the new revision waits for its own pass (§5).
  */
 export function liveEvents(
     store: Store,
@@ -83,7 +91,7 @@ export function liveEvents(
     for (const source of uniqueSources(sources)) {
         if (source.kind !== "event") continue;
         const event = getEvent(store, source.harness, source.sessionId, source.eventKey);
-        if (!event || event.memoryDerived || (!event.active && !abandoned)) continue;
+        if (!event || isBackgroundEvent(event) || (!event.active && !abandoned)) continue;
         const pinned = pins?.get(eventId(event));
         if (pinned !== undefined && pinned !== event.hash) continue;
         result.push(event);
@@ -147,7 +155,7 @@ export function checkEvidence(
             changed.push(id);
             continue;
         }
-        if (!event || event.memoryDerived || (!event.active && !abandoned)) continue;
+        if (!event || isBackgroundEvent(event) || (!event.active && !abandoned)) continue;
         events.push(event);
     }
     return { events, changed };
@@ -172,12 +180,13 @@ export function itemEvents(store: Store, item: Item): EventRow[] {
 }
 
 /**
- * Highest trust that the events support. A user statement needs a user event. Tool trust needs
- * a tool result, which can be untrusted outside text: it shows what the tool returned. An
- * assistant claim, such as "the tests pass", supports only an inference.
+ * Highest trust that the events support. A user statement needs a user event or a structured
+ * answer of the user. Tool trust needs a tool result, which can be untrusted outside text: it
+ * shows what the tool returned. An assistant claim, such as "the tests pass", supports only an
+ * inference.
  */
 export function supportedTrust(events: readonly EventRow[]): Trust {
-    if (events.some((event) => event.role === "user" && !event.untrusted)) return "user";
+    if (events.some(isUserStatement)) return "user";
     if (events.some((event) => event.role === "tool_result" || event.role === "user"))
         return "tool";
     return "inference";
@@ -198,8 +207,12 @@ export function hasUserEvent(events: readonly EventRow[]): boolean {
     return events.some(isUserStatement);
 }
 
-function isUserStatement(event: EventRow): boolean {
-    return event.role === "user" && !event.untrusted;
+/**
+ * True when the event holds words of the user: a user message, or a structured answer to a
+ * question of the agent. An Ask answer keeps its tool role, so the flag marks it.
+ */
+export function isUserStatement(event: EventRow): boolean {
+    return (event.role === "user" || event.userAnswer) && !event.untrusted;
 }
 
 /**

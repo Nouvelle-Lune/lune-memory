@@ -26,6 +26,7 @@ import { memoryPaths, type MemoryPaths } from "../../src/core/paths.ts";
 import type { EventRole, Harness, Item, SessionRow } from "../../src/core/types.ts";
 import { ANALYZER_SYSTEM } from "../../src/dreaming/analyzer.ts";
 import { GLOBAL_SYSTEM } from "../../src/dreaming/global.ts";
+import { INSTRUCTION_CHECK_SYSTEM } from "../../src/dreaming/instruction-check.ts";
 import { runDreamingPass, type DreamOptions, type PassSummary } from "../../src/dreaming/index.ts";
 import { ORGANIZER_SYSTEM } from "../../src/dreaming/organizer.ts";
 import { Store } from "../../src/store/db.ts";
@@ -39,7 +40,7 @@ export const FAUX_REF = `${FAUX_PROVIDER}/${FAUX_MODEL_ID}`;
 export const NOW = Date.parse("2030-01-15T12:00:00.000Z");
 export const HOUR = 3_600_000;
 
-export type Role = "analyzer" | "organizer" | "global";
+export type Role = "analyzer" | "organizer" | "global" | "instruction";
 
 export interface ModelCall {
     role: Role;
@@ -57,6 +58,10 @@ export interface EventInput {
     key?: string;
     untrusted?: boolean;
     memoryDerived?: boolean;
+    /** The event comes from reading a shared project instruction file. */
+    instructionDerived?: boolean;
+    /** The event is a structured answer of the user to an Ask tool. */
+    userAnswer?: boolean;
     active?: boolean;
     /** Mark the event as already processed in its current form. */
     processed?: boolean;
@@ -75,6 +80,8 @@ export interface SessionInput {
     attempts?: number;
     attemptRevision?: number | null;
     status?: "ok" | "error";
+    /** The folder where the session started. Default null. */
+    cwd?: string | null;
 }
 
 export interface DreamEnv {
@@ -101,6 +108,7 @@ function roleOf(system: string): Role {
     if (system === ANALYZER_SYSTEM) return "analyzer";
     if (system === ORGANIZER_SYSTEM) return "organizer";
     if (system === GLOBAL_SYSTEM) return "global";
+    if (system === INSTRUCTION_CHECK_SYSTEM) return "instruction";
     throw new Error(`Unknown prompt: ${system.slice(0, 60)}`);
 }
 
@@ -125,10 +133,17 @@ export function createDreamEnv(
         LUNE_MEMORY_HOME: process.env.LUNE_MEMORY_HOME,
         CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
         CODEX_HOME: process.env.CODEX_HOME,
+        HOME: process.env.HOME,
+        USERPROFILE: process.env.USERPROFILE,
+        PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     };
     process.env.LUNE_MEMORY_HOME = join(home, "memory");
     process.env.CLAUDE_CONFIG_DIR = join(home, "claude");
     process.env.CODEX_HOME = join(home, "codex");
+    // Keep the global instruction files of the real user out of the tests.
+    process.env.HOME = join(home, "user");
+    process.env.USERPROFILE = join(home, "user");
+    process.env.PI_CODING_AGENT_DIR = join(home, "pi");
     const paths = memoryPaths(join(home, "memory"));
     const store = Store.open(paths.db);
     const config = defaultConfig(home, process.env);
@@ -140,7 +155,12 @@ export function createDreamEnv(
     const models = createModels();
     models.setProvider(faux.provider);
     const calls: ModelCall[] = [];
-    const counters: Record<Role, number> = { analyzer: 0, organizer: 0, global: 0 };
+    const counters: Record<Role, number> = {
+        analyzer: 0,
+        organizer: 0,
+        global: 0,
+        instruction: 0,
+    };
 
     t.after(() => {
         store.close();
@@ -211,7 +231,7 @@ export function createDreamEnv(
                 sourceMtime: 1,
                 fingerprint: `fp-${input.id}-${revision}`,
                 revision,
-                cwd: null,
+                cwd: input.cwd ?? null,
                 branch: input.branch ?? null,
                 projectId: input.projectId ?? null,
                 title: `Session ${input.id}`,
@@ -235,8 +255,9 @@ export function createDreamEnv(
                 const hash = `h-${key}`;
                 store.run(
                     `INSERT INTO events (harness, session_id, key, seq, role, tool_name, text, time,
-                        memory_derived, untrusted, active, hash, processed_hash)
-                    VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+                        memory_derived, instruction_derived, user_answer, untrusted, active, hash,
+                        processed_hash)
+                    VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     harness,
                     input.id,
                     key,
@@ -245,6 +266,8 @@ export function createDreamEnv(
                     event.text,
                     changedAt,
                     event.memoryDerived ? 1 : 0,
+                    event.instructionDerived ? 1 : 0,
+                    event.userAnswer ? 1 : 0,
                     event.untrusted ? 1 : 0,
                     event.active === false ? 0 : 1,
                     hash,
@@ -407,7 +430,7 @@ export function oversizedBody(lines = 400): string {
 // ---------------------------------------------------------------------------------------------
 // Git fixtures
 
-function git(cwd: string, ...args: string[]): string {
+export function git(cwd: string, ...args: string[]): string {
     return execFileSync(
         "git",
         ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args],

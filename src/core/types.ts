@@ -139,7 +139,11 @@ export interface EventRow {
     sourceLine: number | null;
     transcriptLine: number | null;
     memoryDerived: boolean;
+    /** The event reads or edits a project instruction file. It is not evidence (§6). */
+    instructionDerived: boolean;
     untrusted: boolean;
+    /** A structured answer of the user, such as an Ask tool result. It is a user statement. */
+    userAnswer: boolean;
     active: boolean;
     hash: string;
     processedHash: string | null;

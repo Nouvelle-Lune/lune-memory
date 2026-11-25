@@ -192,7 +192,9 @@ MCP commands that `setup` writes. `--json` prints JSON. `--help` and `--version`
 command. The CLI calls the daemon when it runs and opens the database itself when it does not.
 
 `dream` with no `--project` covers every project, and with no `harness:id` every eligible
-session. `--project _unassigned` covers the sessions outside any project.
+session. `--project _unassigned` covers the sessions outside any project. A pass with `harness:id`
+sessions does not check the [instruction files](#instruction-files). The next pass without them
+does.
 
 | Exit code | Meaning                 |
 | --------- | ----------------------- |
@@ -222,6 +224,9 @@ each match.
 | `limit`        | integer | `10`                    | Results, 1 to 50                                                                  |
 | `context`      | integer | `1`                     | Events before and after a match, 0 to 5                                           |
 | `cwd`          | string  | the folder of the agent | Folder that selects the project                                                   |
+
+An event line shows its flags in brackets: `untrusted`, `memory-derived`, `instruction file`,
+`user answer` and `abandoned branch`. [Import](#import) explains them.
 
 ### `note_write`
 
@@ -304,6 +309,25 @@ A file that did not change is not imported again.
   it resolves to a memory file from the working folder of the call, or from a folder after `cd`,
   `workdir` or a similar word. An absolute path outside the memory folder does not count, also in
   a session that runs in the memory folder.
+- A tool call that reads or edits an instruction file of its session, and its result, come from
+  an instruction file. The instruction files of a session are the files that its harness loads
+  for the session folder, global files included. [Instruction files](#instruction-files) lists
+  them for each harness. A Pi session marks only the files of Pi, a Codex session only the files
+  of Codex, and a Claude Code session only the files of Claude Code. For example, a Codex session
+  that reads `~/.claude/CLAUDE.md`, or the `CLAUDE.md` of the project, gives normal events.
+- A call counts when every path of a read, edit or write tool, or every file of an `apply_patch`,
+  is an instruction file of the session. A shell command counts when it only prints such files
+  with `cat`, `head`, `tail`, `nl` or `sed -n`, also when the user runs it with `!` in Claude
+  Code or Pi. A call that also does other work is a normal event. A Pi code tool that runs a
+  script is a normal event too, also when each call of the script reads an instruction file,
+  because the script can print other output. Import compares real paths, so
+  a symlink names the file that it points to. A path that names no file at import time does not
+  count, and a relative path counts only when the working folder of the call is known. Dreaming
+  does not take these events as evidence.
+- An answer of the user to a question of the agent is a user answer: the result of the Claude
+  Code `AskUserQuestion` tool, and the answer of a Pi ask tool. A cancelled question gives no
+  answer. Dreaming takes a user answer as a user statement. Codex keeps such an answer as a user
+  message.
 - When events are removed or moved, the next remaining event, or the new last event, becomes
   unprocessed again, so the next pass sees the change. A session that loses all its events stays
   in the queue until a pass reviews the items that cite it.
@@ -388,11 +412,14 @@ A session takes part in a pass when it has unprocessed events and no change for 
 1. Fixes a snapshot of each eligible session, up to `maxSessionsPerPass` sessions and
    `maxCharsPerSession` characters each. Other sessions wait for the next pass.
 2. Runs the Analyzer for each session, `concurrency` at a time. It sees the new events, a short
-   lead-in, any notes and earlier items to review, and up to 80 other project titles to help
-   it recognize duplicates. A user can state a preference or adopt a suggestion. The Analyzer
-   is asked to cite both the suggestion and its acceptance and preserve their scope.
-3. Runs the Organizer for each project. It sees up to 300 items and the Analyzer results and
-   returns item changes and wiki pages. The backend checks each change and its evidence.
+   lead-in, any notes and earlier items to review, the shared instruction files of the project,
+   and up to 80 other project titles to help it recognize duplicates. A user can state a
+   preference or adopt a suggestion. The Analyzer is asked to cite both the suggestion and its
+   acceptance and preserve their scope.
+3. Runs the Organizer for each project. It sees up to 300 items, the Analyzer results and the
+   shared instruction files, and returns item changes and wiki pages. The backend checks each
+   change and its evidence. When an instruction file changed, an
+   [instruction check](#instruction-files) follows.
 4. Runs the global pass. It keeps up to 400 preferences that apply in every project.
 5. Writes a new Markdown generation when at least one project or the global pass committed.
 
@@ -416,24 +443,146 @@ is an event that exists, did not come from the memory itself, and has the hash t
 saw. Existing item sources are fixed before the Analyzer runs, including a missing source;
 restoring one during the pass does not make it reviewed evidence. A change that cites evidence
 that changed or disappeared is rejected as a whole, and its events stay unprocessed. Events
-that the memory put into a session, such as the session summary, are context, not evidence.
-The Analyzer does not take them as new facts.
+that the memory put into a session, such as the session summary, and events that read or edit an
+instruction file of their session are context, not evidence. The Analyzer does not take them as
+new facts, and they do not make a session eligible.
+
+A project preference needs a trusted user statement in its evidence: a user message or a user
+answer. The backend rejects a create, an update or a merge of a project preference when its
+evidence, old sources included, has none. A preference note of the project stays provisional
+without one.
 
 An event off the active conversation path, such as an abandoned attempt, supports only a lesson, a
-fact or a reference. An active item in any scope goes to review in the next pass of a session when it
-cites an event of that session that is gone or came from the memory. An item of another kind
-also goes to review when it cites an event that left the active path. The pass retires the item
-when the Analyzer lists it as unsupported, no other session supports it, and all its other
-evidence in the session was in the snapshot. Otherwise the item drops the dead sources of the
-session. When no live evidence stays, it keeps its sources and becomes `source-missing`. A pass
-reviews at most 40 items of a session; when more need review, the session stays in the queue for
-the next pass.
+fact or a reference. An active item in any scope goes to review in the next pass of a session when
+it cites an event of that session that is gone, came from the memory, or reads or edits an
+instruction file. An item of another kind also goes to review when it cites an event that left the
+active path. The pass retires the item when the Analyzer lists it as unsupported, no other session
+supports it, and all its other evidence in the session was in the snapshot. Otherwise the item
+drops the dead sources of the session. When no live evidence stays, it keeps its sources and
+becomes `source-missing`. A pass reviews at most 40 items of a session; when more need review, the
+session stays in the queue for the next pass.
 
 ### Branches
 
 When a branch is merged or deleted, the next pass retires its Working State and its open items,
 provisional notes included. A Working State change for a closed branch is rejected, and an open
 item for a closed branch loses its branch.
+
+### Instruction files
+
+The shared instruction files of a project, such as `AGENTS.md` and `CLAUDE.md`, belong to the
+user. Every session of the project loads them, so the memory keeps only what they do not say.
+
+The adapter of each harness lists the files that the harness loads when a session starts in a
+folder. [Import](#import) marks the reads and edits of these files in the sessions of that
+harness, and Dreaming finds the shared files with these lists.
+
+- **Pi** loads the global file of its agent folder, `PI_CODING_AGENT_DIR` or else
+  `~/.pi/agent`. Then it loads one file in each folder from the session folder up to the root of
+  the file system, the root included. In each folder, and in the agent folder, Pi takes the first
+  readable file of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD`.
+  In a Git worktree inside its main checkout, Pi does not load the file of the main checkout that
+  has the name of the file of the worktree.
+- **Codex** loads the global file of `CODEX_HOME`, or else `~/.codex`: the first of
+  `AGENTS.override.md` and `AGENTS.md` that has text other than white space. Then it loads one
+  file in each folder from the Git root down to the session folder, or in the session folder
+  alone outside Git: `AGENTS.override.md` when it exists, and `AGENTS.md` otherwise.
+- **Claude Code** loads the managed file of the system:
+  `/Library/Application Support/ClaudeCode/CLAUDE.md` on macOS,
+  `C:\Program Files\ClaudeCode\CLAUDE.md` on Windows and `/etc/claude-code/CLAUDE.md` on other
+  systems. It loads `CLAUDE.md` and the `rules` folder of its config folder, `CLAUDE_CONFIG_DIR`
+  or else `~/.claude`. In each folder from the session folder up to the root of the file system,
+  but not the root, it loads `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and the
+  `.claude/rules` folder. A rules folder gives its Markdown files and the Markdown files of its
+  subfolders. Claude Code also loads the files that the `@path` imports of a loaded file name, up
+  to 5 hops. An import in a code block or a code span does not count, and an import path that
+  starts with `~/` starts at the home folder. A file that cannot be read does not count.
+- Claude Code loads the `CLAUDE.md` and `CLAUDE.local.md` files and the rules of a subfolder of the
+  session folder later, when it reads a file in that subfolder. Import marks them for Claude Code
+  sessions, but Dreaming does not take them as shared.
+
+The global folders come from the environment of the `lune-memory` process that imports the
+sessions, the daemon or the command line, and not from the environment of each session. A
+relative `PI_CODING_AGENT_DIR`, `CODEX_HOME` or `CLAUDE_CONFIG_DIR` starts at the session folder.
+Lune Memory does not read the Codex settings `project_doc_fallback_filenames` and
+`project_doc_max_bytes`, so it does not mark a fallback file of Codex.
+
+A file is shared when every harness with sessions in the project loads it in every folder where a
+session of the project starts. These folders are the project root while it exists, each session
+folder that still exists, and the top folder of the checkout of each of these folders. So the
+folder of a removed worktree does not count. Sessions of merged projects count too. A file that
+only some of these harnesses load is not shared. For example, a project with Pi and Claude Code
+sessions shares `AGENTS.md` only when `CLAUDE.md` imports it. Files of parent folders and global
+files count too: a project with only Claude Code sessions shares `~/.claude/CLAUDE.md`, but a
+project with Claude Code and Codex sessions does not.
+
+Each worktree and each clone of the project is a checkout of its own. The top folder of a
+checkout is the nearest folder with a `.git` entry, or the project root of a project outside Git.
+A file in a checkout is the same file in each checkout when its path from the top folder and its
+text are the same. So a file that only one checkout has, such as an `AGENTS.md` that is not
+committed, is not shared, and a file that a branch changed is not shared either. In a worktree
+inside the main checkout, a file of the main checkout is a file of a parent folder. It is not
+shared, also when the sessions in the main checkout load it. Files outside a checkout are
+compared by real path, so a symlink can make one file the global file of two harnesses.
+
+The model sees a label for each file. A file in a checkout has its path from the top folder of the
+checkout, such as `AGENTS.md` or `.claude/rules/testing.md`. When this path starts with a folder
+named `~`, the label starts with `./`. A file in the home folder has `~/` and its path in the home
+folder, such as `~/.claude/CLAUDE.md`. Another file has its absolute path. The files in a
+checkout come first, in the order of their paths, and the other files follow in the order of
+their real paths. So a file outside the checkout never takes the place of a checkout file in the
+character limit.
+
+The Analyzer and the Organizer see up to 32,000 characters of the shared files, in whole lines.
+They do not record what the files say. So a preference that a shared global file states does not
+reach Global Memory from that project. When the user asks for a rule to be written into an
+instruction file, the file is its home, so they record no item for it. An item can keep a part
+that adds to or changes a rule of the files. When the files cannot be read, the sessions and the
+run of the project fail, so that the memory does not record what the files say.
+
+The database stores the text and the hash of each shared file as of its last check. A pass
+without a session list compares the shared files of each project with this text. When a file
+changed, an instruction check runs in the project run, after the Organizer:
+
+1. It marks the lines that are new or changed since the last check. A line that moved counts as
+   unchanged. On the first check of a file, every line counts as new.
+2. It shows the files and the project items to the model, one call for about 40,000 characters
+   of items. It checks active, `source-missing` and provisional items, but not wiki pages or the
+   Project Index. A note review can make a provisional note active in this pass or later, and a
+   later check sees only the lines that change after it. A call shows up to 4,000 characters of
+   an item body, and an item with a longer body is never retired.
+3. The model lists the items that a line covers or contradicts. The backend retires an item only
+   when that line is marked:
+    - **Covers.** The files state all of the item, and the marked line states its main rule or
+      fact.
+    - **Contradicts.** The item and the line ask for different things in the same case. The
+      backend retires the item only when it did not change after the last check, so that the
+      line is the newer rule. On the first check of a file, the age of a line is unknown, and a
+      contradiction is only a warning.
+4. The retirements and the stored files commit in the transaction of the project run. First, the
+   commit reads the shared files again. When a file or the list of shared files changed after the
+   check read them, the commit applies no check and does not store the files, and the next pass
+   checks them again. The run then has the warning
+   `Instruction files changed after the instruction check read them: no check was applied, and the next pass checks the files again`.
+   When the files cannot be read at this time, the project run fails.
+
+An item that the Organizer changed in the same pass, or that changed after the call saw it,
+stays. Every finding that does not retire an item is a warning of the project run, for example
+`Item i-… contradicts AGENTS.md:6 (not retired: first check of the file)`. A retirement is a
+warning too, such as `Retired i-…: covered by AGENTS.md:7`. `lune-memory runs --json` shows the
+warnings, and `revert <run>` restores the retired items. The stored files stay, so a later check
+looks only at the lines that change after it.
+
+When a call fails, the project run fails, the files are not stored, and the next pass checks them
+again. When the project has no item to check, or no line that the model sees changed, such as
+when lines were only removed, the pass stores the files without a model call. A changed line
+after the 32,000-character limit gives a warning, because no model sees it. Without a configured
+model, the check waits for a later pass. A change to a global file starts a check in each project
+that shares the file. The global pass and the sessions outside a project do not see the
+instruction files.
+
+An upgrade adds the marks of [Import](#import) only to the events of a session file that changes
+after it. The first check after the upgrade sees every line as new.
 
 ### Global pass
 
@@ -545,8 +694,9 @@ not abort an import or the scheduler: it is reported to stderr and the connected
 - The error text of a failed import is redacted: private keys, Bearer and Basic credentials,
   `key=value` secrets, the token forms of OpenAI, Anthropic, AWS, GitHub, Slack, Google and npm,
   and passwords in URLs.
-- Dreaming sends session events to the model provider that you select. Nothing else leaves the
-  computer.
+- Dreaming sends session events and the shared instruction files of each project, global files
+  included, to the model provider that you select. Nothing else leaves the computer. The database
+  keeps the text of the shared files as of their last check.
 - `forget` deletes the events and the transcript of a session and stops a new import of its file.
   Items keep their other sources. An item that rests only on that session is retired. The item
   history stays.

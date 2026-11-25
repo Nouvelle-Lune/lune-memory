@@ -14,10 +14,17 @@ function speaker(event: Pick<SearchContextEvent, "role" | "toolName">): string {
     return event.toolName ? `${event.role} ${event.toolName}` : event.role;
 }
 
-function flags(event: Pick<SearchContextEvent, "untrusted" | "memoryDerived" | "active">): string {
+function flags(
+    event: Pick<
+        SearchContextEvent,
+        "untrusted" | "memoryDerived" | "instructionDerived" | "userAnswer" | "active"
+    >,
+): string {
     const list: string[] = [];
     if (event.untrusted) list.push("untrusted");
     if (event.memoryDerived) list.push("memory-derived");
+    if (event.instructionDerived) list.push("instruction file");
+    if (event.userAnswer) list.push("user answer");
     if (!event.active) list.push("abandoned branch");
     return list.length ? ` [${list.join(", ")}]` : "";
 }

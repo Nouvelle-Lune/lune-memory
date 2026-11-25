@@ -259,3 +259,110 @@ test("more than 40 items to review set the overflow flag, and the snapshot shows
     assert.equal(snapshot?.review.size, 40);
     assert.equal(snapshot?.reviewOverflow, true);
 });
+
+test("a session whose only unprocessed events come from an instruction file is trivial, not eligible", (t) => {
+    const env = createDreamEnv(t);
+    env.addSession({
+        id: "reads-agents-md",
+        events: [
+            { role: "user", text: "old", processed: true },
+            { role: "tool_result", text: "# AGENTS.md\nUse pnpm.", instructionDerived: true },
+        ],
+        revision: 2,
+        processedRevision: 1,
+    });
+
+    const actual = find(env);
+    const marked = markTrivial(env.store, actual.trivial);
+
+    assert.deepEqual(labels(actual), []);
+    assert.deepEqual(
+        actual.trivial.map((session) => session.id),
+        ["reads-agents-md"],
+    );
+    assert.equal(marked, 1);
+    assert.equal(getSession(env.store, "claude", "reads-agents-md")?.processedRevision, 2);
+});
+
+test("instruction events between new events are background events cut to 600 characters", (t) => {
+    const env = createDreamEnv(t);
+    const long = "y".repeat(900);
+    env.addSession({
+        id: "mixed",
+        events: [
+            { role: "user", text: "first new" },
+            { role: "tool_result", text: long, instructionDerived: true },
+            { role: "user", text: "second new" },
+        ],
+    });
+
+    const [snapshot] = find(env).eligible;
+
+    assert.ok(snapshot);
+    assert.deepEqual(
+        snapshot.events.map((entry) => entry.role),
+        ["new", "background", "new"],
+    );
+    const background = snapshot.events[1];
+    assert.equal(background?.truncated, true);
+    assert.ok(background?.text.startsWith("y".repeat(600) + "\n[truncated: 300 more characters]"));
+    assert.equal(background?.text.length, 600 + "\n[truncated: 300 more characters]".length);
+});
+
+test("an instruction event outside the new events is not shown as lead-in context", (t) => {
+    const env = createDreamEnv(t);
+    env.addSession({
+        id: "lead",
+        revision: 2,
+        processedRevision: 1,
+        events: [
+            {
+                role: "tool_result",
+                text: "instruction text",
+                instructionDerived: true,
+                processed: true,
+            },
+            { role: "user", text: "new decision" },
+        ],
+    });
+
+    const [snapshot] = find(env).eligible;
+
+    assert.deepEqual(
+        snapshot?.events.map((entry) => entry.role),
+        ["new"],
+    );
+});
+
+test("an item whose cited events are all instruction events goes to review", (t) => {
+    const env = createDreamEnv(t);
+    env.addProject("p1", "Project");
+    env.addSession({
+        id: "s1",
+        projectId: "p1",
+        revision: 2,
+        processedRevision: 2,
+        events: [
+            {
+                role: "tool_result",
+                text: "AGENTS.md text",
+                instructionDerived: true,
+                processed: true,
+            },
+        ],
+    });
+    env.store.run("UPDATE sessions SET review_revision = 2 WHERE id = 's1'");
+    env.addItem({
+        id: "i1",
+        kind: "decision",
+        title: "Repeats the instruction file",
+        body: "Body.",
+        projectId: "p1",
+        sources: [{ kind: "event", harness: "claude", sessionId: "s1", eventKey: "s1-k1" }],
+    });
+
+    const actual = find(env);
+
+    assert.deepEqual(labels(actual), ["s1"]);
+    assert.deepEqual(actual.eligible[0] && [...actual.eligible[0].review], ["i1"]);
+});

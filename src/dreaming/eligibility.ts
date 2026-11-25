@@ -10,6 +10,7 @@ import {
     sessionOwnershipKey,
 } from "../store/rows.ts";
 import {
+    isBackgroundEvent,
     liveEvents,
     pinItemSources,
     sessionSources,
@@ -20,8 +21,8 @@ import {
 /** Earlier events that the Analyzer sees before the first new event, for continuity. */
 const LEAD_IN_EVENTS = 3;
 const LEAD_IN_CHARS = 1500;
-/** Characters of one memory-derived context event. It is not evidence, so a short view is enough. */
-const MEMORY_CONTEXT_CHARS = 600;
+/** Characters of one background event. It is not evidence, so a short view is enough. */
+const BACKGROUND_CHARS = 600;
 /** Earlier Dreaming items of one session that the Analyzer sees at most. */
 const EARLIER_ITEMS = 40;
 /** Remaining source events of items under review that the Analyzer sees at most, and their size. */
@@ -39,8 +40,11 @@ export interface Coverage {
     end: number | null;
 }
 
-/** Role of one event in an Analyzer input. */
-export type SnapshotEventRole = "new" | "context" | "memory";
+/**
+ * Role of one event in an Analyzer input. A background event lies between new events and is not
+ * evidence: lune-memory's own context, or a read or edit of a project instruction file.
+ */
+export type SnapshotEventRole = "new" | "context" | "background";
 
 export interface SnapshotEvent {
     event: EventRow;
@@ -114,7 +118,7 @@ export interface EligibilityResult {
  * leaves (§4). Its hash covers the active flag, so an event that leaves the path is new again.
  */
 export function isPending(event: EventRow): boolean {
-    return !event.memoryDerived && event.processedHash !== event.hash;
+    return !isBackgroundEvent(event) && event.processedHash !== event.hash;
 }
 
 function truncate(text: string, limit: number): { text: string; truncated: boolean } {
@@ -161,7 +165,7 @@ function candidates(store: Store): SessionRow[] {
                 OR EXISTS (
                     SELECT 1 FROM events e
                     WHERE e.harness = sessions.harness AND e.session_id = sessions.id
-                    AND e.memory_derived = 0
+                    AND e.memory_derived = 0 AND e.instruction_derived = 0
                     AND (e.processed_hash IS NULL OR e.processed_hash != e.hash)
                 )
             ) ORDER BY changed_at, harness, id`,
@@ -204,17 +208,17 @@ function selectEvents(
     const result: SnapshotEvent[] = [...chosen];
     if (first >= 0) {
         const before = active
-            .filter((event) => event.seq < first && !event.memoryDerived)
+            .filter((event) => event.seq < first && !isBackgroundEvent(event))
             .slice(-LEAD_IN_EVENTS);
         for (const event of before) {
             result.push({ event, role: "context", ...truncate(event.text, LEAD_IN_CHARS) });
         }
         for (const event of events) {
-            if (event.memoryDerived && event.seq > first && event.seq < last) {
+            if (isBackgroundEvent(event) && event.seq > first && event.seq < last) {
                 result.push({
                     event,
-                    role: "memory",
-                    ...truncate(event.text, MEMORY_CONTEXT_CHARS),
+                    role: "background",
+                    ...truncate(event.text, BACKGROUND_CHARS),
                 });
             }
         }
@@ -225,11 +229,12 @@ function selectEvents(
 
 /**
  * Earlier Dreaming items that cite one session, across all owning scopes. An active item that
- * cites an event of the session that can no longer support it goes to review and comes first: the event
- * is gone, came from lune-memory itself, or left the active path while the item kind needs the
- * current state (§4). Its conclusion may rest on text that no longer exists in that form (§5).
- * The remaining source events of reviewed items in the session come back as context. `overflow`
- * is true when more items need review than the Analyzer sees at once.
+ * cites an event of the session that can no longer support it goes to review and comes first: the
+ * event is gone, came from lune-memory itself or a project instruction file, or left the active
+ * path while the item kind needs the current state (§4). Its conclusion may rest on text that no
+ * longer exists in that form (§5). The remaining source events of reviewed items in the session
+ * come back as context. `overflow` is true when more items need review than the Analyzer sees at
+ * once.
  */
 function earlierItems(
     store: Store,
@@ -407,7 +412,8 @@ export function markTrivial(store: Store, sessions: SessionRow[]): number {
         for (const session of sessions) {
             const pending = store.get(
                 `SELECT 1 AS n FROM events WHERE harness = ? AND session_id = ?
-                AND memory_derived = 0 AND (processed_hash IS NULL OR processed_hash != hash)`,
+                AND memory_derived = 0 AND instruction_derived = 0
+                AND (processed_hash IS NULL OR processed_hash != hash)`,
                 session.harness,
                 session.id,
             );
