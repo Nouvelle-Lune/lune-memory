@@ -440,7 +440,7 @@ export const MESSAGES = {
         "目前上下文沒有活躍的 L1 項目。",
     ],
     graphControls: ["Graph controls", "图谱控制", "圖譜控制"],
-    graphPresetAll: ["All active", "全部活跃与待审", "全部活躍與待審"],
+    graphPresetAll: ["All active", "活跃与待审", "活躍與待審"],
     graphPresetWiki: ["Wiki & Index", "仅 Wiki 与总览", "僅 Wiki 與總覽"],
     graphPresetEvidence: ["+ Sessions", "+ 会话证据", "+ 工作階段證據"],
     graphPresetAudit: ["+ Retired & Ghosts", "+ 退役与断链", "+ 退役與斷鏈"],

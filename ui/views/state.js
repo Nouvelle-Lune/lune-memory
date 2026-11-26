@@ -342,7 +342,7 @@ function renderBranchesCard(branches) {
                   { class: "table-wrap" },
                   h(
                       "table",
-                      { class: "table" },
+                      { class: "table branches-table" },
                       h(
                           "thead",
                           {},
@@ -361,25 +361,30 @@ function renderBranchesCard(branches) {
                       h(
                           "tbody",
                           {},
-                          branches.map((branch) =>
-                              h(
+                          branches.map((branch) => {
+                              const projectLabel = projectName(branch.projectId);
+                              return h(
                                   "tr",
                                   {},
-                                  h("td", {}, h("code", {}, branch.name)),
-                                  h("td", {}, projectName(branch.projectId)),
+                                  h("td", {}, h("code", { title: branch.name }, branch.name)),
+                                  h("td", { title: projectLabel }, projectLabel),
                                   h(
                                       "td",
                                       {},
-                                      badge(
-                                          enumLabel("branchStatus", branch.status),
-                                          branch.status === "open" ? "success" : "neutral",
+                                      h(
+                                          "div",
+                                          { class: "cell-badges" },
+                                          badge(
+                                              enumLabel("branchStatus", branch.status),
+                                              branch.status === "open" ? "success" : "neutral",
+                                          ),
+                                          branch.checkedOut
+                                              ? badge(t("branchCheckedOut"), "accent")
+                                              : null,
+                                          branch.pendingClosure
+                                              ? badge(t("branchPendingClosure"), "warning")
+                                              : null,
                                       ),
-                                      branch.checkedOut
-                                          ? [" ", badge(t("branchCheckedOut"), "accent")]
-                                          : null,
-                                      branch.pendingClosure
-                                          ? [" ", badge(t("branchPendingClosure"), "warning")]
-                                          : null,
                                   ),
                                   h("td", {}, count(branch.activeItems)),
                                   h(
@@ -387,8 +392,8 @@ function renderBranchesCard(branches) {
                                       { class: "nowrap" },
                                       stamp(branch.checkedAt ?? branch.firstSeen),
                                   ),
-                              ),
-                          ),
+                              );
+                          }),
                       ),
                   ),
               ),
@@ -521,12 +526,8 @@ export function renderStateView() {
         ),
         renderItemsMatrix(data.items),
         renderPipelineCard(p),
-        h(
-            "div",
-            { class: "grid two" },
-            renderBranchesCard(data.branches ?? []),
-            renderInstructionsCard(data.instructions, d.projectId),
-        ),
+        renderBranchesCard(data.branches ?? []),
+        renderInstructionsCard(data.instructions, d.projectId),
         h(
             "div",
             { class: "grid two" },

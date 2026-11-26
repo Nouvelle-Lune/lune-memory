@@ -48,5 +48,6 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Stale branch listings.** Startup shows branch Working State only while the branch has a ref and a live worktree in the same clone. It remembers a verified primary checkout with an external Git directory. Dreaming also ignores stale worktree registrations when deciding whether a branch is merged or deleted.
 - **Complete startup memory link.** Show the link whenever the preview leaves out an eligible entry, including when the 10-entry limit is reached before either size limit.
 - **Dreaming agreement scope.** The Analyzer prompt distinguishes ongoing preferences from arrangements for the current task and asks for evidence of each prerequisite. The Organizer prompt directs the model to check scope and conditions against the cited events and use verified outcomes when updating working state.
+- **Graph preset label and table wrapping.** Shorten the Chinese all-active graph preset label to avoid two-line clipping inside compact preset buttons, add vertical padding on `.btn.small`, and prevent `overflow-wrap: anywhere` inside Runs and Branches tables from crushing columns or stretching rows vertically on long names and error messages.
 
 [Unreleased]: https://github.com/Nouvelle-Lune/lune-pi/commits/dev/packages/lune-memory

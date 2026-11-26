@@ -110,8 +110,11 @@ function runRow(run) {
         }),
     );
 
+    const projectLabel = run.kind === "global" ? t("allProjects") : projectName(run.projectId);
+    const warningsText = run.warnings?.length ? run.warnings.join(" · ") : "";
+
     const detail = [];
-    if (run.model) detail.push(h("code", {}, run.model));
+    if (run.model) detail.push(h("code", { title: run.model }, run.model));
     if (run.sessions?.length) {
         detail.push(h("span", {}, quantity("sessionsCount", run.sessions.length)));
     }
@@ -134,7 +137,7 @@ function runRow(run) {
             ),
             h("div", { class: "cell-sub" }, enumLabel("trigger", run.trigger)),
         ),
-        h("td", {}, run.kind === "global" ? t("allProjects") : projectName(run.projectId)),
+        h("td", { title: projectLabel }, projectLabel),
         h("td", { class: "nowrap" }, stamp(run.startedAt)),
         h("td", {}, statusBadge(run.status)),
         h(
@@ -147,9 +150,9 @@ function runRow(run) {
                     index ? [h("span", { class: "sep" }, "·"), node] : [node],
                 ),
             ),
-            run.error ? h("div", { class: "cell-error" }, run.error) : null,
-            run.warnings?.length
-                ? h("div", { class: "cell-warn" }, run.warnings.join(" · "))
+            run.error ? h("div", { class: "cell-error", title: run.error }, run.error) : null,
+            warningsText
+                ? h("div", { class: "cell-warn", title: warningsText }, warningsText)
                 : null,
         ),
         h("td", { class: "end" }, h("div", { class: "row-actions" }, inspectBtn, revert)),
@@ -256,7 +259,7 @@ export function renderRunsView() {
             },
             h(
                 "table",
-                { class: "table" },
+                { class: "table runs-table" },
                 h(
                     "thead",
                     {},
