@@ -19,7 +19,7 @@ import {
     toast,
 } from "../core/dom.js";
 import { count, enumLabel, quantity, shortId, t } from "../core/i18n.js";
-import { HARNESS_NAMES, navigateTo, state, UNASSIGNED } from "../core/state.js";
+import { HARNESS_NAMES, memoryTabForKind, navigateTo, state, UNASSIGNED } from "../core/state.js";
 
 let eventsSeq = 0;
 let renderHost = () => {};
@@ -268,10 +268,7 @@ function renderEventCard(event, citedBy, highlightSeq) {
                                   navigateTo("memory", {
                                       scope: item.scope,
                                       ...(item.projectId ? { project: item.projectId } : {}),
-                                      tab:
-                                          item.kind === "wiki" || item.kind === "index"
-                                              ? "wiki"
-                                              : "items",
+                                      tab: memoryTabForKind(item.kind),
                                       item: item.id,
                                   }),
                           },

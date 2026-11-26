@@ -2161,6 +2161,14 @@ body.has-savebar .toasts {
     justify-content: space-between;
 }
 
+.memory-filter-checks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    min-width: 0;
+}
+
 .memory-filter-row .input {
     min-height: 31px;
     padding: 4px 8px;
@@ -2216,6 +2224,32 @@ body.has-savebar .toasts {
 }
 
 .memory-item-card .badge.accent {
+    color: var(--text-strong);
+}
+
+.badge.layer-badge {
+    background: transparent;
+    letter-spacing: 0.04em;
+}
+
+.badge.layer-l2 {
+    border-color: var(--control-border);
+    color: var(--text-strong);
+}
+
+.badge.layer-l3 {
+    border-color: var(--border);
+    color: var(--faint);
+}
+
+.memory-item-card .badge.layer-badge {
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+}
+
+.memory-item-card .badge.layer-l2 {
+    border-color: var(--border-strong);
     color: var(--text-strong);
 }
 
@@ -2301,6 +2335,160 @@ body.has-savebar .toasts {
     border-radius: var(--radius-small);
     background: var(--graph-bg);
     overflow: hidden;
+}
+
+/* L2 empty state ---------------------------------------------------------------------------- */
+
+.l2-empty {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 1120px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 20px 24px 48px;
+}
+
+.l2-empty-banner h2 {
+    margin: 0 0 8px;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+}
+
+.l2-empty-banner p {
+    max-width: 72ch;
+    margin: 0;
+    line-height: 1.55;
+}
+
+.l2-empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.l2-empty-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+}
+
+.l2-empty-grid .card {
+    padding: 18px 20px;
+}
+
+.l2-empty-grid .card-head {
+    margin-bottom: 10px;
+}
+
+.l2-empty-grid .card-head h2 {
+    font-size: 13.5px;
+}
+
+.l2-empty-grid .chips {
+    margin-bottom: 0;
+}
+
+.l2-empty-chip {
+    cursor: pointer;
+    font: inherit;
+    font-size: 12.5px;
+    transition:
+        border-color 120ms ease,
+        color 120ms ease;
+}
+
+.l2-empty-chip:hover {
+    border-color: var(--control-border);
+    color: var(--text-strong);
+}
+
+.l2-empty-chip strong {
+    color: var(--text-strong);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.l2-empty-list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.l2-empty-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    padding: 7px 0;
+    font-size: 13px;
+}
+
+.l2-empty-list li + li {
+    border-top: 1px solid var(--border);
+}
+
+.l2-empty-list .inline-link,
+.l2-empty-list code {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.l2-empty-list .inline-link {
+    display: block;
+}
+
+.l2-empty-meta {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    color: var(--faint);
+    font-size: 11.5px;
+}
+
+.l2-empty-meta .badge {
+    padding: 0 4px;
+    border: 0;
+    background: transparent;
+    color: var(--faint);
+    font-size: 10.5px;
+}
+
+.l2-empty-meta .badge.accent {
+    color: var(--text-strong);
+}
+
+.l2-empty-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 0;
+    padding: 0;
+    border-bottom: 0;
+}
+
+.l2-empty-stats .stat:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+}
+
+.l2-empty-stats .stat-value {
+    font-size: 24px;
+}
+
+.l2-empty-grid .empty {
+    padding: 8px 0;
+    border-top: 0;
+    text-align: left;
 }
 
 /* L1 preview meters ------------------------------------------------------------------------ */
@@ -2786,6 +2974,23 @@ body.has-savebar .toasts {
     border-bottom: 1px solid var(--border);
 }
 
+.graph-notice-action {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+}
+
+.graph-notice-action span {
+    flex: 1 1 320px;
+    min-width: 0;
+}
+
+.graph-notice-action .btn {
+    flex: none;
+}
+
 .graph-body {
     display: flex;
     flex: 1 1 auto;
@@ -3005,6 +3210,7 @@ body.has-savebar .toasts {
 /* State diagnostics (#state) --------------------------------------------------------------- */
 
 .chips:has(+ .state-kind-grid),
+.chips:has(+ .state-layer-split),
 .chips:has(+ .table-wrap) {
     gap: 8px 18px;
     padding-bottom: 12px;
@@ -3020,6 +3226,8 @@ body.has-savebar .toasts {
 
 .chips:has(+ .state-kind-grid) .badge,
 .chips:has(+ .state-kind-grid) .chip,
+.chips:has(+ .state-layer-split) .badge,
+.chips:has(+ .state-layer-split) .chip,
 .state-sub-chips .badge,
 .state-sub-chips .chip,
 .chips:has(+ .table-wrap) .badge,
@@ -3034,6 +3242,7 @@ body.has-savebar .toasts {
 }
 
 .chips:has(+ .state-kind-grid) .chip strong,
+.chips:has(+ .state-layer-split) .chip strong,
 .state-sub-chips .chip strong,
 .chips:has(+ .table-wrap) .chip strong,
 .chips:has(+ .empty) .chip strong {
@@ -3071,6 +3280,44 @@ body.has-savebar .toasts {
     border-radius: 0;
     background: var(--surface);
     font-size: 12.5px;
+}
+
+.state-layer-split {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 12px;
+}
+
+.state-layer-title {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 8px;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.state-layer-title .mono {
+    font-size: 11px;
+    letter-spacing: 0;
+}
+
+.state-layer .state-kind-grid {
+    margin-bottom: 0;
+}
+
+.state-layer-l2 .state-kind-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.state-layer-l3 .state-kind-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .state-kind-cell strong {
@@ -3265,7 +3512,8 @@ body.has-savebar .toasts {
         border-top: 1px solid var(--border);
     }
 
-    .state-kind-grid {
+    .state-kind-grid,
+    .state-layer-l3 .state-kind-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 

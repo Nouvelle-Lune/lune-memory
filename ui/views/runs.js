@@ -18,7 +18,7 @@ import {
     toast,
 } from "../core/dom.js";
 import { duration, enumLabel, quantity, t, usageText } from "../core/i18n.js";
-import { navigateTo, state } from "../core/state.js";
+import { memoryTabForKind, navigateTo, state } from "../core/state.js";
 
 let runSeq = 0;
 let renderHost = () => {};
@@ -220,10 +220,7 @@ function renderRunChangesPanel() {
                                               ...(target.projectId
                                                   ? { project: target.projectId }
                                                   : {}),
-                                              tab:
-                                                  target.kind === "wiki" || target.kind === "index"
-                                                      ? "wiki"
-                                                      : "items",
+                                              tab: memoryTabForKind(target.kind),
                                               item: entry.itemId,
                                           });
                                       },

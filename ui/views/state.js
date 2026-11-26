@@ -21,8 +21,9 @@ import { count, enumLabel, generationName, quantity, shortId, t } from "../core/
 import {
     activeProjects,
     HARNESS_NAMES,
-    ITEM_KINDS,
     ITEM_STATUSES,
+    L2_KINDS,
+    L3_KINDS,
     navigateTo,
     state,
 } from "../core/state.js";
@@ -94,6 +95,32 @@ export async function loadDiagnostics({ live = true } = {}) {
     }
 }
 
+function renderLayerKinds(layer, title, kinds, byKind) {
+    const total = kinds.reduce((sum, kind) => sum + (byKind[kind] ?? 0), 0);
+    return h(
+        "div",
+        { class: `state-layer state-layer-${layer}` },
+        h(
+            "h3",
+            { class: "state-layer-title" },
+            title,
+            h("span", { class: "mono muted" }, count(total)),
+        ),
+        h(
+            "div",
+            { class: "state-kind-grid" },
+            kinds.map((kind) =>
+                h(
+                    "div",
+                    { class: "state-kind-cell" },
+                    h("span", { class: "muted small" }, enumLabel("kindLabel", kind)),
+                    h("strong", { class: "mono" }, count(byKind[kind] ?? 0)),
+                ),
+            ),
+        ),
+    );
+}
+
 function renderItemsMatrix(items) {
     const byStatus = items?.byStatus ?? {};
     const byKind = items?.byKind ?? {};
@@ -117,15 +144,9 @@ function renderItemsMatrix(items) {
         ),
         h(
             "div",
-            { class: "state-kind-grid" },
-            ITEM_KINDS.map((kind) =>
-                h(
-                    "div",
-                    { class: "state-kind-cell" },
-                    h("span", { class: "muted small" }, enumLabel("kindLabel", kind)),
-                    h("strong", { class: "mono" }, count(byKind[kind] ?? 0)),
-                ),
-            ),
+            { class: "state-layer-split" },
+            renderLayerKinds("l2", t("stateLayerL2"), L2_KINDS, byKind),
+            renderLayerKinds("l3", t("stateLayerL3"), L3_KINDS, byKind),
         ),
         h(
             "div",

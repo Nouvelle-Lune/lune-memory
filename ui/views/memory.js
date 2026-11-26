@@ -13,16 +13,20 @@ import {
     h,
     itemStatusBadge,
     kindBadge,
+    layerBadge,
     loading,
     stamp,
+    stat,
     trustBadge,
 } from "../core/dom.js";
 import { count, enumLabel, quantity, t } from "../core/i18n.js";
 import {
     activeProjects,
     defaultProjectId,
-    ITEM_KINDS,
     ITEM_TRUSTS,
+    L2_KINDS,
+    L3_KINDS,
+    memoryTabForKind,
     navigateTo,
     state,
 } from "../core/state.js";
@@ -33,6 +37,8 @@ let listSeq = 0;
 let detailSeq = 0;
 let localGraphSeq = 0;
 let l1Seq = 0;
+let layersSeq = 0;
+let overviewSeq = 0;
 let searchDebounceTimer = null;
 let renderHost = () => {};
 
@@ -80,19 +86,102 @@ export function syncMemoryFromParams(params) {
     if (scope === "project" || scope === "global") m.scope = scope;
     const project = params.get("project");
     if (project) {
+        // A different project gets its own default tab from its layer counts.
+        if (project !== m.projectId) m.tabChosen = false;
         m.scope = "project";
         m.projectId = project;
     } else if (m.scope === "project" && !m.projectId) {
         m.projectId = defaultProjectId();
     }
-    const tab = params.get("tab");
-    if (tab === "l1" || tab === "wiki" || tab === "items") m.tab = tab;
+    const rawTab = params.get("tab");
+    const tab = rawTab === "l3" ? "items" : rawTab;
+    if (tab === "l1" || tab === "wiki" || tab === "items") {
+        m.tab = tab;
+        m.tabChosen = true;
+    }
     const branch = params.get("branch");
     if (branch !== null) m.l1Branch = branch;
     const item = params.get("item");
     if (item) {
         m.selectedId = item;
         if (m.tab === "l1") m.tab = "items";
+        // Without a tab in the link, the layer of the item picks the tab.
+        if (!tab) m.tabChosen = false;
+    }
+}
+
+// L2 holds the synthesized index and wiki pages. L3 holds the other items.
+function currentLayerCounts() {
+    const m = state.memory;
+    const layers = m.layers;
+    return m.scope === "project" &&
+        layers.projectId === m.projectId &&
+        !layers.error &&
+        layers.l2 !== null
+        ? layers
+        : null;
+}
+
+function showsL2EmptyState() {
+    const m = state.memory;
+    return m.scope === "project" && m.tab === "wiki" && currentLayerCounts()?.l2 === 0;
+}
+
+export async function loadLayerCounts() {
+    const m = state.memory;
+    const projectId = m.projectId;
+    if (m.scope !== "project" || !projectId) return;
+    const seq = ++layersSeq;
+    m.layers = { ...m.layers, loading: true, error: null };
+    try {
+        const snapshot = await api(
+            "GET",
+            `/api/memory/state${queryString({ project: projectId, live: 0 })}`,
+        );
+        if (seq !== layersSeq) return;
+        const byKind = snapshot.items?.byKind ?? {};
+        const sum = (kinds) => kinds.reduce((n, kind) => n + Number(byKind[kind] ?? 0), 0);
+        m.layers = {
+            projectId,
+            l2: sum(L2_KINDS),
+            l3: sum(L3_KINDS),
+            snapshot,
+            loading: false,
+            error: null,
+        };
+    } catch (error) {
+        if (seq !== layersSeq) return;
+        m.layers = { ...m.layers, projectId, loading: false, error };
+    } finally {
+        if (seq === layersSeq && state.section === "memory") renderHost();
+    }
+}
+
+async function loadL2Overview() {
+    const m = state.memory;
+    const projectId = m.projectId;
+    const seq = ++overviewSeq;
+    m.l2Overview = { ...m.l2Overview, loading: true, error: null };
+    const base = {
+        scope: "project",
+        project: projectId,
+        status: ["active", "provisional", "source-missing"],
+    };
+    const fetchItems = async (params) =>
+        (await api("GET", `/api/memory/items${queryString({ ...base, ...params })}`)).items ?? [];
+    try {
+        const [hubs, workingStates, recent] = await Promise.all([
+            fetchItems({ kind: L3_KINDS, sort: "links", limit: 10 }),
+            fetchItems({ kind: "working_state", sort: "updated", limit: 5 }),
+            fetchItems({ kind: L3_KINDS, sort: "updated", limit: 6 }),
+        ]);
+        if (seq !== overviewSeq) return;
+        m.l2Overview = { projectId, hubs, workingStates, recent, loading: false, error: null };
+    } catch (error) {
+        if (seq !== overviewSeq) return;
+        m.l2Overview = { ...m.l2Overview, projectId, loading: false, error };
+    } finally {
+        if (seq === overviewSeq && state.section === "memory") renderHost();
     }
 }
 
@@ -101,14 +190,44 @@ export async function loadMemoryWorkspace() {
     if (m.scope === "project" && !m.projectId) {
         m.projectId = defaultProjectId();
     }
-    if (m.tab === "l1") {
-        await loadL1Preview();
-    } else {
-        await loadMemoryItems();
+    if (m.scope !== "project" && m.tab === "wiki") m.tab = "items";
+    const layers = m.scope === "project" ? loadLayerCounts() : Promise.resolve();
+    let detailLoaded = false;
+    if (m.scope === "project" && !m.tabChosen && m.tab !== "l1") {
+        // Pick the default tab once per project: the layer of a linked item, else L2 when it
+        // has pages, else L3 when it has items.
+        const before = m.tab;
+        m.loadingList = true;
+        if (state.section === "memory") renderHost();
         if (m.selectedId) {
             await loadMemoryItemDetail(m.selectedId);
+            detailLoaded = true;
+            const kind = m.detail?.item?.kind;
+            if (kind) {
+                m.tab = memoryTabForKind(kind);
+                m.tabChosen = true;
+            }
         }
+        if (!m.tabChosen) {
+            await layers;
+            const counts = currentLayerCounts();
+            if (counts) {
+                m.tab = counts.l2 > 0 || counts.l3 === 0 ? "wiki" : "items";
+                m.tabChosen = true;
+            }
+        }
+        if (m.tab !== before) m.offset = 0;
     }
+    if (m.tab === "l1") {
+        await Promise.all([loadL1Preview(), layers]);
+        return;
+    }
+    await loadMemoryItems();
+    if (m.selectedId && !(detailLoaded && m.detail?.item?.id === m.selectedId)) {
+        await loadMemoryItemDetail(m.selectedId);
+    }
+    await layers;
+    if (showsL2EmptyState()) await loadL2Overview();
 }
 
 export async function loadL1Preview() {
@@ -147,7 +266,13 @@ export async function loadMemoryItems({ inPlace = false } = {}) {
     }
     try {
         const kinds =
-            m.tab === "wiki" ? ["index", "wiki"] : m.kinds.size > 0 ? [...m.kinds] : undefined;
+            m.tab === "wiki"
+                ? L2_KINDS
+                : m.kinds.size > 0
+                  ? [...m.kinds]
+                  : m.scope !== "project" || m.includeL2
+                    ? undefined
+                    : L3_KINDS;
         const statuses =
             m.statuses.size > 0 ? [...m.statuses] : ["active", "provisional", "source-missing"];
         const qs = queryString({
@@ -164,7 +289,15 @@ export async function loadMemoryItems({ inPlace = false } = {}) {
         });
         const page = await api("GET", `/api/memory/items${qs}`);
         if (seq !== listSeq) return;
-        m.items = page.items ?? [];
+        const items = page.items ?? [];
+        // The Project Index leads the L2 list.
+        m.items =
+            m.tab === "wiki"
+                ? [
+                      ...items.filter((item) => item.kind === "index"),
+                      ...items.filter((item) => item.kind !== "index"),
+                  ]
+                : items;
         m.total = Number(page.total ?? m.items.length);
         // Auto-select first item when nothing is selected yet.
         if (!m.selectedId && m.items.length > 0) {
@@ -434,7 +567,12 @@ function renderL1Tab() {
                                             type: "button",
                                             class: "inline-link",
                                             onclick: () => {
-                                                m.tab = "items";
+                                                m.tab =
+                                                    entry.scope === "project"
+                                                        ? memoryTabForKind(entry.kind)
+                                                        : "items";
+                                                m.tabChosen = true;
+                                                m.offset = 0;
                                                 m.scope = entry.scope;
                                                 m.selectedId = entry.itemId;
                                                 quietly(loadMemoryItems());
@@ -493,6 +631,7 @@ function renderMemoryListContent() {
                 h(
                     "div",
                     { class: "memory-item-top" },
+                    m.tab === "items" && m.includeL2 ? layerBadge(item.kind) : null,
                     kindBadge(item.kind),
                     item.status !== "active" ? itemStatusBadge(item.status) : null,
                     item.branch ? badge(item.branch, "outline") : null,
@@ -587,6 +726,8 @@ function renderItemListPane() {
     const m = state.memory;
     const isWikiTab = m.tab === "wiki";
     const includeRetired = m.statuses.has("retired");
+    // Global memory holds no L2 pages, so the L2 toggle is for project L3 lists only.
+    const showsL2Toggle = !isWikiTab && m.scope === "project";
 
     const filters = h(
         "div",
@@ -621,7 +762,7 @@ function renderItemListPane() {
                           },
                       },
                       h("option", { value: "", selected: m.kinds.size === 0 }, t("allKinds")),
-                      ITEM_KINDS.map((kind) =>
+                      [...L3_KINDS, ...(showsL2Toggle && m.includeL2 ? L2_KINDS : [])].map((kind) =>
                           h(
                               "option",
                               { value: kind, selected: m.kinds.has(kind) },
@@ -673,19 +814,44 @@ function renderItemListPane() {
             "div",
             { class: "memory-filter-row between" },
             h(
-                "label",
-                { class: "check small" },
-                h("input", {
-                    type: "checkbox",
-                    checked: includeRetired,
-                    onchange: (event) => {
-                        if (event.target.checked) m.statuses.add("retired");
-                        else m.statuses.delete("retired");
-                        m.offset = 0;
-                        quietly(loadMemoryItems({ inPlace: true }));
-                    },
-                }),
-                t("includeRetired"),
+                "div",
+                { class: "memory-filter-checks" },
+                h(
+                    "label",
+                    { class: "check small" },
+                    h("input", {
+                        type: "checkbox",
+                        checked: includeRetired,
+                        onchange: (event) => {
+                            if (event.target.checked) m.statuses.add("retired");
+                            else m.statuses.delete("retired");
+                            m.offset = 0;
+                            quietly(loadMemoryItems({ inPlace: true }));
+                        },
+                    }),
+                    t("includeRetired"),
+                ),
+                showsL2Toggle
+                    ? h(
+                          "label",
+                          { class: "check small", title: t("includeL2PagesHint") },
+                          h("input", {
+                              type: "checkbox",
+                              checked: m.includeL2,
+                              onchange: (event) => {
+                                  m.includeL2 = event.target.checked;
+                                  if (!m.includeL2) {
+                                      for (const kind of L2_KINDS) m.kinds.delete(kind);
+                                  }
+                                  m.offset = 0;
+                                  // The kind select and the layer badges depend on the toggle.
+                                  renderHost();
+                                  quietly(loadMemoryItems({ inPlace: true }));
+                              },
+                          }),
+                          t("includeL2Pages"),
+                      )
+                    : null,
             ),
             h(
                 "span",
@@ -755,6 +921,186 @@ function renderLocalGraphSidebar() {
     );
 }
 
+// Opens the L3 list, optionally filtered to one kind or with one item selected.
+function openL3({ kind, itemId } = {}) {
+    const m = state.memory;
+    m.tab = "items";
+    m.tabChosen = true;
+    m.kinds = kind ? new Set([kind]) : new Set();
+    m.includeL2 = false;
+    m.offset = 0;
+    cancelMemorySearchDebounce();
+    resetMemoryDetail();
+    if (itemId) m.selectedId = itemId;
+    renderHost();
+    quietly(loadMemoryWorkspace());
+}
+
+function l2EmptyItemList(items) {
+    if (!items.length) return empty(t("l2EmptyNone"));
+    return h(
+        "ul",
+        { class: "l2-empty-list" },
+        items.map((item) =>
+            h(
+                "li",
+                {},
+                h(
+                    "button",
+                    {
+                        type: "button",
+                        class: "inline-link",
+                        title: item.title,
+                        onclick: () => openL3({ itemId: item.id }),
+                    },
+                    item.title,
+                ),
+                h(
+                    "span",
+                    { class: "l2-empty-meta" },
+                    kindBadge(item.kind),
+                    item.branch ? badge(item.branch, "outline") : null,
+                    stamp(item.updatedAt),
+                ),
+            ),
+        ),
+    );
+}
+
+// The L2 tab of a project with no Project Index and no Topic Wiki pages: explain the gap
+// and give an overview of the L3 items so the tab is still useful.
+function renderL2EmptyState() {
+    const m = state.memory;
+    const counts = currentLayerCounts();
+    const snapshot = counts?.snapshot ?? {};
+    const byKind = snapshot.items?.byKind ?? {};
+    const pipeline = snapshot.pipeline ?? {};
+    const l3 = counts?.l3 ?? 0;
+    const overview = m.l2Overview.projectId === m.projectId ? m.l2Overview : null;
+    const overviewBody = (pick) =>
+        overview?.error
+            ? h("div", { class: "notice danger" }, errorText(overview.error))
+            : !overview || overview.loading
+              ? loading()
+              : l2EmptyItemList(pick(overview));
+
+    const banner = h(
+        "section",
+        { class: "card l2-empty-banner" },
+        h("h2", {}, t("l2EmptyTitle")),
+        h(
+            "p",
+            { class: "muted" },
+            l3 > 0
+                ? t("l2EmptyBody", {
+                      items: count(l3),
+                      sessions: count(pipeline.totalSessions ?? 0),
+                  })
+                : t("l2EmptyNoItems"),
+        ),
+        l3 > 0
+            ? h(
+                  "div",
+                  { class: "l2-empty-actions" },
+                  h(
+                      "button",
+                      { type: "button", class: "btn small primary", onclick: () => openL3() },
+                      t("l2EmptyBrowse", { n: count(l3) }),
+                  ),
+              )
+            : null,
+    );
+
+    if (l3 === 0) return h("div", { class: "l2-empty" }, banner);
+
+    const kindChips = h(
+        "div",
+        { class: "chips" },
+        L3_KINDS.filter((kind) => Number(byKind[kind] ?? 0) > 0).map((kind) =>
+            h(
+                "button",
+                {
+                    type: "button",
+                    class: "chip l2-empty-chip",
+                    onclick: () => openL3({ kind }),
+                },
+                enumLabel("kindLabel", kind),
+                " ",
+                h("strong", {}, count(byKind[kind])),
+            ),
+        ),
+    );
+
+    const openBranches = (snapshot.branches ?? []).filter((branch) => branch.status === "open");
+    const branchList = openBranches.length
+        ? h(
+              "ul",
+              { class: "l2-empty-list" },
+              openBranches.map((branch) =>
+                  h(
+                      "li",
+                      {},
+                      h("code", { title: branch.name }, branch.name),
+                      h(
+                          "span",
+                          { class: "l2-empty-meta" },
+                          branch.checkedOut ? badge(t("branchCheckedOut"), "accent") : null,
+                          h(
+                              "span",
+                              { class: "muted small" },
+                              quantity("itemsCount", Number(branch.activeItems ?? 0)),
+                          ),
+                      ),
+                  ),
+              ),
+          )
+        : empty(t("l2EmptyNoBranches"));
+
+    const pipelineStats = h(
+        "div",
+        { class: "stats l2-empty-stats" },
+        stat(
+            t("l2EmptyProcessed"),
+            `${count(pipeline.processedSessions ?? 0)} / ${count(pipeline.totalSessions ?? 0)}`,
+        ),
+        stat(
+            t("queueState.eligible"),
+            count(pipeline.eligible ?? 0),
+            t("idleCount", { n: count(pipeline.waitingIdle ?? 0) }),
+        ),
+        stat(t("l2EmptyDeferred"), count(pipeline.deferred ?? 0)),
+        stat(enumLabel("queueState", "review_needed"), count(pipeline.reviewNeeded ?? 0)),
+    );
+
+    return h(
+        "div",
+        { class: "l2-empty" },
+        banner,
+        h(
+            "div",
+            { class: "l2-empty-grid" },
+            card(t("l2EmptyKinds"), null, kindChips),
+            card(
+                t("l2EmptyWorkingState"),
+                null,
+                overviewBody((o) => o.workingStates),
+            ),
+            card(
+                t("l2EmptyHubs"),
+                null,
+                overviewBody((o) => o.hubs),
+            ),
+            card(
+                t("l2EmptyRecent"),
+                null,
+                overviewBody((o) => o.recent),
+            ),
+            card(t("l2EmptyBranches"), null, branchList),
+            card(t("statePipeline"), null, pipelineStats),
+        ),
+    );
+}
+
 export function renderMemoryView() {
     const m = state.memory;
     const projects = activeProjects();
@@ -795,6 +1141,8 @@ export function renderMemoryView() {
                           resetMemoryDetail();
                           m.l1Branch = "";
                           m.offset = 0;
+                          // A new project picks its own first tab from its layer counts.
+                          m.tabChosen = false;
                           renderHost();
                           quietly(loadMemoryWorkspace());
                       },
@@ -811,28 +1159,42 @@ export function renderMemoryView() {
               )
             : null;
 
+    const counts = currentLayerCounts();
     const tabs = h(
         "div",
         { class: "segmented" },
         [
-            ["l1", "tabL1"],
-            ...(m.scope === "project" ? [["wiki", "tabWiki"]] : []),
-            ["items", "tabItems"],
-        ].map(([tabId, labelKey]) =>
+            ["l1", t("tabL1")],
+            ...(m.scope === "project"
+                ? [["wiki", counts ? t("tabWikiCount", { n: count(counts.l2) }) : t("tabWiki")]]
+                : []),
+            [
+                "items",
+                m.scope !== "project"
+                    ? t("tabL3Global")
+                    : counts
+                      ? t("tabL3Count", { n: count(counts.l3) })
+                      : t("tabItems"),
+            ],
+        ].map(([tabId, label]) =>
             h(
                 "button",
                 {
                     type: "button",
                     class: `seg-btn${m.tab === tabId ? " active" : ""}`,
                     onclick: () => {
+                        if (m.tab === tabId) return;
                         m.tab = tabId;
+                        m.tabChosen = true;
                         m.offset = 0;
                         cancelMemorySearchDebounce();
+                        // An item of one layer is not listed on the other layer's tab.
+                        resetMemoryDetail();
                         renderHost();
                         quietly(loadMemoryWorkspace());
                     },
                 },
-                t(labelKey),
+                label,
             ),
         ),
     );
@@ -867,6 +1229,11 @@ export function renderMemoryView() {
     if (m.tab === "l1") {
         cleanupMemoryView();
         return h("div", { class: "memory-workspace single" }, topbar, renderL1Tab());
+    }
+
+    if (showsL2EmptyState()) {
+        cleanupMemoryView();
+        return h("div", { class: "memory-workspace single" }, topbar, renderL2EmptyState());
     }
 
     const readerPane = h(
