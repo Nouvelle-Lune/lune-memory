@@ -29,6 +29,7 @@ import { checkedOutBranches } from "../projects/git.ts";
 import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
 import { fullL1View, l1Entries, type FullL1View, type L1Result } from "./l1.ts";
+import { buildScopeLinkLookup, itemLinkTarget, rewriteWikiLinks } from "./links.ts";
 import { isShown, itemFileName, itemFolder, itemIndexAlias, SHOWN_STATUSES } from "./view-items.ts";
 
 export { itemFileName } from "./view-items.ts";
@@ -91,29 +92,8 @@ function yamlValue(value: string | null): string {
     return /^[A-Za-z0-9._:/@+-]+$/u.test(value) ? value : JSON.stringify(value);
 }
 
-/** Link target of an item, relative to the scope root, without `.md`. */
-function linkTarget(item: Item): string {
-    const folder = itemFolder(item);
-    return folder ? `${folder}/${itemFileName(item)}` : "index";
-}
-
 function itemLink(item: Item): string {
-    return `[[${linkTarget(item)}|${itemIndexAlias(item)}]]`;
-}
-
-/**
- * Rewrite `[[Title]]` and `[[Title|alias]]` in a body to the page of the item with that title in
- * the same scope. Other links stay as they are.
- */
-function rewriteLinks(body: string, titles: Map<string, Item>): string {
-    return body.replace(
-        /\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]*))?\]\]/gu,
-        (match, target: string, anchor: string | undefined, alias: string | undefined) => {
-            const item = titles.get(target.trim().toLowerCase());
-            if (!item) return match;
-            return `[[${linkTarget(item)}${anchor ?? ""}|${alias ?? target.trim()}]]`;
-        },
-    );
+    return `[[${itemLinkTarget(item)}|${itemIndexAlias(item)}]]`;
 }
 
 interface ScopeContext {
@@ -172,7 +152,7 @@ function renderItemPage(ctx: ScopeContext, item: Item): string {
     if (item.status === "source-missing") {
         lines.push("The sources of this item are gone. Check it before you rely on it.", "");
     }
-    lines.push(rewriteLinks(item.body.trim(), ctx.titles), "");
+    lines.push(rewriteWikiLinks(item.body.trim(), ctx.titles), "");
     if (item.sources.length) {
         lines.push("## Sources", "", ...item.sources.map((source) => sourceLine(ctx, source)), "");
     }
@@ -237,7 +217,7 @@ function renderProjectIndex(
     const index = active.filter((item) => item.kind === "index");
     lines.push("## Overview", "");
     if (index.length) {
-        for (const item of index) lines.push(rewriteLinks(item.body.trim(), ctx.titles), "");
+        for (const item of index) lines.push(rewriteWikiLinks(item.body.trim(), ctx.titles), "");
     } else {
         lines.push("No Project Index yet. The next Dreaming pass writes it.", "");
     }
@@ -383,14 +363,7 @@ function scopeContext(
     projectId: string | null,
     items: Item[],
 ): ScopeContext {
-    const titles = new Map<string, Item>();
-    const byId = new Map<string, Item>();
-    for (const item of items.filter(isShown)) {
-        byId.set(item.id, item);
-        if (item.kind === "index") continue;
-        const key = item.title.trim().toLowerCase();
-        if (!titles.has(key)) titles.set(key, item);
-    }
+    const { byTitle: titles, byId } = buildScopeLinkLookup(items);
     return { store, paths, projectId, titles, byId };
 }
 

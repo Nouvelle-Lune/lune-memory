@@ -1,18 +1,24 @@
 import { join } from "node:path";
 
 import { globalViewPaths, projectViewPaths, type MemoryPaths } from "../core/paths.ts";
-import { MEMORY_CONTEXT_TAG, type Item } from "../core/types.ts";
+import {
+    MEMORY_CONTEXT_TAG,
+    type Item,
+    type ItemKind,
+    type ItemScope,
+    type Trust,
+} from "../core/types.ts";
 import { byteLength, firstSentence, lineCount, safeSegment } from "../core/util.ts";
 import { projectGitRoots } from "../dreaming/branches.ts";
 import { checkedOutBranches, gitCommonDirectory, type RepoInfo } from "../projects/git.ts";
 import type { ProjectResolver } from "../projects/resolver.ts";
 import type { Store } from "../store/db.ts";
-import { getProject, listItems } from "../store/rows.ts";
+import { getProject, listItems, liveProjectId } from "../store/rows.ts";
 import { itemIndexAlias, itemViewPath } from "./view-items.ts";
 
 export const L1_MAX_LINES = 200;
 export const L1_MAX_BYTES = 25 * 1024;
-const RECENT_LIMIT = 10;
+export const RECENT_LIMIT = 10;
 
 export interface L1Target {
     projectId: string | null;
@@ -45,9 +51,39 @@ interface BuiltL1 extends L1Result {
     fullView?: FullL1View;
 }
 
+export interface L1PreviewOptions {
+    projectId?: string | null;
+    branch?: string | null;
+    live?: boolean;
+}
+
+export interface L1PreviewEntry {
+    itemId: string;
+    title: string;
+    scope: ItemScope;
+    kind: ItemKind;
+    branch: string | null;
+    trust: Trust;
+    updatedAt: string;
+    description: string;
+    includedInPreview: boolean;
+    exceptionOf: Array<{ id: string; title: string }>;
+}
+
+export interface L1Preview extends L1Result {
+    liveBranches: string[];
+    maxLines: number;
+    maxBytes: number;
+    previewLimit: number;
+    totalEntries: number;
+    includedEntries: number;
+    entries: L1PreviewEntry[];
+}
+
 interface L1Entry {
     item: Item;
     description: string;
+    exceptionOf: L1PreviewEntry["exceptionOf"];
 }
 
 function oneLine(text: string): string {
@@ -63,16 +99,20 @@ function link(label: string, path: string): string {
     return `[${markdownTitle(label)}](<${target}>)`;
 }
 
-function entryDescription(item: Item, globals: ReadonlyMap<string, Item>): string {
+function entryFor(item: Item, globals: ReadonlyMap<string, Item>): L1Entry {
     const sentence = firstSentence(item.body);
-    if (item.scope !== "project" || item.kind !== "preference") return sentence;
-    const exceptions = item.sources.flatMap((source) => {
-        const preference = source.kind === "item" ? globals.get(source.itemId) : undefined;
-        return preference ? [oneLine(preference.title)] : [];
-    });
-    return exceptions.length
-        ? `${sentence}\n  Exception in this project to the global preference: ${exceptions.join(", ")}.`
+    const exceptionOf =
+        item.scope === "project" && item.kind === "preference"
+            ? item.sources.flatMap((source) => {
+                  const preference =
+                      source.kind === "item" ? globals.get(source.itemId) : undefined;
+                  return preference ? [{ id: preference.id, title: preference.title }] : [];
+              })
+            : [];
+    const description = exceptionOf.length
+        ? `${sentence}\n  Exception in this project to the global preference: ${exceptionOf.map((pref) => oneLine(pref.title)).join(", ")}.`
         : sentence;
+    return { item, description, exceptionOf };
 }
 
 function linkedEntry(paths: MemoryPaths, { item, description }: L1Entry): string {
@@ -140,7 +180,7 @@ export function l1Entries(
         ...globalPreferences.sort(newestFirst),
         ...projectPreferences.sort(newestFirst),
         ...workingStates.sort(newestFirst),
-    ].map((item) => ({ item, description: entryDescription(item, globals) }));
+    ].map((item) => entryFor(item, globals));
 }
 
 function guidance(
@@ -205,23 +245,12 @@ function fits(text: string): boolean {
     return lineCount(text) <= L1_MAX_LINES && byteLength(text) <= L1_MAX_BYTES;
 }
 
-export function buildL1(
+function loadL1Entries(
     store: Store,
-    paths: MemoryPaths,
-    target: L1Target,
-    options: L1Options = {},
-): BuiltL1 {
-    const projectId = target.projectId ? (getProject(store, target.projectId)?.id ?? null) : null;
-    const roots = projectId ? projectGitRoots(store, projectId) : [];
-    const { repo } = target;
-    const currentCheckout = repo && gitCommonDirectory(repo.root) === repo.commonDir;
-    if (projectId && repo && currentCheckout && !roots.includes(repo.root))
-        roots.unshift(repo.root);
-    const liveBranches = checkedOutBranches(roots);
-    const branch =
-        (!repo || currentCheckout) && target.branch && liveBranches.has(target.branch)
-            ? target.branch
-            : null;
+    projectId: string | null,
+    liveBranches: ReadonlySet<string>,
+    projectWide: boolean,
+): L1Entry[] {
     const globals = new Map(
         listItems(store, { scope: "global", kind: ["preference"], status: ["active"] }).map(
             (item) => [item.id, item],
@@ -235,13 +264,18 @@ export function buildL1(
               status: ["active"],
           })
         : [];
-    const entries = l1Entries(globals, projectItems, liveBranches, branch === null);
+    return l1Entries(globals, projectItems, liveBranches, projectWide);
+}
+
+function fitL1(
+    paths: MemoryPaths,
+    projectId: string | null,
+    branch: string | null,
+    entries: readonly L1Entry[],
+    sessionId?: string | null,
+): { preview: L1Result; fullView: FullL1View | undefined; includedEntries: number } {
     const preview = entryBlocks(previewEntries(entries));
-    const header = guidance(
-        paths,
-        projectId,
-        options.announceSession === false ? null : options.sessionId,
-    );
+    const header = guidance(paths, projectId, sessionId);
     const overBudget = !fits(renderL1([...header, ...preview]));
     const fullView =
         overBudget || entries.length > RECENT_LIMIT
@@ -259,13 +293,87 @@ export function buildL1(
     }
     if (!fits(text)) throw new Error("The full startup memory path exceeds the startup budget");
     return {
-        text,
-        lines: lineCount(text),
-        bytes: byteLength(text),
-        overBudget,
+        preview: {
+            text,
+            lines: lineCount(text),
+            bytes: byteLength(text),
+            overBudget,
+            projectId,
+            branch,
+        },
+        fullView,
+        includedEntries: Math.max(0, blocks.length - header.length),
+    };
+}
+
+export function buildL1(
+    store: Store,
+    paths: MemoryPaths,
+    target: L1Target,
+    options: L1Options = {},
+): BuiltL1 {
+    const projectId = target.projectId ? (getProject(store, target.projectId)?.id ?? null) : null;
+    const roots = projectId ? projectGitRoots(store, projectId) : [];
+    const { repo } = target;
+    const currentCheckout = repo && gitCommonDirectory(repo.root) === repo.commonDir;
+    if (projectId && repo && currentCheckout && !roots.includes(repo.root))
+        roots.unshift(repo.root);
+    const liveBranches = checkedOutBranches(roots);
+    const branch =
+        (!repo || currentCheckout) && target.branch && liveBranches.has(target.branch)
+            ? target.branch
+            : null;
+    const entries = loadL1Entries(store, projectId, liveBranches, branch === null);
+    const { preview, fullView } = fitL1(
+        paths,
         projectId,
         branch,
-        ...(fullView ? { fullView } : {}),
+        entries,
+        options.announceSession === false ? null : options.sessionId,
+    );
+    return { ...preview, ...(fullView ? { fullView } : {}) };
+}
+
+export function previewL1(
+    store: Store,
+    paths: MemoryPaths,
+    options: L1PreviewOptions = {},
+): L1Preview {
+    const projectId = options.projectId
+        ? (getProject(store, liveProjectId(store, options.projectId))?.id ?? null)
+        : null;
+    const branch = (projectId && options.branch) || null;
+    let liveBranches = new Set<string>();
+    if (projectId && options.live !== false) {
+        try {
+            liveBranches = checkedOutBranches(projectGitRoots(store, projectId));
+        } catch {
+            // A checkout can disappear while Git inspects the project.
+        }
+    }
+    const branches = branch ? new Set([...liveBranches, branch]) : liveBranches;
+    const entries = loadL1Entries(store, projectId, branches, branch === null);
+    const { preview, includedEntries } = fitL1(paths, projectId, branch, entries);
+    return {
+        ...preview,
+        liveBranches: [...liveBranches].sort(),
+        maxLines: L1_MAX_LINES,
+        maxBytes: L1_MAX_BYTES,
+        previewLimit: RECENT_LIMIT,
+        totalEntries: entries.length,
+        includedEntries,
+        entries: entries.map(({ item, description, exceptionOf }, index) => ({
+            itemId: item.id,
+            title: item.title,
+            scope: item.scope,
+            kind: item.kind,
+            branch: item.branch,
+            trust: item.trust,
+            updatedAt: item.updatedAt,
+            description,
+            includedInPreview: index < includedEntries,
+            exceptionOf,
+        })),
     };
 }
 

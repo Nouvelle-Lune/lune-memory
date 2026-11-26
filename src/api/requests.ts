@@ -7,8 +7,12 @@ import {
     type SourceRef,
     type Trust,
 } from "../core/types.ts";
+import type { MemoryGraphOptions } from "../memory/graph.ts";
+import type { MemoryItemsQuery, SessionEventsOptions } from "../memory/inspect.ts";
+import type { L1PreviewOptions } from "../memory/l1.ts";
 import type { NoteInput } from "../memory/notes.ts";
 import type { SearchOptions } from "../memory/search.ts";
+import { SHOWN_STATUSES } from "../memory/view-items.ts";
 import type { DreamRequest, ProviderInput } from "../service.ts";
 
 /** An invalid request. The daemon answers with the status. */
@@ -264,4 +268,110 @@ export function parseHarnessList(body: Body): Harness[] | undefined {
         if (!isHarness(entry)) throw new RequestError(`Unknown harness: ${entry}`);
     }
     return list as Harness[];
+}
+
+const ITEM_KINDS: readonly ItemKind[] = [...NOTE_KINDS, "working_state", "wiki", "index"];
+const ITEM_STATUSES = [...SHOWN_STATUSES, "retired"] as const;
+
+function queryString(value: unknown, key: string): string | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value !== "string") throw new RequestError(`${key} must be a single string`);
+    return value;
+}
+
+export function queryInteger(value: unknown, key: string): number | undefined {
+    const raw = queryString(value, key);
+    if (raw === undefined) return undefined;
+    const parsed = Number(raw);
+    if (!/^-?\d+$/u.test(raw) || !Number.isSafeInteger(parsed)) {
+        throw new RequestError(`${key} must be an integer`);
+    }
+    return parsed;
+}
+
+function queryBoolean(value: unknown, key: string): boolean | undefined {
+    const raw = queryString(value, key);
+    switch (raw) {
+        case undefined:
+            return undefined;
+        case "1":
+        case "true":
+            return true;
+        case "0":
+        case "false":
+            return false;
+        default:
+            throw new RequestError(`${key} must be 1, true, 0 or false`);
+    }
+}
+
+function queryChoice<T extends string>(
+    value: unknown,
+    key: string,
+    allowed: readonly T[],
+): T | undefined {
+    const raw = queryString(value, key);
+    if (raw === undefined) return undefined;
+    if (!allowed.includes(raw as T))
+        throw new RequestError(`${key} must be one of ${allowed.join(", ")}`);
+    return raw as T;
+}
+
+function queryChoices<T extends string>(
+    value: unknown,
+    key: string,
+    allowed: readonly T[],
+): T[] | undefined {
+    const raw = queryString(value, key);
+    return raw?.split(",").map((entry) => queryChoice(entry.trim(), key, allowed)!);
+}
+
+export function parseMemoryStateQuery(query: Body): Pick<L1PreviewOptions, "projectId" | "live"> {
+    return {
+        projectId: queryString(query.project, "project") || null,
+        live: queryBoolean(query.live, "live") ?? true,
+    };
+}
+
+export function parseL1PreviewQuery(query: Body): L1PreviewOptions {
+    return { ...parseMemoryStateQuery(query), branch: queryString(query.branch, "branch") || null };
+}
+
+export function parseMemoryItemsQuery(query: Body): MemoryItemsQuery {
+    return {
+        scope: queryChoice(query.scope, "scope", ["global", "project"]),
+        projectId: queryString(query.project, "project") || undefined,
+        kinds: queryChoices(query.kind, "kind", ITEM_KINDS),
+        statuses: queryChoices(query.status, "status", ITEM_STATUSES),
+        trusts: queryChoices(query.trust, "trust", TRUSTS),
+        origin: queryChoice(query.origin, "origin", ["dreaming", "agent_note"]),
+        branch: queryString(query.branch, "branch"),
+        general: queryBoolean(query.general, "general"),
+        q: queryString(query.q, "q"),
+        sort: queryChoice(query.sort, "sort", ["updated", "created", "title", "links"]),
+        limit: queryInteger(query.limit, "limit"),
+        offset: queryInteger(query.offset, "offset"),
+    };
+}
+
+export function parseMemoryGraphQuery(query: Body): MemoryGraphOptions {
+    return {
+        scope: queryChoice(query.scope, "scope", ["project", "global", "all"]) ?? "project",
+        projectId: queryString(query.project, "project") || null,
+        includeRetired: queryBoolean(query.includeRetired, "includeRetired"),
+        includeGhosts: queryBoolean(query.includeGhosts, "includeGhosts") ?? true,
+        includeSessions: queryBoolean(query.includeSessions, "includeSessions"),
+        includeCoSession: queryBoolean(query.includeCoSession, "includeCoSession"),
+        focus: queryString(query.focus, "focus"),
+        hops: queryInteger(query.hops, "hops"),
+    };
+}
+
+export function parseSessionEventsQuery(query: Body): SessionEventsOptions {
+    return {
+        aroundSeq: queryInteger(query.aroundSeq, "aroundSeq"),
+        offset: queryInteger(query.offset, "offset"),
+        limit: queryInteger(query.limit, "limit"),
+        includeBackground: queryBoolean(query.includeBackground, "includeBackground") ?? true,
+    };
 }

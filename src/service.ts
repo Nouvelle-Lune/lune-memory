@@ -21,6 +21,7 @@ import {
     HARNESSES,
     type Harness,
     type Item,
+    type ItemKind,
     type LocatorKind,
     type Project,
 } from "./core/types.ts";
@@ -40,7 +41,34 @@ import { loadModelRegistry, type ModelRegistry } from "./dreaming/providers/regi
 import { scanModels } from "./dreaming/providers/scan.ts";
 import { Importer, type ImportSummary } from "./ingest/importer.ts";
 import { relocateTranscripts } from "./ingest/transcripts.ts";
-import { assembleL1, type L1Result } from "./memory/l1.ts";
+import {
+    buildMemoryGraph,
+    type MemoryGraphOptions,
+    type MemoryGraphResponse,
+} from "./memory/graph.ts";
+import {
+    countShownItemKinds,
+    inspectMemoryItem,
+    inspectMemoryState,
+    inspectRunChanges,
+    inspectSessionEvents,
+    queryMemoryItems,
+    type ItemDetailResponse,
+    type MemoryItemsPage,
+    type MemoryItemsQuery,
+    type MemoryStateOptions,
+    type MemoryStateSnapshot,
+    type RunChangesResponse,
+    type SessionEventsOptions,
+    type SessionEventsResponse,
+} from "./memory/inspect.ts";
+import {
+    assembleL1,
+    previewL1,
+    type L1Preview,
+    type L1PreviewOptions,
+    type L1Result,
+} from "./memory/l1.ts";
 import {
     retractNote,
     updateNote,
@@ -172,6 +200,7 @@ export interface MemoryStatus {
         unprocessed: number;
         events: number;
         items: Record<string, number>;
+        itemsByKind: Record<ItemKind, number>;
     };
     lastRun: RunRow | null;
     lastPass: PassSummary | null;
@@ -560,10 +589,55 @@ export class MemoryService {
                 ),
                 events: count("SELECT COUNT(*) AS n FROM events"),
                 items,
+                itemsByKind: countShownItemKinds(this.store),
             },
             lastRun: listRuns(this.store, 1)[0] ?? null,
             lastPass: this.lastPass,
         };
+    }
+
+    memoryState(options: Omit<MemoryStateOptions, "now"> = {}): MemoryStateSnapshot {
+        return inspectMemoryState(this.store, this.paths, this.config, {
+            ...options,
+            now: this.now(),
+        });
+    }
+
+    previewL1(options?: L1PreviewOptions): L1Preview {
+        return previewL1(this.store, this.paths, options);
+    }
+
+    memoryItems(query?: MemoryItemsQuery): MemoryItemsPage {
+        return queryMemoryItems(this.store, query);
+    }
+
+    memoryItem(id: string): ItemDetailResponse {
+        const result = inspectMemoryItem(this.store, this.paths, id);
+        if (!result) throw new MemoryOperationError(`Item ${id} not found`);
+        return result;
+    }
+
+    memoryGraph(options?: MemoryGraphOptions): MemoryGraphResponse {
+        return buildMemoryGraph(this.store, options);
+    }
+
+    runChanges(runId: number): RunChangesResponse {
+        const result = inspectRunChanges(this.store, runId);
+        if (!result) throw new MemoryOperationError(`Run ${runId} not found`);
+        return result;
+    }
+
+    sessionEvents(
+        harness: Harness,
+        sessionId: string,
+        options: SessionEventsOptions = {},
+    ): SessionEventsResponse {
+        const result = inspectSessionEvents(this.store, this.config, harness, sessionId, {
+            ...options,
+            now: options.now ?? this.now(),
+        });
+        if (!result) throw new MemoryOperationError(`Session ${harness}:${sessionId} not found`);
+        return result;
     }
 
     runs(limit = 20): RunRow[] {
