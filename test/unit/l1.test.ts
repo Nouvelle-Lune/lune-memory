@@ -176,16 +176,16 @@ describe("buildL1", () => {
 
         const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
         const entries = [
-            "### Working state on feat/side",
-            "- Exporter — Starting the CSV writer.",
-            "### Working state on main",
-            "- Lexer (trust inference) — Fixing the lexer.",
+            "### Global preferences",
+            "- Be brief — Answer in one sentence.",
             "### Project preferences",
             "- Answer in Chinese (trust tool) — Reply in Chinese.",
             "  Exception in this project to the global preference: Be brief.",
             "- Use tabs — Indent with four spaces.",
-            "### Global preferences",
-            "- Be brief — Answer in one sentence.",
+            "### Working state on feat/side",
+            "- Exporter — Starting the CSV writer.",
+            "### Working state on main",
+            "- Lexer (trust inference) — Fixing the lexer.",
         ];
         const expected = [
             `<${MEMORY_CONTEXT_TAG}>`,
@@ -318,13 +318,13 @@ describe("buildL1", () => {
         const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
 
         const actual = entryTitles(result.text);
-        const expected = ["Live work", "Main work", "Project", "Global"];
+        const expected = ["Global", "Project", "Live work", "Main work"];
         assert.deepEqual(actual, expected);
         assert.deepEqual(groupHeadings(result.text), [
+            "Global preferences",
+            "Project preferences",
             "Working state on feat/live",
             "Working state on main",
-            "Project preferences",
-            "Global preferences",
         ]);
         for (const excluded of ["Project wide", "Draft", "Retired", "Decision", "Index"]) {
             assert.ok(!result.text.includes(excluded), `still present: ${excluded}`);
@@ -333,7 +333,7 @@ describe("buildL1", () => {
         assert.equal(result.overBudget, false);
     });
 
-    it("lists the ten newest entries and links the complete view when older ones fit", () => {
+    it("applies the entry limit after ordering global preferences, project preferences and working state", () => {
         for (let i = 0; i < 12; i++) {
             const global = i % 2 === 1;
             add({
@@ -346,17 +346,32 @@ describe("buildL1", () => {
                 updatedAt: at(i),
             });
         }
+        add({
+            id: "i-main",
+            kind: "working_state",
+            title: "Main work",
+            body: "Work in progress.",
+            branch: "main",
+            updatedAt: at(12),
+        });
 
         const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
 
         const actual = entryTitles(result.text);
-        const expected = Array.from({ length: 10 }, (_, index) => `Entry ${11 - index}`);
+        const expected = [
+            "Entry 11",
+            "Entry 9",
+            "Entry 7",
+            "Entry 5",
+            "Entry 3",
+            "Entry 1",
+            "Entry 10",
+            "Entry 8",
+            "Entry 6",
+            "Entry 4",
+        ];
         assert.deepEqual(actual, expected);
-        // The entries keep their updated order, so alternating scopes repeat their headings.
-        const expectedHeadings = expected.map((_, index) =>
-            (11 - index) % 2 === 1 ? "Global preferences" : "Project preferences",
-        );
-        assert.deepEqual(groupHeadings(result.text), expectedHeadings);
+        assert.deepEqual(groupHeadings(result.text), ["Global preferences", "Project preferences"]);
         // Only the entry count overflows here; the complete L1 stays inside the budget.
         assert.equal(result.overBudget, false);
         assert.ok(result.fullView, "a preview that omits entries links a complete view");
@@ -365,7 +380,7 @@ describe("buildL1", () => {
                 `The full startup memory is at [this location](<${result.fullView.path}>).`,
             ),
         );
-        const expectedComplete = Array.from({ length: 12 }, (_, index) => `Entry ${11 - index}`);
+        const expectedComplete = [...expected, "Entry 2", "Entry 0", "Main work"];
         assert.deepEqual(entryTitles(result.fullView.text), expectedComplete);
         assert.ok(result.lines <= L1_MAX_LINES);
         assert.ok(result.bytes <= L1_MAX_BYTES);
@@ -530,10 +545,8 @@ describe("buildL1 budget", () => {
         assert.ok(over.bytes <= L1_MAX_BYTES);
         // The line dimension alone overflows here; the bytes stay well below their limit.
         assert.ok(Buffer.byteLength(over.fullView.text) < L1_MAX_BYTES);
-        assert.deepEqual(
-            entryTitles(over.text),
-            Array.from({ length: 10 }, (_, index) => `E${90 - index}`),
-        );
+        const expected = ["Rule", ...Array.from({ length: 9 }, (_, i) => `E${pairs - 1 - i}`)];
+        assert.deepEqual(entryTitles(over.text), expected);
         assert.ok(over.fullView.text.includes("E0"));
     });
 
@@ -645,15 +658,14 @@ describe("buildL1 budget", () => {
                 body: `Fact ${i}.`,
                 updatedAt: at(i),
             });
-        const hugeTitle = "g".repeat(30_000);
+        const hugeTitle = "w".repeat(30_000);
         add({
             id: "i-huge",
-            scope: "global",
-            projectId: null,
-            kind: "preference",
+            kind: "working_state",
             title: hugeTitle,
-            body: "Global.",
-            updatedAt: at(-1),
+            body: "Work in progress.",
+            branch: "main",
+            updatedAt: at(9),
         });
 
         const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
@@ -1170,7 +1182,8 @@ describe("MemoryService.l1 full view", () => {
             assert.equal(result.branch, null);
             assert.equal(result.overBudget, true);
             assert.ok(existsSync(fullView));
-            assert.ok(result.text.includes("ProjectWideState"));
+            assert.equal(entryTitles(result.text).length, 10);
+            assert.ok(!result.text.includes("ProjectWideState"));
             assert.ok(!result.text.includes("MainBranchState"));
             assert.ok(!result.text.includes("LongNote"));
             assert.ok(result.text.includes(`(<${fullView}>)`));
@@ -1241,7 +1254,7 @@ describe("MemoryService.l1 full view", () => {
                 globalLink &&
                     existsSync(join(globalViewPaths(env.service.paths).root, `${globalLink}.md`)),
             );
-            assert.deepEqual(entryTitles(fitted.text), ["Use tabs", "Use tabs", "GlobalRule"]);
+            assert.deepEqual(entryTitles(fitted.text), ["GlobalRule", "Use tabs", "Use tabs"]);
         } finally {
             env.cleanup();
         }

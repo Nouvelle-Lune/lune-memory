@@ -124,16 +124,23 @@ export function l1Entries(
     liveBranches: ReadonlySet<string>,
     projectWide: boolean,
 ): L1Entry[] {
-    const eligible = projectItems.filter(
-        (item) =>
-            item.status === "active" &&
-            (item.kind === "preference" ||
-                (item.kind === "working_state" &&
-                    (item.branch === null ? projectWide : liveBranches.has(item.branch)))),
+    const globalPreferences = [...globals.values()];
+    const projectPreferences = projectItems.filter(
+        (item) => item.kind === "preference" && item.status === "active",
     );
-    return [...globals.values(), ...eligible]
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-        .map((item) => ({ item, description: entryDescription(item, globals) }));
+    const workingStates = projectItems.filter(
+        (item) =>
+            item.kind === "working_state" &&
+            item.status === "active" &&
+            (item.branch === null ? projectWide : liveBranches.has(item.branch)),
+    );
+    const newestFirst = (a: Item, b: Item) =>
+        b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
+    return [
+        ...globalPreferences.sort(newestFirst),
+        ...projectPreferences.sort(newestFirst),
+        ...workingStates.sort(newestFirst),
+    ].map((item) => ({ item, description: entryDescription(item, globals) }));
 }
 
 function guidance(
