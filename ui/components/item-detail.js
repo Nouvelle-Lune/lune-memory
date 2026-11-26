@@ -91,7 +91,7 @@ export function renderItemDetail(detail, { mode = "reader", onNavigateItem, onCl
         kindBadge(item.kind),
         itemStatusBadge(item.status),
         trustBadge(item.trust),
-        badge(enumLabel("origin", item.origin), "outline"),
+        item.origin ? badge(enumLabel("origin", item.origin), "outline") : null,
         item.scope === "global"
             ? badge(t("globalScope"), "outline")
             : detail.projectName

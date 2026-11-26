@@ -12,31 +12,37 @@ function cssVar(name, fallback) {
 
 function readPalette() {
     return {
-        bg: cssVar("--graph-bg", cssVar("--bg", "#faf9f5")),
-        text: cssVar("--text", "#25221e"),
-        muted: cssVar("--muted", "#615c52"),
-        faint: cssVar("--faint", "#70695e"),
-        border: cssVar("--border", "#e5dfd3"),
-        surface: cssVar("--surface", "#fffefa"),
-        accent: cssVar("--accent", "#ac4e34"),
-        success: cssVar("--success", "#657749"),
-        warning: cssVar("--warning", "#9f6c1c"),
-        danger: cssVar("--danger", "#a83e34"),
+        bg: cssVar("--graph-bg", cssVar("--bg", "#ffffff")),
+        text: cssVar("--text", "#0a0a0a"),
+        muted: cssVar("--muted", "#525252"),
+        faint: cssVar("--faint", "#666666"),
+        border: cssVar("--border", "#e5e5e5"),
+        surface: cssVar("--surface", "#ffffff"),
+        accent: cssVar("--accent", "#0a0a0a"),
+        accentInk: cssVar("--accent-ink", "#ffffff"),
+        success: cssVar("--success", "#166534"),
+        warning: cssVar("--warning", "#92400e"),
+        danger: cssVar("--danger", "#b91c1c"),
+        sans: cssVar(
+            "--sans",
+            'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+        ),
+        mono: cssVar("--mono", 'ui-monospace, "SF Mono", Menlo, Consolas, monospace'),
         kinds: {
-            index: cssVar("--accent", "#ac4e34"),
-            wiki: cssVar("--success", "#657749"),
-            working_state: cssVar("--warning", "#9f6c1c"),
-            preference: cssVar("--graph-pref", "#4f628e"),
-            decision: cssVar("--graph-decision", "#9d4c4c"),
-            lesson: cssVar("--graph-lesson", "#a27234"),
-            fact: cssVar("--graph-fact", "#6e6b63"),
-            open_item: cssVar("--graph-open", "#c26c3a"),
-            reference: cssVar("--graph-ref", "#5d7477"),
-            note: cssVar("--graph-note", "#837263"),
+            index: cssVar("--graph-index", "#0a0a0a"),
+            wiki: cssVar("--graph-wiki", "#171717"),
+            working_state: cssVar("--graph-working", "#262626"),
+            preference: cssVar("--graph-pref", "#0a0a0a"),
+            decision: cssVar("--graph-decision", "#333333"),
+            lesson: cssVar("--graph-lesson", "#525252"),
+            fact: cssVar("--graph-fact", "#666666"),
+            open_item: cssVar("--graph-open", "#404040"),
+            reference: cssVar("--graph-ref", "#737373"),
+            note: cssVar("--graph-note", "#525252"),
         },
-        session: cssVar("--graph-session", "#68737d"),
-        hub: cssVar("--accent", "#ac4e34"),
-        ghost: cssVar("--faint", "#70695e"),
+        session: cssVar("--graph-session", "#737373"),
+        hub: cssVar("--graph-hub", "#0a0a0a"),
+        ghost: cssVar("--faint", "#666666"),
     };
 }
 
@@ -389,11 +395,11 @@ export class GraphCanvas {
                 ctx.strokeStyle = palette.border;
                 ctx.setLineDash([2, 3]);
             } else if (edge.edgeType === "wiki_covers") {
-                ctx.strokeStyle = palette.success;
+                ctx.strokeStyle = palette.text;
             } else if (connectedToFocus && focusId) {
                 ctx.strokeStyle = palette.accent;
             } else {
-                ctx.strokeStyle = palette.muted;
+                ctx.strokeStyle = palette.faint;
             }
 
             ctx.beginPath();
@@ -446,16 +452,21 @@ export class GraphCanvas {
             ctx.globalAlpha = (isNeighbor ? 1 : 0.16) * (retired ? 0.55 : 1);
 
             if (node.nodeType === "session") {
-                const s = r * 1.65;
-                ctx.fillStyle = color;
-                ctx.strokeStyle = isSelected || isHovered ? palette.text : palette.surface;
-                ctx.lineWidth = isSelected || isHovered ? 2 : 1.2;
+                // Diamond silhouette cleanly separates L4 session provenance from memory items in monochrome.
+                const d = r * 1.15;
+                ctx.fillStyle = palette.bg;
+                ctx.strokeStyle = isSelected || isHovered ? palette.accent : color;
+                ctx.lineWidth = isSelected || isHovered ? 2.2 : 1.5;
                 ctx.beginPath();
-                ctx.roundRect(node.x - s / 2, node.y - s / 2, s, s, 3);
+                ctx.moveTo(node.x, node.y - d);
+                ctx.lineTo(node.x + d, node.y);
+                ctx.lineTo(node.x, node.y + d);
+                ctx.lineTo(node.x - d, node.y);
+                ctx.closePath();
                 ctx.fill();
                 ctx.stroke();
             } else if (node.nodeType === "ghost") {
-                ctx.fillStyle = palette.surface;
+                ctx.fillStyle = palette.bg;
                 ctx.strokeStyle = palette.ghost;
                 ctx.lineWidth = 1.4;
                 ctx.setLineDash([2.5, 2.5]);
@@ -464,45 +475,71 @@ export class GraphCanvas {
                 ctx.fill();
                 ctx.stroke();
             } else {
-                // Soft halo for wiki, index or active focus
-                if (isSelected || isHovered || node.kind === "index" || node.nodeType === "hub") {
+                const isCenterNode = node.kind === "index" || node.nodeType === "hub";
+                const isWikiNode = node.kind === "wiki";
+                const isHollowLeaf =
+                    node.kind === "fact" ||
+                    node.kind === "reference" ||
+                    node.kind === "note" ||
+                    node.kind === "lesson" ||
+                    node.kind === "open_item";
+
+                if (isSelected || isHovered || isCenterNode) {
                     ctx.beginPath();
-                    ctx.arc(node.x, node.y, r + 4.5, 0, Math.PI * 2);
-                    ctx.fillStyle = color;
-                    ctx.globalAlpha = isNeighbor ? 0.2 : 0.05;
+                    ctx.arc(node.x, node.y, r + 5, 0, Math.PI * 2);
+                    ctx.fillStyle = palette.accent;
+                    ctx.globalAlpha = isNeighbor ? 0.1 : 0.03;
                     ctx.fill();
-                    ctx.globalAlpha = (isNeighbor ? 1 : 0.16) * (retired ? 0.55 : 1);
+                    ctx.globalAlpha = (isNeighbor ? 1 : 0.16) * (retired ? 0.45 : 1);
                 }
 
                 ctx.beginPath();
                 ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
-                ctx.fillStyle = retired ? palette.surface : color;
+                ctx.fillStyle = retired || isWikiNode || isHollowLeaf ? palette.bg : color;
                 ctx.fill();
                 ctx.strokeStyle =
-                    isSelected || isHovered ? palette.text : retired ? color : palette.surface;
-                ctx.lineWidth = isSelected || isHovered ? 2.2 : 1.3;
+                    isSelected || isHovered
+                        ? palette.accent
+                        : retired || isWikiNode || isHollowLeaf
+                          ? color
+                          : palette.bg;
+                ctx.lineWidth =
+                    isSelected || isHovered ? 2.2 : isWikiNode ? 2.1 : isHollowLeaf ? 1.7 : 1.4;
                 if (retired) ctx.setLineDash([3, 2]);
                 ctx.stroke();
 
-                // Outer ring encoding for provisional / source-missing / index
+                if (isWikiNode && !retired) {
+                    ctx.setLineDash([]);
+                    ctx.beginPath();
+                    ctx.arc(node.x, node.y, Math.max(2.6, r * 0.4), 0, Math.PI * 2);
+                    ctx.fillStyle = color;
+                    ctx.fill();
+                } else if (node.kind === "open_item" && !retired) {
+                    ctx.setLineDash([]);
+                    ctx.beginPath();
+                    ctx.arc(node.x, node.y, 1.8, 0, Math.PI * 2);
+                    ctx.fillStyle = color;
+                    ctx.fill();
+                }
+
                 if (node.status === "provisional") {
                     ctx.setLineDash([3, 2.5]);
-                    ctx.strokeStyle = palette.warning;
-                    ctx.lineWidth = 1.6;
+                    ctx.strokeStyle = palette.muted;
+                    ctx.lineWidth = 1.4;
                     ctx.beginPath();
-                    ctx.arc(node.x, node.y, r + 3, 0, Math.PI * 2);
+                    ctx.arc(node.x, node.y, r + 3.2, 0, Math.PI * 2);
                     ctx.stroke();
                 } else if (node.status === "source-missing") {
                     ctx.setLineDash([]);
                     ctx.strokeStyle = palette.danger;
                     ctx.lineWidth = 1.8;
                     ctx.beginPath();
-                    ctx.arc(node.x, node.y, r + 3, 0, Math.PI * 2);
+                    ctx.arc(node.x, node.y, r + 3.2, 0, Math.PI * 2);
                     ctx.stroke();
-                } else if (node.kind === "index" || node.nodeType === "hub") {
+                } else if (isCenterNode) {
                     ctx.setLineDash([]);
                     ctx.strokeStyle = color;
-                    ctx.lineWidth = 1.4;
+                    ctx.lineWidth = 1.25;
                     ctx.beginPath();
                     ctx.arc(node.x, node.y, r + 3.5, 0, Math.PI * 2);
                     ctx.stroke();
@@ -513,7 +550,7 @@ export class GraphCanvas {
 
         // Draw labels with zoom-aware fade threshold (hubs, index, wiki, hovered & selected stay prioritized)
         const fontSize = Math.max(9.5, Math.min(13, 11.5 / Math.sqrt(Math.max(0.45, transform.k))));
-        ctx.font = `500 ${fontSize}px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
+        ctx.font = `500 ${fontSize}px ${palette.sans}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
 
@@ -530,31 +567,38 @@ export class GraphCanvas {
                 degree >= 3;
             const showLabel =
                 isFocus ||
-                (this.compact && isNeighbor) ||
-                (priority && transform.k >= this.options.labelThreshold * 0.65) ||
-                transform.k >= this.options.labelThreshold;
+                (!this.compact &&
+                    ((priority && transform.k >= this.options.labelThreshold * 0.65) ||
+                        transform.k >= this.options.labelThreshold));
             if (!showLabel) continue;
 
             const label = String(node.title || node.id);
             const clipped = label.length > 28 ? `${label.slice(0, 27)}…` : label;
             const r = this.nodeRadius(node);
-            const y = node.y + r + 5;
+            const y = node.y + r + 6;
 
             ctx.save();
-            ctx.globalAlpha = isFocus ? 1 : isNeighbor ? 0.9 : 0.14;
             const metrics = ctx.measureText(clipped);
-            const padX = 4;
-            const boxW = metrics.width + padX * 2;
-            const boxH = fontSize + 4;
-            ctx.fillStyle = palette.surface;
-            ctx.globalAlpha *= 0.85;
-            ctx.beginPath();
-            ctx.roundRect(node.x - boxW / 2, y - 1, boxW, boxH, 3);
-            ctx.fill();
-
-            ctx.globalAlpha = isFocus ? 1 : isNeighbor ? 0.95 : 0.16;
-            ctx.fillStyle = isFocus ? palette.text : palette.muted;
-            ctx.fillText(clipped, node.x, y + 1);
+            if (isFocus) {
+                const padX = 6;
+                const boxW = metrics.width + padX * 2;
+                const boxH = fontSize + 5;
+                ctx.globalAlpha = 1;
+                ctx.fillStyle = palette.accent;
+                ctx.beginPath();
+                ctx.roundRect(node.x - boxW / 2, y - 1, boxW, boxH, 2);
+                ctx.fill();
+                ctx.fillStyle = palette.accentInk;
+                ctx.fillText(clipped, node.x, y + 1.5);
+            } else {
+                ctx.globalAlpha = isNeighbor ? 0.92 : 0.14;
+                ctx.lineJoin = "round";
+                ctx.lineWidth = 3.2;
+                ctx.strokeStyle = palette.bg;
+                ctx.strokeText(clipped, node.x, y + 1);
+                ctx.fillStyle = node.nodeType === "ghost" ? palette.faint : palette.muted;
+                ctx.fillText(clipped, node.x, y + 1);
+            }
             ctx.restore();
         }
 
