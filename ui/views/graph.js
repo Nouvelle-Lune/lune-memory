@@ -458,12 +458,13 @@ function selectGraphNodeById(nodeId) {
 
 function renderControlPanel() {
     const g = state.graph;
-    const toggleCheck = (label, checked, onChange) =>
+    const toggleCheck = (label, checked, onChange, inputId = null) =>
         h(
             "label",
             { class: "check small" },
             h("input", {
                 type: "checkbox",
+                ...(inputId ? { id: inputId } : {}),
                 checked,
                 onchange: (event) => onChange(event.target.checked),
             }),
@@ -569,11 +570,20 @@ function renderControlPanel() {
                     g.includeRetired = checked;
                     quietly(loadGraphData());
                 }),
-                toggleCheck(t("graphShowSessions"), g.includeSessions, (checked) => {
-                    g.includeSessions = checked;
-                    if (checked) g.edgeLayers.add("evidence");
-                    quietly(loadGraphData());
-                }),
+                toggleCheck(
+                    t("graphShowSessions"),
+                    g.includeSessions,
+                    (checked) => {
+                        g.includeSessions = checked;
+                        if (checked) {
+                            g.edgeLayers.add("evidence");
+                            const evCheck = document.getElementById("graph-edge-evidence");
+                            if (evCheck) evCheck.checked = true;
+                        }
+                        quietly(loadGraphData());
+                    },
+                    "graph-opt-sessions",
+                ),
             ),
         ),
         h(
@@ -592,6 +602,8 @@ function renderControlPanel() {
                             else g.edgeLayers.delete(edgeType);
                             if (edgeType === "evidence" && checked && !g.includeSessions) {
                                 g.includeSessions = true;
+                                const sessCheck = document.getElementById("graph-opt-sessions");
+                                if (sessCheck) sessCheck.checked = true;
                                 quietly(loadGraphData());
                                 return;
                             }
@@ -602,6 +614,7 @@ function renderControlPanel() {
                             }
                             syncCanvasAndStats(false);
                         },
+                        `graph-edge-${edgeType}`,
                     ),
                 ),
             ),

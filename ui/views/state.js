@@ -52,13 +52,13 @@ function mergeLiveDiagnostics(prev, next) {
         prev.instructions?.live && prev.instructions.projectId === next.instructions?.projectId
             ? prev.instructions
             : next.instructions;
+    const prevProj = prev.projection;
     const mergedProjection =
-        prev.projection?.currentGeneration !== null ||
-        (prev.projection?.generations?.length ?? 0) > 0
+        prevProj && (prevProj.currentGeneration != null || (prevProj.generations?.length ?? 0) > 0)
             ? {
                   ...next.projection,
-                  currentGeneration: prev.projection.currentGeneration,
-                  generations: prev.projection.generations ?? [],
+                  currentGeneration: prevProj.currentGeneration ?? null,
+                  generations: prevProj.generations ?? [],
               }
             : next.projection;
     return {

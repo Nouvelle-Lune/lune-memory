@@ -40,13 +40,21 @@ export function configureMemoryView({ render }) {
     renderHost = render;
 }
 
-export function cleanupMemoryView() {
-    clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = null;
+function destroyLocalCanvas() {
     if (localCanvas) {
         localCanvas.destroy();
         localCanvas = null;
     }
+}
+
+function cancelMemorySearchDebounce() {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+}
+
+export function cleanupMemoryView() {
+    cancelMemorySearchDebounce();
+    destroyLocalCanvas();
 }
 
 function resetMemoryDetail() {
@@ -56,8 +64,10 @@ function resetMemoryDetail() {
     m.selectedId = null;
     m.detail = null;
     m.detailError = null;
+    m.loadingDetail = false;
+    m.loadingLocalGraph = false;
     m.localGraph = null;
-    cleanupMemoryView();
+    destroyLocalCanvas();
 }
 
 export function refreshMemoryTheme() {
@@ -127,13 +137,13 @@ export async function loadL1Preview() {
     }
 }
 
-export async function loadMemoryItems() {
+export async function loadMemoryItems({ inPlace = false } = {}) {
     const m = state.memory;
     const seq = ++listSeq;
     m.loadingList = true;
     m.listError = null;
     if (state.section === "memory") {
-        if (!patchMemoryListPane()) renderHost();
+        if (!inPlace || !patchMemoryListPane()) renderHost();
     }
     try {
         const kinds =
@@ -168,7 +178,7 @@ export async function loadMemoryItems() {
         if (seq === listSeq) {
             m.loadingList = false;
             if (state.section === "memory") {
-                if (!patchMemoryListPane()) renderHost();
+                if (!inPlace || !patchMemoryListPane()) renderHost();
             }
         }
     }
@@ -183,7 +193,7 @@ export async function loadMemoryItemDetail(itemId) {
     if (switching) {
         m.detail = null;
         m.localGraph = null;
-        cleanupMemoryView();
+        destroyLocalCanvas();
     }
     m.loadingDetail = true;
     m.detailError = null;
@@ -199,7 +209,7 @@ export async function loadMemoryItemDetail(itemId) {
         if (seq !== detailSeq) return;
         m.detail = null;
         m.localGraph = null;
-        cleanupMemoryView();
+        destroyLocalCanvas();
         m.detailError = error;
     } finally {
         if (seq === detailSeq) {
@@ -241,7 +251,7 @@ function mountLocalGraph() {
     const host = document.getElementById("memory-local-graph");
     const m = state.memory;
     if (!host || !m.localGraph || !m.selectedId) return;
-    cleanupMemoryView();
+    destroyLocalCanvas();
     if (!m.localGraph.nodes?.length) {
         host.replaceChildren(empty(t("noLinks")));
         return;
@@ -518,7 +528,7 @@ function renderMemoryListPager() {
                 disabled: !canPrev,
                 onclick: () => {
                     m.offset = Math.max(0, m.offset - m.limit);
-                    quietly(loadMemoryItems());
+                    quietly(loadMemoryItems({ inPlace: true }));
                 },
             },
             t("prevPage"),
@@ -540,7 +550,7 @@ function renderMemoryListPager() {
                 disabled: !canNext,
                 onclick: () => {
                     m.offset += m.limit;
-                    quietly(loadMemoryItems());
+                    quietly(loadMemoryItems({ inPlace: true }));
                 },
             },
             t("nextPage"),
@@ -566,10 +576,10 @@ function scheduleMemorySearch(value) {
     const m = state.memory;
     m.q = value;
     m.offset = 0;
-    clearTimeout(searchDebounceTimer);
+    cancelMemorySearchDebounce();
     searchDebounceTimer = setTimeout(() => {
         searchDebounceTimer = null;
-        quietly(loadMemoryItems());
+        quietly(loadMemoryItems({ inPlace: true }));
     }, 150);
 }
 
@@ -607,7 +617,7 @@ function renderItemListPane() {
                               m.kinds.clear();
                               if (event.target.value) m.kinds.add(event.target.value);
                               m.offset = 0;
-                              quietly(loadMemoryItems());
+                              quietly(loadMemoryItems({ inPlace: true }));
                           },
                       },
                       h("option", { value: "", selected: m.kinds.size === 0 }, t("allKinds")),
@@ -627,7 +637,7 @@ function renderItemListPane() {
                     onchange: (event) => {
                         m.trust = event.target.value;
                         m.offset = 0;
-                        quietly(loadMemoryItems());
+                        quietly(loadMemoryItems({ inPlace: true }));
                     },
                 },
                 h("option", { value: "", selected: !m.trust }, t("allTrust")),
@@ -646,7 +656,7 @@ function renderItemListPane() {
                     onchange: (event) => {
                         m.sort = event.target.value;
                         m.offset = 0;
-                        quietly(loadMemoryItems());
+                        quietly(loadMemoryItems({ inPlace: true }));
                     },
                 },
                 [
@@ -672,7 +682,7 @@ function renderItemListPane() {
                         if (event.target.checked) m.statuses.add("retired");
                         else m.statuses.delete("retired");
                         m.offset = 0;
-                        quietly(loadMemoryItems());
+                        quietly(loadMemoryItems({ inPlace: true }));
                     },
                 }),
                 t("includeRetired"),
@@ -777,6 +787,7 @@ export function renderMemoryView() {
             class: "input select",
             onchange: (event) => {
                 m.scope = event.target.value;
+                cancelMemorySearchDebounce();
                 resetMemoryDetail();
                 m.offset = 0;
                 if (m.scope === "global" && m.tab === "wiki") m.tab = "items";
@@ -798,6 +809,7 @@ export function renderMemoryView() {
                       "aria-label": t("projectFilter"),
                       onchange: (event) => {
                           m.projectId = event.target.value;
+                          cancelMemorySearchDebounce();
                           resetMemoryDetail();
                           m.l1Branch = "";
                           m.offset = 0;
@@ -833,6 +845,8 @@ export function renderMemoryView() {
                     onclick: () => {
                         m.tab = tabId;
                         m.offset = 0;
+                        cancelMemorySearchDebounce();
+                        renderHost();
                         quietly(loadMemoryWorkspace());
                     },
                 },
