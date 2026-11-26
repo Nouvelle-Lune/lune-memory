@@ -9,11 +9,12 @@ import {
     h,
     itemStatusBadge,
     kindBadge,
+    layerBadge,
     stamp,
     trustBadge,
 } from "../core/dom.js";
 import { enumLabel, shortId, t } from "../core/i18n.js";
-import { HARNESS_NAMES, navigateTo } from "../core/state.js";
+import { HARNESS_NAMES, memoryTabForKind, navigateTo } from "../core/state.js";
 import { renderItemDiff } from "./diff.js";
 import { renderMarkdown } from "./markdown.js";
 
@@ -44,7 +45,7 @@ export function renderItemDetail(detail, { mode = "reader", onNavigateItem, onCl
                           navigateTo("memory", {
                               scope: item.scope,
                               ...(item.projectId ? { project: item.projectId } : {}),
-                              tab: item.kind === "wiki" || item.kind === "index" ? "wiki" : "items",
+                              tab: memoryTabForKind(item.kind),
                               item: item.id,
                           }),
                   },
@@ -88,6 +89,7 @@ export function renderItemDetail(detail, { mode = "reader", onNavigateItem, onCl
                 : null;
 
     const metaBadges = [
+        layerBadge(item.kind),
         kindBadge(item.kind),
         itemStatusBadge(item.status),
         trustBadge(item.trust),

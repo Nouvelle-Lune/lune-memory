@@ -12,6 +12,7 @@ import {
     HARNESS_NAMES,
     ITEM_KINDS,
     ITEM_TRUSTS,
+    memoryTabForKind,
     navigateTo,
     state,
 } from "../core/state.js";
@@ -52,7 +53,42 @@ function renderGraphNotices() {
     if (g.error) {
         nodes.push(h("div", { class: "notice danger graph-notice" }, errorText(g.error)));
     }
+    if (showsNoWikiLinksNotice()) {
+        nodes.push(
+            h(
+                "div",
+                { class: "notice neutral graph-notice graph-notice-action" },
+                h("span", {}, t("graphNoWikiLinks")),
+                h(
+                    "button",
+                    { type: "button", class: "btn small", onclick: showCoSessionEdges },
+                    t("graphShowCoSession"),
+                ),
+            ),
+        );
+    }
     return nodes;
+}
+
+// Projects without L2 pages have no wiki edges, so their items float unconnected. Co-session
+// edges are the cheapest way to give that graph some structure.
+const WIKI_EDGE_TYPES = new Set(["wikilink", "wiki_covers", "index_lists"]);
+
+function showsNoWikiLinksNotice() {
+    const g = state.graph;
+    if (g.loading || g.error || !g.data || g.includeCoSession) return false;
+    const itemNodes = (g.data.nodes ?? []).filter((node) => node.nodeType === "item");
+    if (itemNodes.length < 2) return false;
+    return !(g.data.edges ?? []).some((edge) => WIKI_EDGE_TYPES.has(edge.edgeType));
+}
+
+function showCoSessionEdges() {
+    const g = state.graph;
+    g.edgeLayers.add("co_session");
+    g.includeCoSession = true;
+    const check = document.getElementById("graph-edge-co_session");
+    if (check) check.checked = true;
+    quietly(loadGraphData());
 }
 
 function updateGraphChromeInPlace() {
@@ -1024,7 +1060,7 @@ export function renderGraphView() {
                     navigateTo("memory", {
                         scope: node.scope,
                         ...(node.projectId ? { project: node.projectId } : {}),
-                        tab: node.kind === "wiki" || node.kind === "index" ? "wiki" : "items",
+                        tab: memoryTabForKind(node.kind),
                         item: node.id,
                     });
                 } else if (node.nodeType === "session") {

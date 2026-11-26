@@ -26,6 +26,20 @@ export const ITEM_KINDS = [
     "note",
 ];
 
+// Layer 2 holds the synthesized Project Index and Topic Wiki pages; Layer 3 holds every
+// other memory item. L1 is the startup preview, which is not an item kind.
+export const L2_KINDS = ["index", "wiki"];
+export const L3_KINDS = ITEM_KINDS.filter((kind) => !L2_KINDS.includes(kind));
+
+export function layerOfKind(kind) {
+    return L2_KINDS.includes(kind) ? "L2" : "L3";
+}
+
+// The #memory tab that lists an item of this kind: "wiki" for L2 pages, "items" for L3.
+export function memoryTabForKind(kind) {
+    return layerOfKind(kind) === "L2" ? "wiki" : "items";
+}
+
 export const ITEM_STATUSES = ["active", "provisional", "source-missing", "retired"];
 export const ITEM_TRUSTS = ["user", "tool", "inference"];
 
@@ -87,6 +101,9 @@ export const state = {
         scope: "project",
         projectId: "",
         tab: "wiki",
+        // True when the URL or a tab click picked the tab; false lets the view pick L2 or L3.
+        tabChosen: false,
+        includeL2: false,
         q: "",
         kinds: new Set(),
         statuses: new Set(["active", "provisional", "source-missing"]),
@@ -111,6 +128,17 @@ export const state = {
         l1: null,
         loadingL1: false,
         l1Error: null,
+        // Layer counts and the state snapshot for the selected project (GET /api/memory/state).
+        layers: { projectId: "", l2: null, l3: null, snapshot: null, loading: false, error: null },
+        // Navigation data for the L2 empty state.
+        l2Overview: {
+            projectId: "",
+            hubs: [],
+            workingStates: [],
+            recent: [],
+            loading: false,
+            error: null,
+        },
     },
 
     // Obsidian-style knowledge graph (#graph)

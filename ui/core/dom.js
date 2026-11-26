@@ -2,7 +2,7 @@
 // All user/database text is inserted via text nodes only; never innerHTML.
 
 import { ago, enumLabel, getLocale, shortId, t, timeOf } from "./i18n.js";
-import { state } from "./state.js";
+import { layerOfKind, state } from "./state.js";
 
 const PROPS = new Set([
     "value",
@@ -105,7 +105,20 @@ export function itemStatusBadge(status) {
 export function kindBadge(kind) {
     return badge(
         enumLabel("kindLabel", kind ?? "note"),
-        kind === "wiki" || kind === "index" ? "accent" : "outline",
+        layerOfKind(kind) === "L2" ? "accent" : "outline",
+    );
+}
+
+// "L2" for Project Index and Topic Wiki pages, "L3" for every other memory item.
+export function layerBadge(kind) {
+    const layer = layerOfKind(kind);
+    return h(
+        "span",
+        {
+            class: `badge layer-badge ${layer === "L2" ? "layer-l2" : "layer-l3"}`,
+            title: t(layer === "L2" ? "layerL2Hint" : "layerL3Hint"),
+        },
+        layer,
     );
 }
 
