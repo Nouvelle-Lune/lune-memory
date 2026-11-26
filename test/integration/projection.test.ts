@@ -97,6 +97,30 @@ describe("projection files", () => {
         assert.ok(readFileSync(join(dir, "README.md"), "utf8").includes(PROJECT));
     });
 
+    it("says that the list is generated from stored items when the project has no Project Index", () => {
+        add({ title: "Use WAL mode" });
+
+        const { dir } = regenerate();
+
+        const index = readFileSync(join(dir, "projects", PROJECT, "index.md"), "utf8");
+        assert.ok(
+            index.includes(
+                "No Project Index yet. The list below is generated from the stored items.",
+            ),
+        );
+        assert.ok(index.includes("Use WAL mode"));
+    });
+
+    it("does not show the no-index text when the project has a Project Index", () => {
+        add({ kind: "index", title: "Project Index", body: "Demo overview." });
+
+        const { dir } = regenerate();
+
+        const index = readFileSync(join(dir, "projects", PROJECT, "index.md"), "utf8");
+        assert.ok(index.includes("Demo overview."));
+        assert.ok(!index.includes("No Project Index yet"));
+    });
+
     it("marks provisional notes and leaves retired items out", () => {
         const note = add({
             kind: "note",

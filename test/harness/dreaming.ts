@@ -28,7 +28,7 @@ import { ANALYZER_SYSTEM } from "../../src/dreaming/analyzer.ts";
 import { GLOBAL_SYSTEM } from "../../src/dreaming/global.ts";
 import { INSTRUCTION_CHECK_SYSTEM } from "../../src/dreaming/instruction-check.ts";
 import { runDreamingPass, type DreamOptions, type PassSummary } from "../../src/dreaming/index.ts";
-import { ORGANIZER_SYSTEM } from "../../src/dreaming/organizer.ts";
+import { organizerSystem } from "../../src/dreaming/organizer.ts";
 import { Store } from "../../src/store/db.ts";
 import { listItems, putSession } from "../../src/store/rows.ts";
 
@@ -106,7 +106,7 @@ export interface DreamEnv {
 
 function roleOf(system: string): Role {
     if (system === ANALYZER_SYSTEM) return "analyzer";
-    if (system === ORGANIZER_SYSTEM) return "organizer";
+    if (system === organizerSystem(false) || system === organizerSystem(true)) return "organizer";
     if (system === GLOBAL_SYSTEM) return "global";
     if (system === INSTRUCTION_CHECK_SYSTEM) return "instruction";
     throw new Error(`Unknown prompt: ${system.slice(0, 60)}`);

@@ -1,10 +1,19 @@
 import { join } from "node:path";
 
 import { globalViewPaths, projectViewPaths, type MemoryPaths } from "../core/paths.ts";
-import type { Item } from "../core/types.ts";
+import type { Item, ItemKind } from "../core/types.ts";
 import { safeSegment, slugify } from "../core/util.ts";
 
 export const SHOWN_STATUSES = ["active", "provisional", "source-missing"] as const;
+
+export const DURABLE_KINDS: readonly ItemKind[] = [
+    "decision",
+    "lesson",
+    "fact",
+    "reference",
+    "note",
+    "preference",
+];
 
 /** File name of an item page, without `.md`. The id keeps names unique. */
 export function itemFileName(item: Pick<Item, "id" | "title">): string {

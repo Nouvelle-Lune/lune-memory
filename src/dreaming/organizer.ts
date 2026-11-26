@@ -3,6 +3,12 @@ import { randomBytes } from "node:crypto";
 import type { EventRow, Item, ItemKind, Trust } from "../core/types.ts";
 import { errorMessage } from "../core/util.ts";
 import {
+    selectOrganizerWindow,
+    type OrganizerWindow,
+    type OrganizerWindowCoverage,
+} from "../memory/organizer-window.ts";
+import { DURABLE_KINDS } from "../memory/view-items.ts";
+import {
     asRecords,
     backgroundSource,
     eventHeader,
@@ -16,20 +22,35 @@ import {
     cleanTitle,
     excerpt,
     isBackgroundEvent,
+    ORGANIZER_BODY_END,
+    ORGANIZER_BODY_START,
     parseTrust,
     stringList,
 } from "./evidence.ts";
 import { renderInstructionSection, type InstructionFile } from "./instructions.ts";
 import { emptyUsage, parseJsonReply, type DreamingModel, type Usage } from "./model.ts";
 
-/** Current items that one Organizer sees at most. */
-const MAX_ITEMS = 300;
+export {
+    MAX_ITEMS,
+    MAX_OPEN_ITEMS,
+    MAX_RELATED_ITEMS,
+    selectOrganizerWindow,
+    type OrganizerWindow,
+    type OrganizerWindowCoverage,
+    type OrganizerWindowInput,
+    type OrganizerWindowItem,
+} from "../memory/organizer-window.ts";
+
 const INDEX_CHARS = 6000;
 const WIKI_CHARS = 1500;
 const ITEM_CHARS = 300;
 const EVENT_CHARS = 400;
-/** Longest body of a wiki page or of the Project Index. Other kinds use the default. */
-const LONG_BODY = 20_000;
+const MIN_INDEX_ITEMS = 5;
+const MIN_INDEX_DURABLE_ITEMS = 2;
+
+export const INDEX_STOPGAP_LINE =
+    "This project has no Project Index. All current items are shown below. Create the Project Index in this pass under rule 12.";
+export const INDEX_STOPGAP_RULE = `12. Project Index. When the input states that this project has no Project Index, include exactly one "create" op with kind "index" and title "Project Index". Ground it in events under rule 1: cite supporting session evidence, or use "from" for key existing active items whose content it sums up, and put every existing item it names in "links". Start the body directly with one plain sentence that says what the project is, with no leading heading. Follow with short "###" sections for the main parts of the project, naming the existing items or wiki pages that cover each part with [[Exact Title]] links copied verbatim from Current items. Keep the body within 4,000 characters, make no claims unsupported by the items or events, and never invent item IDs; the backend validates every op and rejects what breaks a rule.`;
 
 /** Kinds that the Organizer can create. Agent notes keep the `note` kind for themselves. */
 const CREATE_KINDS: Record<string, ItemKind> = {
@@ -44,9 +65,6 @@ const CREATE_KINDS: Record<string, ItemKind> = {
     wiki: "wiki",
     index: "index",
 };
-
-/** Items that are first in the input, because they change the most. */
-const FIRST_KINDS: readonly ItemKind[] = ["working_state", "open_item", "index", "wiki"];
 
 interface Evidence {
     events: EventRow[];
@@ -111,7 +129,7 @@ export interface OrganizerInput {
     /** Active global preferences. The Organizer does not change them. */
     globals: Item[];
     openBranches: string[];
-    closedBranches: Array<ClosedBranch & { items: Item[] }>;
+    closedBranches: ClosedBranch[];
     /** Shared instruction files of the project. */
     instructions: InstructionFile[];
 }
@@ -170,12 +188,18 @@ Reply with one JSON object and nothing else:
   ]
 }`;
 
+export function organizerSystem(indexStopgap: boolean): string {
+    return indexStopgap
+        ? ORGANIZER_SYSTEM.replace(/^11\. .+$/mu, (rule) => `${rule}\n${INDEX_STOPGAP_RULE}`)
+        : ORGANIZER_SYSTEM;
+}
+
 function indented(text: string): string[] {
     return text.split("\n").map((line) => (line ? `  ${line}` : ""));
 }
 
 function clip(text: string, max: number): string {
-    const value = text.trim();
+    const value = text.trimEnd();
     return value.length <= max ? value : `${value.slice(0, max)}\n[truncated]`;
 }
 
@@ -183,17 +207,26 @@ function clip(text: string, max: number): string {
 function itemBlock(item: Item): string[] {
     if (item.kind === "index" || item.kind === "wiki") {
         const max = item.kind === "index" ? INDEX_CHARS : WIKI_CHARS;
-        return [itemLine(item, 0), ...indented(clip(item.body, max))];
+        return [itemLine(item, 0), ORGANIZER_BODY_START, clip(item.body, max), ORGANIZER_BODY_END];
     }
     return [itemLine(item, ITEM_CHARS)];
 }
 
-function orderItems(items: Item[]): Item[] {
-    const first = (item: Item) => {
-        const rank = FIRST_KINDS.indexOf(item.kind);
-        return rank < 0 ? FIRST_KINDS.length : rank;
-    };
-    return [...items].sort((a, b) => first(a) - first(b) || b.updatedAt.localeCompare(a.updatedAt));
+export function needsIndexStopgap(
+    items: readonly Pick<Item, "kind" | "status">[],
+    window: Pick<OrganizerWindowCoverage, "truncated">,
+): boolean {
+    if (window.truncated) return false;
+    const active = items.filter((item) => item.status === "active");
+    return (
+        active.length >= MIN_INDEX_ITEMS &&
+        !active.some((item) => item.kind === "index") &&
+        active.filter((item) => DURABLE_KINDS.includes(item.kind)).length >= MIN_INDEX_DURABLE_ITEMS
+    );
+}
+
+function truncationWarning(window: OrganizerWindowCoverage): string {
+    return `Organizer window truncated to ${window.shown}/${window.total} items and ${window.durableShown}/${window.durableTotal} durable items.`;
 }
 
 function eventText(entry: SnapshotEvent, nonce: string): string[] {
@@ -221,15 +254,17 @@ function labelsOf(result: AnalyzerResult, events: EventRow[]): string {
     return labels.length ? labels.join(", ") : "none";
 }
 
-/** Render the user message of one Organizer call. */
-export function renderOrganizerInput(
+function renderInput(
     input: OrganizerInput,
+    window: OrganizerWindow<Item>,
+    indexStopgap: boolean,
     nonce: string = randomBytes(4).toString("hex"),
 ): string {
     const lines: string[] = ["# Project", `Name: ${input.projectName}`];
     lines.push(
         `Open Git branches: ${input.openBranches.length ? input.openBranches.join(", ") : "none known"}`,
     );
+    if (indexStopgap) lines.push(INDEX_STOPGAP_LINE);
 
     lines.push("", "# Global preferences (read-only)");
     if (input.globals.length)
@@ -241,9 +276,6 @@ export function renderOrganizerInput(
         for (const branch of input.closedBranches) {
             const closed = branch.closedAt ? ` at ${branch.closedAt}` : "";
             lines.push(`## ${branch.name} (${branch.status}${closed})`);
-            if (branch.items.length)
-                for (const item of branch.items) lines.push(...itemBlock(item));
-            else lines.push("No items.");
         }
     }
 
@@ -251,15 +283,12 @@ export function renderOrganizerInput(
     if (instructions) lines.push("", instructions);
 
     lines.push("", "# Current items");
-    const items = orderItems(input.items);
-    if (items.length) {
-        for (const item of items.slice(0, MAX_ITEMS)) lines.push(...itemBlock(item));
-        if (items.length > MAX_ITEMS) {
-            lines.push(`[${items.length - MAX_ITEMS} older items are not shown]`);
-        }
+    if (window.items.length) {
+        for (const item of window.items) lines.push(...itemBlock(item));
     } else {
         lines.push("None.");
     }
+    if (window.truncated) lines.push(`[${truncationWarning(window)}]`);
 
     lines.push(
         "",
@@ -321,6 +350,20 @@ export function renderOrganizerInput(
     return lines.join("\n");
 }
 
+function selectProjectWindow(input: OrganizerInput): OrganizerWindow<Item> {
+    return selectOrganizerWindow({
+        items: input.items,
+        results: input.results,
+        closedBranches: input.closedBranches.map((branch) => branch.name),
+    });
+}
+
+/** Render the user message of one Organizer call. */
+export function renderOrganizerInput(input: OrganizerInput, nonce?: string): string {
+    const window = selectProjectWindow(input);
+    return renderInput(input, window, needsIndexStopgap(input.items, window), nonce);
+}
+
 const REF = /^s(\d+)\.(e|c)(\d+)$/u;
 
 /** Resolve `sN.eM` and `sN.cK` refs. Unknown and background refs give a warning. */
@@ -379,6 +422,11 @@ function branchOf(value: unknown): string | null {
     return branch || null;
 }
 
+function operationBody(value: unknown): string | null {
+    // The commit needs the first line's indent to find the common prefix.
+    return typeof value === "string" && value.trim() ? value : null;
+}
+
 /**
  * Check the shape of the Organizer ops. The backend checks item ids, evidence provenance and
  * scope consistency when it commits. Invalid ops are dropped with a warning.
@@ -398,9 +446,8 @@ export function parseOrganizerReply(
                     warnings.push(`${where}: cannot create kind ${String(raw.kind)}`);
                     return;
                 }
-                const long = kind === "wiki" || kind === "index";
                 const title = cleanTitle(raw.title);
-                const body = cleanBody(raw.body, long ? LONG_BODY : undefined);
+                const body = operationBody(raw.body);
                 if (!title || !body) {
                     warnings.push(`${where}: create needs a title and a body`);
                     return;
@@ -431,7 +478,7 @@ export function parseOrganizerReply(
                     op: "update",
                     id,
                     title: cleanTitle(raw.title) || null,
-                    body: cleanBody(raw.body, LONG_BODY) || null,
+                    body: operationBody(raw.body),
                     trust: parseTrust(raw.trust),
                     events: evidence.events,
                     from: stringList(raw.from),
@@ -455,7 +502,7 @@ export function parseOrganizerReply(
             case "merge": {
                 const ids = [...new Set(stringList(raw.ids))];
                 const title = cleanTitle(raw.title);
-                const body = cleanBody(raw.body, LONG_BODY);
+                const body = operationBody(raw.body);
                 if (ids.length < 2 || !title || !body) {
                     warnings.push(`${where}: merge needs two or more ids, a title and a body`);
                     return;
@@ -484,17 +531,19 @@ export async function organizeProject(
     input: OrganizerInput,
     signal?: AbortSignal,
 ): Promise<OrganizerPlan> {
+    const window = selectProjectWindow(input);
+    const indexStopgap = needsIndexStopgap(input.items, window);
     const plan: OrganizerPlan = {
         summary: "",
         ops: [],
-        warnings: [],
+        warnings: window.truncated ? [truncationWarning(window)] : [],
         usage: emptyUsage(),
         error: null,
     };
     try {
         const completion = await model.complete(
-            ORGANIZER_SYSTEM,
-            renderOrganizerInput(input),
+            organizerSystem(indexStopgap),
+            renderInput(input, window, indexStopgap),
             signal,
         );
         plan.usage = completion.usage;
