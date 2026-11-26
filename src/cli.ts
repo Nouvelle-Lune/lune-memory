@@ -78,6 +78,23 @@ const VALUE_FLAGS = new Set([
     "context",
     "api",
     "url",
+    "view",
+]);
+
+const WEB_VIEWS = new Set([
+    "overview",
+    "memory",
+    "graph",
+    "state",
+    "sessions",
+    "search",
+    "runs",
+    "logs",
+    "projects",
+    "sources",
+    "dreaming",
+    "models",
+    "storage",
 ]);
 
 const IMPORT_TIMEOUT_MS = 10 * 60_000;
@@ -93,6 +110,8 @@ Setup
   setup                              Show the harnesses and their hooks
   setup <harness> [--root dir] [--disable] [--install-hook | --remove-hook]
   settings [--print]                 Open the local settings page
+  web [--view v] [--project id] [--print]
+                                     Open the local memory console
 
 Memory
   l1 [--harness h] [--session id] [--cwd dir]
@@ -145,7 +164,7 @@ class Args {
     readonly positional: string[] = [];
     private readonly flags = new Map<string, string | true>();
 
-    constructor(argv: string[]) {
+    constructor(argv: string[], command: string | undefined) {
         for (let i = 0; i < argv.length; i++) {
             const arg = argv[i] ?? "";
             if (arg === "--") {
@@ -165,7 +184,7 @@ class Args {
             if (BOOLEAN_FLAGS.has(name)) {
                 if (eq > 0) throw new UsageError(`--${name} takes no value`);
                 this.flags.set(name, true);
-            } else if (VALUE_FLAGS.has(name)) {
+            } else if (VALUE_FLAGS.has(name) && (name !== "view" || command === "web")) {
                 let value: string | undefined;
                 if (eq > 0) value = arg.slice(eq + 1);
                 else {
@@ -398,19 +417,40 @@ async function setupCommand(ctx: Context): Promise<number> {
 }
 
 async function settingsCommand(ctx: Context): Promise<number> {
+    return openWeb(ctx);
+}
+
+async function webCommand(ctx: Context): Promise<number> {
+    let next = ctx.args.value("view");
+    if (next !== undefined && !WEB_VIEWS.has(next)) throw new UsageError(`Unknown view: ${next}`);
+    const project = ctx.args.value("project");
+    if (project) {
+        const view = next ?? "memory";
+        const id = encodeURIComponent(project);
+        if (view === "memory" || view === "graph") next = `${view}?scope=project&project=${id}`;
+        else if (view === "state" || view === "sessions") next = `${view}?project=${id}`;
+    }
+    return openWeb(ctx, next);
+}
+
+async function openWeb(ctx: Context, next?: string): Promise<number> {
     const info = await ensureDaemon(ctx.paths, { autoStart: true });
     if (!info) {
         ctx.err(`The daemon did not start. See ${ctx.paths.logs}/daemon.log`);
         return 1;
     }
-    const url = `${info.url}/#token=${info.token}`;
+    const tokenUrl = `${info.url}/#token=${info.token}`;
+    const url = next ? `${tokenUrl}&next=${encodeURIComponent(next)}` : tokenUrl;
     ctx.out(url);
     if (ctx.args.has("print")) return 0;
+    // On Windows, a deep link's fragment contains a command separator for cmd.exe.
     const [command, args] =
         process.platform === "darwin"
             ? ["open", [url]]
             : process.platform === "win32"
-              ? ["cmd", ["/c", "start", "", url]]
+              ? next
+                  ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url]]
+                  : ["cmd", ["/c", "start", "", url]]
               : ["xdg-open", [url]];
     const child = spawn(command, args, { detached: true, stdio: "ignore" });
     child.on("error", () => ctx.err("Open the address above in a browser."));
@@ -1068,6 +1108,7 @@ async function mcpCommand(ctx: Context): Promise<number> {
 const COMMANDS: Record<string, Handler> = {
     setup: setupCommand,
     settings: settingsCommand,
+    web: webCommand,
     hook: hookCommandRun,
     l1: l1Command,
     search: searchCommand,
@@ -1146,7 +1187,7 @@ export async function main(argv: string[], partial: Partial<CliIo> = {}): Promis
         const handler = COMMANDS[name ?? ""];
         if (!handler) throw new UsageError(`Unknown command: ${name}`);
         // Global options go first so that `--` still ends the options of the command.
-        const args = new Args([...options, ...tail]);
+        const args = new Args([...options, ...tail], name);
         if (args.has("help")) {
             io.stdout.write(USAGE);
             return 0;

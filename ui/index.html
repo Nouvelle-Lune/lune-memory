@@ -4,7 +4,7 @@
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="referrer" content="no-referrer" />
-        <title>Lune Memory Settings</title>
+        <title>Lune Memory</title>
         <link rel="stylesheet" href="/ui/app.css" />
         <script type="module" blocking="render" src="/ui/app.js"></script>
     </head>
@@ -18,7 +18,7 @@
                 <div>
                     <div class="brand-name" lang="en">Lune Memory</div>
                     <div class="brand-sub" id="brand-sub" data-message="localSettings">
-                        Local settings
+                        Local memory console
                     </div>
                     <span class="conn" id="conn" hidden></span>
                 </div>
@@ -44,10 +44,11 @@
         </header>
         <div class="app" id="app" hidden>
             <aside class="sidebar">
-                <nav class="nav" id="nav" aria-label="Settings sections"></nav>
+                <nav class="nav" id="nav" aria-label="Navigation sections"></nav>
             </aside>
             <main class="main" id="main" tabindex="-1">
-                <header class="page-head">
+                <div class="stale-banner" id="stale-banner" hidden></div>
+                <header class="page-head" id="page-head">
                     <h1 id="page-title"></h1>
                     <p class="lede" id="page-lede"></p>
                 </header>
@@ -57,13 +58,13 @@
 
         <main class="locked" id="locked" hidden>
             <div class="locked-card">
-                <h1 data-message="lockedTitle">Open settings from your terminal</h1>
+                <h1 data-message="lockedTitle">Open Lune Memory from your terminal</h1>
                 <p data-message="lockedDescription">
                     This page needs an access token from the local lune-memory daemon. Run the
-                    command below to start the daemon if needed and open settings with a fresh
+                    command below to start the daemon if needed and open the web view with a fresh
                     token.
                 </p>
-                <pre class="command"><code>lune-memory settings</code></pre>
+                <pre class="command"><code>lune-memory web</code></pre>
                 <p class="hint" data-message="lockedHint">
                     The page keeps the token in this browser tab for the duration of the session.
                 </p>

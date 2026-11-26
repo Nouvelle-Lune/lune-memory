@@ -11,11 +11,17 @@ import {
     parseDream,
     parseHarnessList,
     parseL1,
+    parseL1PreviewQuery,
+    parseMemoryGraphQuery,
+    parseMemoryItemsQuery,
+    parseMemoryStateQuery,
     parseNoteUpdate,
     parseNoteWrite,
     parseProviderAdd,
     parseSearch,
+    parseSessionEventsQuery,
     parseWriter,
+    queryInteger,
     reqHarness,
     reqString,
     RequestError,
@@ -41,10 +47,41 @@ const CSP = [
     "frame-ancestors 'none'",
 ].join("; ");
 
-const UI_FILES: Record<string, { file: string; type: string }> = {
+const UI_FILES: Record<string, { file: string; type: string; vendor?: boolean }> = {
     "/": { file: "index.html", type: "text/html; charset=utf-8" },
-    "/ui/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
     "/ui/app.css": { file: "app.css", type: "text/css; charset=utf-8" },
+    "/ui/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+    "/ui/core/dom.js": { file: "core/dom.js", type: "text/javascript; charset=utf-8" },
+    "/ui/core/api.js": { file: "core/api.js", type: "text/javascript; charset=utf-8" },
+    "/ui/core/i18n.js": { file: "core/i18n.js", type: "text/javascript; charset=utf-8" },
+    "/ui/core/state.js": { file: "core/state.js", type: "text/javascript; charset=utf-8" },
+    "/ui/components/markdown.js": {
+        file: "components/markdown.js",
+        type: "text/javascript; charset=utf-8",
+    },
+    "/ui/components/diff.js": {
+        file: "components/diff.js",
+        type: "text/javascript; charset=utf-8",
+    },
+    "/ui/components/item-detail.js": {
+        file: "components/item-detail.js",
+        type: "text/javascript; charset=utf-8",
+    },
+    "/ui/graph/layout.js": { file: "graph/layout.js", type: "text/javascript; charset=utf-8" },
+    "/ui/graph/canvas.js": { file: "graph/canvas.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/settings.js": { file: "views/settings.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/overview.js": { file: "views/overview.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/memory.js": { file: "views/memory.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/graph.js": { file: "views/graph.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/state.js": { file: "views/state.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/sessions.js": { file: "views/sessions.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/search.js": { file: "views/search.js", type: "text/javascript; charset=utf-8" },
+    "/ui/views/runs.js": { file: "views/runs.js", type: "text/javascript; charset=utf-8" },
+    "/ui/vendor/d3-force.js": {
+        file: "d3-force.js",
+        type: "text/javascript; charset=utf-8",
+        vendor: true,
+    },
 };
 
 function hostName(host: string | undefined): string | null {
@@ -112,6 +149,7 @@ export interface AppOptions {
     scheduler?: DaemonScheduler;
     /** Folder with the settings UI files. The default is the ui folder of the package. */
     uiDir?: URL;
+    vendorDir?: URL;
     log?: DaemonLog;
     startedAt?: string;
 }
@@ -125,6 +163,7 @@ export function createApp(service: MemoryService, options: AppOptions): FastifyI
     const app = fastify({ logger: false, bodyLimit: 1024 * 1024 });
     const expected = Buffer.from(`Bearer ${options.token}`);
     const uiDir = options.uiDir ?? new URL("../../ui/", import.meta.url);
+    const vendorDir = options.vendorDir ?? new URL("../../dist/ui/vendor/", import.meta.url);
     const log: DaemonLog = options.log ?? ((message, details) => service.log(message, details));
     const streams = new Set<() => void>();
     const scheduler = options.scheduler;
@@ -183,7 +222,7 @@ export function createApp(service: MemoryService, options: AppOptions): FastifyI
         app.get(route, async (_request, reply) => {
             let content: Buffer;
             try {
-                content = readFileSync(new URL(entry.file, uiDir));
+                content = readFileSync(new URL(entry.file, entry.vendor ? vendorDir : uiDir));
             } catch {
                 return reply.code(404).send({ error: "The settings UI files are missing" });
             }
@@ -267,11 +306,35 @@ export function createApp(service: MemoryService, options: AppOptions): FastifyI
         },
     }));
 
+    app.get("/api/memory/state", async (request) =>
+        service.memoryState(parseMemoryStateQuery(queryOf(request))),
+    );
+
+    app.get("/api/memory/l1", async (request) =>
+        service.previewL1(parseL1PreviewQuery(queryOf(request))),
+    );
+
+    app.get("/api/memory/items", async (request) =>
+        service.memoryItems(parseMemoryItemsQuery(queryOf(request))),
+    );
+
+    app.get("/api/memory/items/:id", async (request) => service.memoryItem(paramOf(request, "id")));
+
+    app.get("/api/memory/graph", async (request) =>
+        service.memoryGraph(parseMemoryGraphQuery(queryOf(request))),
+    );
+
     app.get("/api/logs", async () => service.logs());
 
     app.get("/api/runs", async (request) =>
         service.runs(intQuery(queryOf(request).limit, "limit")),
     );
+
+    app.get("/api/runs/:id/changes", async (request) => {
+        const id = queryInteger(paramOf(request, "id"), "id");
+        if (id === undefined || id < 1) throw new RequestError("id must be a positive integer");
+        return service.runChanges(id);
+    });
 
     app.get("/api/projects", async (request) =>
         service.projects(flagQuery(queryOf(request).merged)),
@@ -285,6 +348,15 @@ export function createApp(service: MemoryService, options: AppOptions): FastifyI
             ...(limit !== undefined ? { limit } : {}),
             ...(project ? { projectId: project === UNASSIGNED ? null : project } : {}),
         });
+    });
+
+    app.get("/api/sessions/:harness/:id/events", async (request) => {
+        const harness = reqHarness({ harness: paramOf(request, "harness") }, "harness");
+        return service.sessionEvents(
+            harness,
+            paramOf(request, "id"),
+            parseSessionEventsQuery(queryOf(request)),
+        );
     });
 
     // Config and credentials ----------------------------------------------------------------

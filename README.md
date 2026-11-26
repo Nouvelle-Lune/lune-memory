@@ -22,7 +22,7 @@ npm install -g @lune_99/lune-memory
 lune-memory setup claude --install-hook
 lune-memory setup codex --install-hook
 lune-memory setup pi
-lune-memory settings
+lune-memory web
 ```
 
 npm installs pi-ai with the package. Each `setup` command turns on import for one harness and prints the command that adds the MCP
@@ -30,8 +30,9 @@ server, for example `claude mcp add --scope user lune-memory -- …`. Run that c
 run the printed `pi install` command instead; the Pi extension gives the same tools and the session
 summary.
 
-`lune-memory settings` opens the settings page in your browser. Select the Dreaming model and add
-its API key there. Without a model, import and search work, but no Dreaming pass runs.
+`lune-memory web` (or `lune-memory settings`) opens the local web console in your browser. Select
+the Dreaming model and add its API key there, and inspect memory items, wiki relationships and
+pipeline state. Without a model, import and search work, but no Dreaming pass runs.
 
 ## What it does
 
@@ -107,18 +108,25 @@ ignores the idle time. `lune-memory runs` lists passes and `lune-memory revert <
 `lune-memory mcp` runs the MCP server over stdio. In Pi the extension registers the same tools and
 fills in the session and folder.
 
-## Settings page
+## Web console and settings
 
-`lune-memory settings` starts the daemon if necessary and opens a local page. On the page you can:
+`lune-memory web [--view <section>] [--project <id>] [--print]` (and the compatible alias
+`lune-memory settings`) starts the daemon if necessary and opens the local web console. Memory
+observation in the console is strictly read-only; SQLite remains the single source of truth. On the
+page you can:
 
-- turn import on or off for each harness and change its session folder
-- select the Dreaming model, its thinking level and the pass limits; a picker with search and one
-  list of models for each provider replaces a long drop-down
-- add or remove provider API keys (the page never shows a stored key)
-- add your own provider that speaks the OpenAI Chat Completions, OpenAI Responses or Anthropic
-  Messages protocol, and let lune-memory list its models
-- start a pass, read the run history and revert a run
-- rename, merge, split and register projects
+- browse L1 startup context previews with line/byte/entry budget meters, L2 project indexes and wiki
+  pages, and L3 items with Markdown rendering, outgoing links, backlinks, L4 evidence citations and
+  revision diffs
+- explore an interactive force-directed relationship graph of wiki pages, memory items, project
+  exceptions, unresolved links and session evidence, plus an embedded local graph per item
+- inspect memory state diagnostics: item status/kind/trust/origin counts, Dreaming eligibility queue
+  with idle timers, Git branch lifecycle, shared instruction file drift, global promotions and
+  Markdown projection generations
+- search L4 transcripts, inspect session event streams with reverse memory citations, and diff items
+  changed by any Dreaming run
+- configure harness imports, the Dreaming model picker, provider API keys, custom endpoints,
+  projects, manual passes, reverts and forgets
 
 The same settings are in `~/.lune-memory/config.json` and in `lune-memory config get|set`.
 

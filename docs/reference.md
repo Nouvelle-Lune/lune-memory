@@ -151,41 +151,42 @@ or URL as defined per model.
 lune-memory <command> [options]
 ```
 
-| Command                                                                                                                                      | Purpose                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `setup`                                                                                                                                      | Show the state of each harness                                           |
-| `setup <harness> [--root dir] [--disable]`                                                                                                   | Turn import of one harness on or off and print the next steps            |
-| `setup <claude\|codex> --install-hook`                                                                                                       | Add the SessionStart hook; not for `pi`                                  |
-| `setup <claude\|codex> --remove-hook`                                                                                                        | Remove the SessionStart hook; not for `pi`                               |
-| `settings [--print]`                                                                                                                         | Open the settings page; `--print` only prints the address                |
-| `l1 [--harness h] [--session id] [--cwd dir]`                                                                                                | Print the session summary for a folder                                   |
-| `search <query...> [--project id \| --all] [--harness h] [--session id] [--since time] [--until time] [--limit n] [--context n] [--cwd dir]` | Search transcripts                                                       |
-| `location [--cwd dir]`                                                                                                                       | Print the project of a folder and its view paths                         |
-| `import [harness...]`                                                                                                                        | Import new sessions now                                                  |
-| `dream [--force] [--project id\|_unassigned] [harness:id...]`                                                                                | Run a Dreaming pass now                                                  |
-| `status`                                                                                                                                     | Show the daemon, the import, the Dreaming and the view state             |
-| `runs [--limit n]`                                                                                                                           | List the latest passes                                                   |
-| `sessions [--limit n] [--project id\|_unassigned]`                                                                                           | List imported sessions                                                   |
-| `revert <run> [--reprocess]`                                                                                                                 | Undo a pass; `--reprocess` marks its sessions unprocessed                |
-| `forget <harness> <id>`, `forget <harness:id>`                                                                                               | Delete a session and the memory that only it supports                    |
-| `regenerate`                                                                                                                                 | Write a new Markdown generation                                          |
-| `projects [--merged]`                                                                                                                        | List projects; `--merged` includes merged ones                           |
-| `register <path> [--name name]`                                                                                                              | Make a folder outside Git a project                                      |
-| `rename <project> <name...>`                                                                                                                 | Rename a project                                                         |
-| `merge <source> <target>`                                                                                                                    | Move one project into another                                            |
-| `split <git_common_dir\|remote\|path> <value> [--name name]`                                                                                 | Move one locator and its sessions to a project of its own                |
-| `config get [key.path]`                                                                                                                      | Print the configuration or one value                                     |
-| `config set <key.path> <value>`                                                                                                              | Change one value; the value is JSON or text                              |
-| `credential list`                                                                                                                            | List the stored keys without their values                                |
-| `credential set <provider>`                                                                                                                  | Store a key that you give on stdin                                       |
-| `credential remove <provider>`                                                                                                               | Remove a stored key                                                      |
-| `provider list`                                                                                                                              | List the custom providers, their protocol and URL, and their model count |
-| `provider add <id> --api <protocol> --url <base URL> [--name name] [--key] [--no-scan]`                                                      | Add a custom provider; `--key` reads the key from stdin                  |
-| `provider scan <id>`                                                                                                                         | List the models of a custom provider again                               |
-| `provider remove <id>`                                                                                                                       | Remove a custom provider and its stored key                              |
-| `daemon [run\|start\|stop\|status]`                                                                                                          | Run the daemon in front, start it in the background, stop it or show it  |
-| `mcp [--harness h] [--session id] [--cwd dir]`                                                                                               | Run the MCP server over stdio                                            |
-| `hook --harness <claude\|codex>`                                                                                                             | SessionStart hook; reads the hook input on stdin                         |
+| Command                                                                                                                                      | Purpose                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `setup`                                                                                                                                      | Show the state of each harness                                                                               |
+| `setup <harness> [--root dir] [--disable]`                                                                                                   | Turn import of one harness on or off and print the next steps                                                |
+| `setup <claude\|codex> --install-hook`                                                                                                       | Add the SessionStart hook; not for `pi`                                                                      |
+| `setup <claude\|codex> --remove-hook`                                                                                                        | Remove the SessionStart hook; not for `pi`                                                                   |
+| `settings [--print]`                                                                                                                         | Open the local web console; `--print` only prints the address                                                |
+| `web [--view v] [--project id] [--print]`                                                                                                    | Open the local web console, optionally deep-linking to a view (`overview`, `memory`, `graph`, `state`, etc.) |
+| `l1 [--harness h] [--session id] [--cwd dir]`                                                                                                | Print the session summary for a folder                                                                       |
+| `search <query...> [--project id \| --all] [--harness h] [--session id] [--since time] [--until time] [--limit n] [--context n] [--cwd dir]` | Search transcripts                                                                                           |
+| `location [--cwd dir]`                                                                                                                       | Print the project of a folder and its view paths                                                             |
+| `import [harness...]`                                                                                                                        | Import new sessions now                                                                                      |
+| `dream [--force] [--project id\|_unassigned] [harness:id...]`                                                                                | Run a Dreaming pass now                                                                                      |
+| `status`                                                                                                                                     | Show the daemon, the import, the Dreaming and the view state                                                 |
+| `runs [--limit n]`                                                                                                                           | List the latest passes                                                                                       |
+| `sessions [--limit n] [--project id\|_unassigned]`                                                                                           | List imported sessions                                                                                       |
+| `revert <run> [--reprocess]`                                                                                                                 | Undo a pass; `--reprocess` marks its sessions unprocessed                                                    |
+| `forget <harness> <id>`, `forget <harness:id>`                                                                                               | Delete a session and the memory that only it supports                                                        |
+| `regenerate`                                                                                                                                 | Write a new Markdown generation                                                                              |
+| `projects [--merged]`                                                                                                                        | List projects; `--merged` includes merged ones                                                               |
+| `register <path> [--name name]`                                                                                                              | Make a folder outside Git a project                                                                          |
+| `rename <project> <name...>`                                                                                                                 | Rename a project                                                                                             |
+| `merge <source> <target>`                                                                                                                    | Move one project into another                                                                                |
+| `split <git_common_dir\|remote\|path> <value> [--name name]`                                                                                 | Move one locator and its sessions to a project of its own                                                    |
+| `config get [key.path]`                                                                                                                      | Print the configuration or one value                                                                         |
+| `config set <key.path> <value>`                                                                                                              | Change one value; the value is JSON or text                                                                  |
+| `credential list`                                                                                                                            | List the stored keys without their values                                                                    |
+| `credential set <provider>`                                                                                                                  | Store a key that you give on stdin                                                                           |
+| `credential remove <provider>`                                                                                                               | Remove a stored key                                                                                          |
+| `provider list`                                                                                                                              | List the custom providers, their protocol and URL, and their model count                                     |
+| `provider add <id> --api <protocol> --url <base URL> [--name name] [--key] [--no-scan]`                                                      | Add a custom provider; `--key` reads the key from stdin                                                      |
+| `provider scan <id>`                                                                                                                         | List the models of a custom provider again                                                                   |
+| `provider remove <id>`                                                                                                                       | Remove a custom provider and its stored key                                                                  |
+| `daemon [run\|start\|stop\|status]`                                                                                                          | Run the daemon in front, start it in the background, stop it or show it                                      |
+| `mcp [--harness h] [--session id] [--cwd dir]`                                                                                               | Run the MCP server over stdio                                                                                |
+| `hook --harness <claude\|codex>`                                                                                                             | SessionStart hook; reads the hook input on stdin                                                             |
 
 `--home <dir>` selects the memory folder. It can come before the command name, as in the hook and
 MCP commands that `setup` writes. `--json` prints JSON. `--help` and `--version` work with every
@@ -624,8 +625,9 @@ unprocessed, so the next pass analyzes them again.
 ## Local API
 
 The daemon listens on `127.0.0.1` on a free port. `daemon.json` holds the address and a random
-token of 32 bytes in base64url. Only the settings page files (`/`, `/ui/app.js` and
-`/ui/app.css`) are public. Every other request, also to a path that does not exist, needs
+token of 32 bytes in base64url. Only the allowlisted web console assets (`/`, `/ui/app.css`,
+`/ui/app.js`, its modular `/ui/{core,components,graph,views}/*.js` scripts and
+`/ui/vendor/d3-force.js`) are public. Every other request, also to a path that does not exist, needs
 `Authorization: Bearer <token>`. The check uses the path after the router decodes it.
 
 | Check                                                    | Response |
@@ -641,37 +643,44 @@ token of 32 bytes in base64url. Only the settings page files (`/`, `/ui/app.js` 
 Errors have the body `{ "error": "<message>" }`. The settings page gets the token from the
 address fragment, so the token does not go to the server log or the `Referer` header.
 
-| Method and path                      | Purpose                                                                                                              |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/health`                    | `{ ok, version, pid, busy }`; `busy` is true while a pass runs                                                       |
-| `POST /api/l1`                       | Session summary for `harness`, `sessionId`, `cwd`                                                                    |
-| `POST /api/notes`                    | Write a note                                                                                                         |
-| `PUT /api/notes/:id`                 | Update a note                                                                                                        |
-| `POST /api/notes/:id/retract`        | Retract a note                                                                                                       |
-| `POST /api/search`                   | Search transcripts                                                                                                   |
-| `POST /api/location`                 | Project and view paths of a folder                                                                                   |
-| `POST /api/import`                   | Import now                                                                                                           |
-| `POST /api/dream`                    | Run a pass; `wait: false` returns 202 at once                                                                        |
-| `POST /api/regenerate`               | Write a new Markdown generation                                                                                      |
-| `POST /api/runs/:id/revert`          | Revert a pass                                                                                                        |
-| `POST /api/sessions/forget`          | Forget a session                                                                                                     |
-| `GET /api/status`                    | Daemon, import, Dreaming and view state                                                                              |
-| `GET /api/logs`                      | Recent daemon log lines, file path and truncation flag                                                               |
-| `GET /api/runs`                      | Latest passes                                                                                                        |
-| `GET /api/projects`                  | Projects and their locators                                                                                          |
-| `GET /api/sessions`                  | Imported sessions                                                                                                    |
-| `GET /api/config`, `PUT /api/config` | Read or replace the whole configuration                                                                              |
-| `GET /api/credentials`               | Stored providers and key types                                                                                       |
-| `PUT /api/credentials/:provider`     | Store a key; an empty key removes it                                                                                 |
-| `GET /api/providers`                 | `{ providers, error }`: providers and models of pi-ai and `models.json`; `error` says why `models.json` did not load |
-| `POST /api/providers`                | Add a custom provider; 201 with `{ id, scan, scanError }`                                                            |
-| `DELETE /api/providers/:id`          | Remove a custom provider and its stored key                                                                          |
-| `POST /api/providers/:id/scan`       | List the models of a custom provider again                                                                           |
-| `POST /api/projects`                 | Register a folder                                                                                                    |
-| `POST /api/projects/merge`           | Merge two projects                                                                                                   |
-| `POST /api/projects/split`           | Split a locator off                                                                                                  |
-| `POST /api/projects/:id/rename`      | Rename a project                                                                                                     |
-| `GET /api/events`                    | Server-sent events                                                                                                   |
+| Method and path                         | Purpose                                                                                                                                                                 |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`                       | `{ ok, version, pid, busy }`; `busy` is true while a pass runs                                                                                                          |
+| `POST /api/l1`                          | Session summary for `harness`, `sessionId`, `cwd`                                                                                                                       |
+| `POST /api/notes`                       | Write a note                                                                                                                                                            |
+| `PUT /api/notes/:id`                    | Update a note                                                                                                                                                           |
+| `POST /api/notes/:id/retract`           | Retract a note                                                                                                                                                          |
+| `POST /api/search`                      | Search transcripts                                                                                                                                                      |
+| `POST /api/location`                    | Project and view paths of a folder                                                                                                                                      |
+| `POST /api/import`                      | Import now                                                                                                                                                              |
+| `POST /api/dream`                       | Run a pass; `wait: false` returns 202 at once                                                                                                                           |
+| `POST /api/regenerate`                  | Write a new Markdown generation                                                                                                                                         |
+| `POST /api/runs/:id/revert`             | Revert a pass                                                                                                                                                           |
+| `POST /api/sessions/forget`             | Forget a session                                                                                                                                                        |
+| `GET /api/status`                       | Daemon, import, Dreaming, view state and item counts (`counts.items` and `counts.itemsByKind`)                                                                          |
+| `GET /api/memory/state`                 | Read-only memory diagnostics (`?project=`, `?live=1\|0`): item matrix, Dreaming queue, branches, instructions, global pass and projections                              |
+| `GET /api/memory/l1`                    | Read-only L1 startup preview (`?project=`, `?branch=`, `?live=1\|0`) with budget counters and structured entry list                                                     |
+| `GET /api/memory/items`                 | Paginated read-only memory items (`?scope=`, `?project=`, `?kind=`, `?status=`, `?trust=`, `?origin=`, `?branch=`, `?general=`, `?q=`, `?sort=`, `?limit=`, `?offset=`) |
+| `GET /api/memory/items/:id`             | Read-only item detail with Markdown body, outgoing links, backlinks with snippets, L4 evidence and revision history                                                     |
+| `GET /api/memory/graph`                 | Read-only memory relationship graph (`?scope=`, `?project=`, `?includeRetired=`, `?includeGhosts=`, `?includeSessions=`, `?includeCoSession=`, `?focus=`, `?hops=`)     |
+| `GET /api/logs`                         | Recent daemon log lines, file path and truncation flag                                                                                                                  |
+| `GET /api/runs`                         | Latest passes                                                                                                                                                           |
+| `GET /api/runs/:id/changes`             | Read-only item revision diffs committed by a specific run                                                                                                               |
+| `GET /api/projects`                     | Projects and their locators                                                                                                                                             |
+| `GET /api/sessions`                     | Imported sessions                                                                                                                                                       |
+| `GET /api/sessions/:harness/:id/events` | Paginated L4 session event stream (`?aroundSeq=`, `?offset=`, `?limit=`, `?includeBackground=`) with reverse `citedBy` memory citations                                 |
+| `GET /api/config`, `PUT /api/config`    | Read or replace the whole configuration                                                                                                                                 |
+| `GET /api/credentials`                  | Stored providers and key types                                                                                                                                          |
+| `PUT /api/credentials/:provider`        | Store a key; an empty key removes it                                                                                                                                    |
+| `GET /api/providers`                    | `{ providers, error }`: providers and models of pi-ai and `models.json`; `error` says why `models.json` did not load                                                    |
+| `POST /api/providers`                   | Add a custom provider; 201 with `{ id, scan, scanError }`                                                                                                               |
+| `DELETE /api/providers/:id`             | Remove a custom provider and its stored key                                                                                                                             |
+| `POST /api/providers/:id/scan`          | List the models of a custom provider again                                                                                                                              |
+| `POST /api/projects`                    | Register a folder                                                                                                                                                       |
+| `POST /api/projects/merge`              | Merge two projects                                                                                                                                                      |
+| `POST /api/projects/split`              | Split a locator off                                                                                                                                                     |
+| `POST /api/projects/:id/rename`         | Rename a project                                                                                                                                                        |
+| `GET /api/events`                       | Server-sent events                                                                                                                                                      |
 
 `GET /api/events` sends `ready` with the version first. Then it sends `import`, `dream`, `index`,
 `config` and `log` events, and a ping comment every 25 seconds.
