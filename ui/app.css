@@ -792,7 +792,7 @@ code {
 
 .btn.small {
     min-height: 29px;
-    padding: 0 9px;
+    padding: 4px 10px;
     font-size: 12.5px;
 }
 
@@ -1110,6 +1110,23 @@ code {
 .table .end {
     text-align: right;
     white-space: nowrap;
+}
+
+/* Prevent anywhere-wrapping inside tables from collapsing flexible columns to single glyphs. */
+.table code,
+.table .cell-title,
+.table .cell-sub {
+    overflow-wrap: break-word;
+}
+
+.table :where(td:first-child:has(.cell-title)) {
+    min-width: 180px;
+}
+
+.cell-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
 }
 
 .cell-title {
@@ -3159,6 +3176,61 @@ body.has-savebar .toasts {
 
 .table tbody tr.selected-row td {
     background: var(--accent-soft);
+}
+
+.runs-table td:first-child {
+    min-width: 132px;
+    white-space: nowrap;
+}
+
+.runs-table .row-actions {
+    flex-wrap: nowrap;
+}
+
+.runs-table td:nth-child(2),
+.branches-table td:nth-child(2) {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.runs-table td:nth-child(5) {
+    min-width: 220px;
+}
+
+.runs-table .cell-meta code {
+    display: inline-block;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+}
+
+.runs-table .cell-error,
+.runs-table .cell-warn {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    max-width: 360px;
+    overflow-wrap: break-word;
+}
+
+.branches-table th:first-child,
+.branches-table td:first-child {
+    min-width: 140px;
+    max-width: clamp(160px, 24vw, 340px);
+}
+
+.branches-table td:first-child code {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
 }
 
 /* Workspace responsive breakpoints --------------------------------------------------------- */
