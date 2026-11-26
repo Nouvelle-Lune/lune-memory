@@ -752,24 +752,6 @@ function renderLocalGraphSidebar() {
             ),
         ),
         h("div", { class: "local-graph-host", id: "memory-local-graph" }),
-        h(
-            "div",
-            { class: "local-graph-actions" },
-            h(
-                "button",
-                {
-                    type: "button",
-                    class: "btn small",
-                    onclick: () =>
-                        navigateTo("graph", {
-                            scope: item.scope === "global" ? "global" : "project",
-                            ...(item.projectId ? { project: item.projectId } : {}),
-                            focus: item.id,
-                        }),
-                },
-                t("openInGraph"),
-            ),
-        ),
     );
 }
 
