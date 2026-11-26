@@ -30,7 +30,14 @@ import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
 import { fullL1View, l1Entries, type FullL1View, type L1Result } from "./l1.ts";
 import { buildScopeLinkLookup, itemLinkTarget, rewriteWikiLinks } from "./links.ts";
-import { isShown, itemFileName, itemFolder, itemIndexAlias, SHOWN_STATUSES } from "./view-items.ts";
+import {
+    DURABLE_KINDS,
+    isShown,
+    itemFileName,
+    itemFolder,
+    itemIndexAlias,
+    SHOWN_STATUSES,
+} from "./view-items.ts";
 
 export { itemFileName } from "./view-items.ts";
 
@@ -58,7 +65,9 @@ const KIND_TITLES: Record<ItemKind, string> = {
     note: "Notes",
 };
 
-const DURABLE_KINDS: readonly ItemKind[] = ["decision", "lesson", "fact", "reference", "note"];
+const DURABLE_KNOWLEDGE_KINDS: readonly ItemKind[] = DURABLE_KINDS.filter(
+    (kind) => kind !== "preference",
+);
 
 const READ_ONLY_NOTE =
     "> Read-only view that lune-memory generates from its database. Edits are lost at the next Dreaming pass.";
@@ -219,7 +228,7 @@ function renderProjectIndex(
     if (index.length) {
         for (const item of index) lines.push(rewriteWikiLinks(item.body.trim(), ctx.titles), "");
     } else {
-        lines.push("No Project Index yet. The next Dreaming pass writes it.", "");
+        lines.push("No Project Index yet. The list below is generated from the stored items.", "");
     }
 
     const state = active.filter((item) => item.kind === "working_state");
@@ -263,10 +272,10 @@ function renderProjectIndex(
     const wiki = active.filter((item) => item.kind === "wiki");
     if (wiki.length) lines.push("## Wiki", "", ...wiki.map((item) => listLine(item)), "");
 
-    const durable = active.filter((item) => DURABLE_KINDS.includes(item.kind));
+    const durable = active.filter((item) => DURABLE_KNOWLEDGE_KINDS.includes(item.kind));
     if (durable.length) {
         lines.push("## Durable knowledge", "");
-        for (const kind of DURABLE_KINDS) {
+        for (const kind of DURABLE_KNOWLEDGE_KINDS) {
             const group = durable.filter((item) => item.kind === kind);
             if (group.length)
                 lines.push(

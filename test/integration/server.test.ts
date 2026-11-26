@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import type { Item } from "../../src/core/types.ts";
+import { putItem } from "../../src/store/rows.ts";
+import { makeItem } from "../harness/memory.ts";
 import { openTestDaemon, TEST_TOKEN, type Json, type TestDaemon } from "../harness/daemon.ts";
 import { startEndpoint } from "../harness/endpoint.ts";
 
@@ -505,5 +508,72 @@ describe("custom providers", () => {
             payload: JSON.stringify({ id: "acme" }),
         });
         assert.equal(response.statusCode, 401);
+    });
+});
+
+describe("organizer window in the memory state", () => {
+    function addProject(id: string, mergedInto: string | null = null): void {
+        daemon.service.store.run(
+            "INSERT INTO projects(id, name, root, merged_into, created_at) VALUES (?, ?, NULL, ?, 'x')",
+            id,
+            `Project ${id}`,
+            mergedInto,
+        );
+    }
+
+    function addItems(projectId: string, count: number, overrides: Partial<Item> = {}): void {
+        for (let i = 0; i < count; i++) {
+            putItem(
+                daemon.service.store,
+                makeItem({
+                    id: `${projectId}-${overrides.kind ?? "decision"}-${i}`,
+                    projectId,
+                    title: `Zebra ${i}`,
+                    updatedAt: new Date(
+                        Date.parse("2030-01-01T00:00:00.000Z") - i * 1000,
+                    ).toISOString(),
+                    ...overrides,
+                }),
+            );
+        }
+    }
+
+    it("reports the window coverage of every project that is not merged", async () => {
+        addProject("p-big");
+        addProject("p-small");
+        addProject("p-empty");
+        addProject("p-merged", "p-small");
+        addItems("p-big", 305);
+        addItems("p-small", 3);
+        addItems("p-small", 2, { kind: "open_item" });
+        addItems("p-small", 1, { status: "retired", id: "p-small-retired" });
+        addItems("p-merged", 4);
+
+        const response = await daemon.api("GET", "/api/memory/state");
+
+        assert.equal(response.status, 200);
+        assert.deepEqual(response.body.organizerWindow, {
+            "p-big": {
+                shown: 300,
+                total: 305,
+                durableShown: 300,
+                durableTotal: 305,
+                truncated: true,
+            },
+            "p-small": { shown: 5, total: 5, durableShown: 3, durableTotal: 3, truncated: false },
+            "p-empty": { shown: 0, total: 0, durableShown: 0, durableTotal: 0, truncated: false },
+        });
+    });
+
+    it("limits the coverage to the requested project", async () => {
+        addProject("p-one");
+        addProject("p-two");
+        addItems("p-one", 2);
+        addItems("p-two", 4);
+
+        const response = await daemon.api("GET", "/api/memory/state?project=p-two");
+
+        assert.deepEqual(Object.keys(response.body.organizerWindow), ["p-two"]);
+        assert.equal(response.body.organizerWindow["p-two"].total, 4);
     });
 });

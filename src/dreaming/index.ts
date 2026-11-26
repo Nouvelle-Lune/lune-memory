@@ -2,9 +2,10 @@ import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
 import type { MemoryConfig } from "../core/config.ts";
 import type { MemoryPaths } from "../core/paths.ts";
-import type { Item, Project } from "../core/types.ts";
+import type { Project } from "../core/types.ts";
 import { errorMessage, mapLimit, newId, nowIso, takePidLock } from "../core/util.ts";
 import { regenerateProjection } from "../memory/projection.ts";
+import { SHOWN_STATUSES } from "../memory/view-items.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems, listProjects } from "../store/rows.ts";
 import { analyzeSessions, type AnalyzerInput, type AnalyzerResult } from "./analyzer.ts";
@@ -117,9 +118,6 @@ export interface PassSummary {
     errors: string[];
 }
 
-/** Statuses of item lists that the Organizer sees. */
-const ORGANIZER_STATUSES = ["active", "provisional", "source-missing"] as const;
-
 /** Error for a pass that another process runs now. */
 export class DreamingBusyError extends Error {
     constructor(holder: number | null) {
@@ -167,8 +165,8 @@ interface ProjectWork {
     projectId: string;
     results: AnalyzerResult[];
     closed: ClosedBranch[];
-    /** Items of the closed branches. The Organizer can keep what is still useful. */
-    closedItems: Map<string, Item[]>;
+    /** The Organizer can keep useful content from closed branches that still have items. */
+    hasClosedItems: boolean;
     /**
      * Lines of the shared instruction files changed since their last check, and the instruction
      * check compares the items with them.
@@ -177,8 +175,7 @@ interface ProjectWork {
 }
 
 function needsOrganizer(work: ProjectWork): boolean {
-    if (work.results.length) return true;
-    return [...work.closedItems.values()].some((items) => items.length > 0);
+    return work.results.length > 0 || work.hasClosedItems;
 }
 
 /** True when the project run calls the model, for the Organizer or for the instruction check. */
@@ -271,7 +268,7 @@ async function runLocked(
                 projectId,
                 results: [],
                 closed: [],
-                closedItems: new Map(),
+                hasClosedItems: false,
                 instructionCheck: false,
             };
             work.set(projectId, entry);
@@ -289,17 +286,15 @@ async function runLocked(
         if (!closed.length) continue;
         const entry = projectWork(projectId);
         entry.closed = closed;
-        for (const branch of closed) {
-            entry.closedItems.set(
-                branch.name,
+        entry.hasClosedItems = closed.some(
+            (branch) =>
                 listItems(store, {
                     scope: "project",
                     projectId,
                     branch: branch.name,
                     status: ["active", "provisional"],
-                }),
-            );
-        }
+                }).length > 0,
+        );
     }
 
     // A pass for chosen sessions checks no instruction files. The next pass without a session
@@ -371,12 +366,12 @@ async function runLocked(
     addPins(
         itemPins,
         pinItemSources(store, [
-            ...listItems(store, { scope: "global", status: [...ORGANIZER_STATUSES] }),
+            ...listItems(store, { scope: "global", status: SHOWN_STATUSES }),
             ...[...itemProjects].flatMap((projectId) =>
                 listItems(store, {
                     scope: "project",
                     projectId,
-                    status: [...ORGANIZER_STATUSES],
+                    status: SHOWN_STATUSES,
                 }),
             ),
             ...found.eligible.flatMap((snapshot) => [...snapshot.notes, ...snapshot.earlier]),
@@ -557,7 +552,7 @@ function analyzerInput(
         projectItems: listItems(store, {
             scope: "project",
             projectId: snapshot.projectId,
-            status: [...ORGANIZER_STATUSES],
+            status: SHOWN_STATUSES,
         }),
         instructions,
     };
@@ -627,6 +622,7 @@ async function runProject(
     // The run row records the analyzer, Organizer and instruction check usage of its sessions.
     const usage = emptyUsage();
     const modelUsage = emptyUsage();
+    const warnings = work.results.flatMap((entry) => entry.warnings);
     const result: ProjectPassResult = {
         projectId: work.projectId,
         status: "failed",
@@ -634,7 +630,7 @@ async function runProject(
         sessions,
         counts: null,
         summary: "",
-        warnings: [],
+        warnings,
         error: null,
     };
     for (const entry of work.results) addUsage(usage, entry.usage);
@@ -644,7 +640,6 @@ async function runProject(
         if (!project) throw new Error(`Project ${work.projectId} does not exist`);
         let ops: OrganizerOp[] = [];
         const itemPins = new Map(context.itemPins);
-        const warnings = work.results.flatMap((entry) => entry.warnings);
         let files: InstructionFile[] = [];
         if (needsModel(work)) {
             const read = projectInstructions(store, context.instructions, project.id);
@@ -660,7 +655,7 @@ async function runProject(
                 items: listItems(store, {
                     scope: "project",
                     projectId: project.id,
-                    status: [...ORGANIZER_STATUSES],
+                    status: SHOWN_STATUSES,
                 }),
                 globals: listItems(store, {
                     scope: "global",
@@ -668,21 +663,11 @@ async function runProject(
                     status: ["active"],
                 }),
                 openBranches: openBranches(store, project.id),
-                closedBranches: work.closed.map((branch) => ({
-                    ...branch,
-                    items: work.closedItems.get(branch.name) ?? [],
-                })),
+                closedBranches: work.closed,
                 instructions: files,
             };
             // The model judges these items with their evidence as it is now.
-            addPins(
-                itemPins,
-                pinItemSources(store, [
-                    ...input.items,
-                    ...input.globals,
-                    ...input.closedBranches.flatMap((branch) => branch.items),
-                ]),
-            );
+            addPins(itemPins, pinItemSources(store, [...input.items, ...input.globals]));
             called = true;
             const plan = await organizeProject(model, input, context.signal);
             addUsage(usage, plan.usage);

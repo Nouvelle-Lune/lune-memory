@@ -31,10 +31,13 @@ import {
     BRANCH_KINDS,
     checkEvidence,
     clampTrust,
+    DEFAULT_BODY_CHARS,
     eventId,
     eventSource,
     hasUserEvent,
     idemKey,
+    ORGANIZER_BODY_END,
+    ORGANIZER_BODY_START,
     uniqueSources,
     type EventPins,
 } from "./evidence.ts";
@@ -50,6 +53,9 @@ import {
 import type { Usage } from "./model.ts";
 import type { CreateOp, MergeOp, OrganizerOp, RetireOp, UpdateOp } from "./organizer.ts";
 import { reviewEarlier } from "./review.ts";
+
+const LONG_BODY = 20_000;
+const MAX_WORKING_STATE_SOURCES = 50;
 
 export interface CommitCounts {
     created: number;
@@ -146,6 +152,65 @@ class Stale extends Rejected {}
 
 function staleMessage(changed: readonly string[]): string {
     return `evidence changed during the pass: ${changed.join(", ")}`;
+}
+
+function normalizeOrganizerBody(body: string, max = DEFAULT_BODY_CHARS): string {
+    const lines = body
+        .replace(/^\s*\n/u, "")
+        .trimEnd()
+        .split(/\r?\n/u);
+    if (lines[0]?.trim() === ORGANIZER_BODY_START) lines.shift();
+    if (lines.at(-1)?.trim() === ORGANIZER_BODY_END) lines.pop();
+
+    const first = lines.find((line) => line.trim());
+    if (first === undefined) return "";
+    let indent = first.search(/\S/u);
+    for (const line of lines) {
+        if (!indent) break;
+        if (!line.trim()) continue;
+        let shared = 0;
+        while (shared < indent && first[shared] === line[shared]) shared++;
+        indent = shared;
+    }
+    return lines
+        .map((line) => line.slice(indent))
+        .join("\n")
+        .replace(/^\s*\n/u, "")
+        .trimEnd()
+        .slice(0, max);
+}
+
+function timestamp(value: string | null | undefined): number | undefined {
+    const time = Date.parse(value ?? "");
+    return Number.isNaN(time) ? undefined : time;
+}
+
+function newestWorkingStateEvents(store: Store, events: readonly EventRow[]): EventRow[] {
+    const ordered = events
+        .map((event) => ({
+            event,
+            session: `${event.harness}:${event.sessionId}`,
+            time: timestamp(event.time) ?? -Infinity,
+        }))
+        .sort((a, b) => a.event.seq - b.event.seq);
+    const sessionTimes = new Map<string, number>();
+    for (const { session, time } of ordered) {
+        if (Number.isFinite(time) && !sessionTimes.has(session)) sessionTimes.set(session, time);
+    }
+    // Event sequence preserves session order when timestamps are missing or out of order.
+    for (const entry of ordered) {
+        let previous = sessionTimes.get(entry.session);
+        if (previous === undefined) {
+            const session = getSession(store, entry.event.harness, entry.event.sessionId);
+            previous = timestamp(session?.updatedAt) ?? timestamp(session?.changedAt) ?? -Infinity;
+        }
+        entry.time = Math.max(previous, entry.time);
+        sessionTimes.set(entry.session, entry.time);
+    }
+    return ordered
+        .sort((a, b) => b.time - a.time || b.event.seq - a.event.seq)
+        .slice(0, MAX_WORKING_STATE_SOURCES)
+        .map(({ event }) => event);
 }
 
 function sameSources(a: readonly SourceRef[], b: readonly SourceRef[]): boolean {
@@ -524,7 +589,10 @@ class ProjectCommit {
             ...events.map(eventSource),
             ...this.linkSources(op.links, op.kind),
         ]);
-        const hash = contentHash(op.title, op.body);
+        const long = op.kind === "wiki" || op.kind === "index";
+        const body = normalizeOrganizerBody(op.body, long ? LONG_BODY : undefined);
+        if (!body) reject(`"${op.title}" needs a body`);
+        const hash = contentHash(op.title, body);
         const key = idemKey(op.kind, events, `project:${this.projectId}`, op.title);
         const known = this.store.get(
             "SELECT item_id FROM item_keys WHERE idem_key = ? AND content_hash = ?",
@@ -540,7 +608,7 @@ class ProjectCommit {
             projectId: this.projectId,
             kind: op.kind,
             title: op.title,
-            body: op.body,
+            body,
             branch: this.resolveBranch(op.kind, op.branch, events),
             trust: clampTrust(op.trust, events, op.kind),
             status: "active",
@@ -570,13 +638,23 @@ class ProjectCommit {
     private update(op: UpdateOp): void {
         const before = this.target(op.id);
         const cited = [...op.events.map(eventSource), ...this.fromSources(op.from)];
-        const sources = uniqueSources([
+        let sources = uniqueSources([
             ...before.sources,
             ...cited,
             ...this.linkSources(op.links, before.kind, before.id),
         ]);
-        const events = this.evidence(sources, before.kind);
+        let events = this.evidence(sources, before.kind);
         if (!events.length) reject(`item ${before.id} would have no evidence`);
+        if (
+            before.kind === "working_state" &&
+            sources.filter((source) => source.kind === "event").length > MAX_WORKING_STATE_SOURCES
+        ) {
+            events = newestWorkingStateEvents(this.store, events);
+            const recent = new Set(events.map(eventId));
+            sources = sources.filter(
+                (source) => source.kind === "item" || recent.has(sourceKey(source)),
+            );
+        }
         this.requireUserStatement(before.kind, events, `preference ${before.id}`);
         const general =
             before.kind === "preference" ? (op.general ?? before.general) : before.general;
@@ -586,7 +664,7 @@ class ProjectCommit {
             );
         }
         const title = op.title ?? before.title;
-        const body = op.body ?? before.body;
+        const body = normalizeOrganizerBody(op.body ?? "", LONG_BODY) || before.body;
         const branch =
             op.branch === undefined
                 ? before.branch
@@ -658,11 +736,13 @@ class ProjectCommit {
             (best, item) => (TRUST_RANK[item.trust] > TRUST_RANK[best] ? item.trust : best),
             "inference",
         );
+        const body = normalizeOrganizerBody(op.body, LONG_BODY);
+        if (!body) reject("a merge needs a body");
         const after: Item = {
             ...keep,
             title: op.title,
-            body: op.body,
-            contentHash: contentHash(op.title, op.body),
+            body,
+            contentHash: contentHash(op.title, body),
             trust: clampTrust(claimed, events, keep.kind),
             status: "active",
             general: items.some((item) => item.general) && hasUserEvent(events),

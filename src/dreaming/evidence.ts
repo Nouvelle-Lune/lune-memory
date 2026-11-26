@@ -243,12 +243,16 @@ export function idemKey(
     return `${scope}|${sha256(`${kind}|${parts.join("|")}`)}`;
 }
 
+export const DEFAULT_BODY_CHARS = 8000;
+export const ORGANIZER_BODY_START = "<<<body";
+export const ORGANIZER_BODY_END = "body>>>";
+
 /** Plain text of a model field, with collapsed white space in titles. */
 export function cleanTitle(value: unknown, max = 200): string {
     return typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
 }
 
-export function cleanBody(value: unknown, max = 8000): string {
+export function cleanBody(value: unknown, max = DEFAULT_BODY_CHARS): string {
     return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 

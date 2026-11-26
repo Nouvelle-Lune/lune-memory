@@ -59,6 +59,11 @@ import {
     resolveWikiLink,
     type ItemReferenceRelation,
 } from "./links.ts";
+import {
+    selectOrganizerWindow,
+    type OrganizerWindowCoverage,
+    type OrganizerWindowItem,
+} from "./organizer-window.ts";
 import { currentGeneration, projectionStale } from "./projection.ts";
 import { itemViewPath, SHOWN_STATUSES } from "./view-items.ts";
 
@@ -166,6 +171,7 @@ export interface MemoryStateSnapshot {
         }>;
     };
     branches: BranchSnapshot[];
+    organizerWindow: Record<string, OrganizerWindowCoverage>;
     instructions: InstructionsSnapshot;
     globalPass: {
         activeGlobals: number;
@@ -576,6 +582,44 @@ function inspectProjection(
     };
 }
 
+function inspectOrganizerWindow(
+    store: Store,
+    projectId: string | null,
+): MemoryStateSnapshot["organizerWindow"] {
+    const byProject = new Map<string, OrganizerWindowItem[]>();
+    for (const row of store.all(
+        `SELECT p.id AS project_id, i.id, i.kind, i.title, i.status, i.branch, i.updated_at
+         FROM projects p
+         LEFT JOIN items i ON i.project_id = p.id AND i.scope = 'project'
+             AND i.status IN (SELECT value FROM json_each(?))
+         WHERE p.merged_into IS NULL AND (? IS NULL OR p.id = ?)`,
+        JSON.stringify(SHOWN_STATUSES),
+        projectId,
+        projectId,
+    )) {
+        const project = text(row, "project_id");
+        const items = byProject.get(project) ?? [];
+        const id = textOrNull(row, "id");
+        if (id !== null) {
+            items.push({
+                id,
+                kind: text(row, "kind") as ItemKind,
+                title: text(row, "title"),
+                status: text(row, "status") as ItemStatus,
+                branch: textOrNull(row, "branch"),
+                updatedAt: text(row, "updated_at"),
+            });
+        }
+        byProject.set(project, items);
+    }
+    return Object.fromEntries(
+        [...byProject].map(([project, items]) => {
+            const { items: _items, ...coverage } = selectOrganizerWindow({ items, results: [] });
+            return [project, coverage];
+        }),
+    );
+}
+
 export function inspectMemoryState(
     store: Store,
     paths: MemoryPaths,
@@ -591,6 +635,7 @@ export function inspectMemoryState(
         items: stateItemCounts(store, projectId),
         pipeline: inspectPipeline(store, projectId, config.dreaming, now),
         branches: inspectBranches(store, projectId, live),
+        organizerWindow: inspectOrganizerWindow(store, projectId),
         instructions: inspectInstructions(store, projectId, live),
         globalPass: inspectGlobalPass(store, config.dreaming),
         projection: inspectProjection(store, paths, live),
