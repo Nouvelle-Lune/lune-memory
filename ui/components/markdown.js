@@ -106,13 +106,65 @@ function isTableSeparator(line) {
     return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/u.test(line);
 }
 
+function parseOpeningFence(line) {
+    const match = line.match(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/u);
+    if (!match) return null;
+    const marker = match[1];
+    const info = match[2] ?? "";
+    // CommonMark forbids backticks in backtick fence info strings, preventing inline ```code``` from opening a block.
+    if (marker[0] === "`" && info.includes("`")) return null;
+    const lang = info.trim().split(/\s+/u)[0] ?? "";
+    return { char: marker[0], length: marker.length, lang };
+}
+
+function isClosingFence(line, fence) {
+    const match = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/u);
+    if (!match) return false;
+    return match[1][0] === fence.char && match[1].length >= fence.length;
+}
+
 function splitTableRow(line) {
-    return line
+    const trimmed = line
         .trim()
         .replace(/^\|/u, "")
-        .replace(/\|$/u, "")
-        .split("|")
-        .map((cell) => cell.trim());
+        .replace(/(?<!\\)\|$/u, "");
+    const cells = [];
+    let current = "";
+    let inCode = false;
+    let wikiDepth = 0;
+    for (let idx = 0; idx < trimmed.length; idx++) {
+        const ch = trimmed[idx];
+        if (ch === "\\" && idx + 1 < trimmed.length && trimmed[idx + 1] === "|") {
+            current += "|";
+            idx++;
+            continue;
+        }
+        if (ch === "`") {
+            inCode = !inCode;
+            current += ch;
+            continue;
+        }
+        if (!inCode && ch === "[" && trimmed[idx + 1] === "[") {
+            wikiDepth++;
+            current += "[[";
+            idx++;
+            continue;
+        }
+        if (!inCode && wikiDepth > 0 && ch === "]" && trimmed[idx + 1] === "]") {
+            wikiDepth--;
+            current += "]]";
+            idx++;
+            continue;
+        }
+        if (!inCode && wikiDepth === 0 && ch === "|") {
+            cells.push(current.trim());
+            current = "";
+            continue;
+        }
+        current += ch;
+    }
+    cells.push(current.trim());
+    return cells;
 }
 
 /**
@@ -136,13 +188,11 @@ export function renderMarkdown(body, { outgoingLinks = [], onNavigateItem } = {}
         }
 
         // Fenced code blocks
-        const fence = line.match(/^(`{3,}|~{3,})\s*([A-Za-z0-9._+-]*)\s*$/u);
+        const fence = parseOpeningFence(line);
         if (fence) {
-            const marker = fence[1];
-            const lang = fence[2];
             const codeLines = [];
             i++;
-            while (i < lines.length && !lines[i].startsWith(marker)) {
+            while (i < lines.length && !isClosingFence(lines[i], fence)) {
                 codeLines.push(lines[i]);
                 i++;
             }
@@ -151,7 +201,7 @@ export function renderMarkdown(body, { outgoingLinks = [], onNavigateItem } = {}
                 h(
                     "pre",
                     { class: "md-code" },
-                    h("code", lang ? { "data-lang": lang } : {}, codeLines.join("\n")),
+                    h("code", fence.lang ? { "data-lang": fence.lang } : {}, codeLines.join("\n")),
                 ),
             );
             continue;
@@ -288,7 +338,8 @@ export function renderMarkdown(body, { outgoingLinks = [], onNavigateItem } = {}
         while (
             i < lines.length &&
             lines[i].trim() &&
-            !/^(`{3,}|~{3,}|#{1,6}\s|\s*>\s?|\s*([-*+]|\d+[.)])\s|\s*(?:-{3,}|\*{3,}|_{3,})\s*$)/u.test(
+            !parseOpeningFence(lines[i]) &&
+            !/^(#{1,6}\s|\s*>\s?|\s*([-*+]|\d+[.)])\s|\s*(?:-{3,}|\*{3,}|_{3,})\s*$)/u.test(
                 lines[i],
             )
         ) {

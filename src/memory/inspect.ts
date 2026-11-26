@@ -295,9 +295,10 @@ function sessionProgress(
     );
     progress.pendingEvents = Number(pending?.n ?? 0);
     progress.partialEvents = Number(pending?.partial ?? 0);
-    // Writerless notes require new evidence, which already makes the session eligible for a pass.
+    // Match findEligible: without pending evidence, only a queued review can require a pass.
     const snapshot =
-        session.reviewRevision != null || hasReviewCandidates(store, session)
+        session.reviewRevision != null ||
+        (progress.pendingEvents > 0 && hasReviewCandidates(store, session))
             ? snapshotSession(store, session, config)
             : null;
     progress.reviewItems = snapshot?.review.size ?? 0;
@@ -312,14 +313,14 @@ function sessionProgress(
             session.reviewRevision != null
                 ? "trivial"
                 : "processed";
+    } else if (Number.isFinite(changed) && changed > now - idleMs) {
+        progress.state = "waiting_idle";
+        progress.eligibleAt = nowIso(changed + idleMs);
     } else if (
         session.attempts >= config.maxAttempts &&
         session.attemptRevision === session.revision
     ) {
         progress.state = "stopped";
-    } else if (changed > now - idleMs) {
-        progress.state = "waiting_idle";
-        progress.eligibleAt = nowIso(changed + idleMs);
     } else if (needsReview && !progress.pendingEvents) {
         progress.state = "review_needed";
     } else {
@@ -700,18 +701,19 @@ function itemSourceCount(item: Item): number {
 }
 
 export function queryMemoryItems(store: Store, options: MemoryItemsQuery = {}): MemoryItemsPage {
+    const projectId = options.projectId ? liveProjectId(store, options.projectId) : undefined;
     const projects = new Map(listProjects(store, true).map((project) => [project.id, project]));
     const query = options.q?.trim().toLowerCase();
     const candidates = listItems(store, {
         scope: options.scope,
-        projectId: options.projectId,
+        projectId,
         status: options.statuses ?? SHOWN_STATUSES,
         kind: options.kinds,
         origin: options.origin,
         branch: options.branch,
     }).filter((item) => {
         if (
-            options.projectId === undefined &&
+            projectId === undefined &&
             item.scope === "project" &&
             (item.projectId === null || projects.get(item.projectId)?.mergedInto !== null)
         )
@@ -721,7 +723,8 @@ export function queryMemoryItems(store: Store, options: MemoryItemsQuery = {}): 
         return (
             !query ||
             item.title.toLowerCase().includes(query) ||
-            item.body.toLowerCase().includes(query)
+            item.body.toLowerCase().includes(query) ||
+            (item.branch ?? "").toLowerCase().includes(query)
         );
     });
     const sort = options.sort ?? "updated";

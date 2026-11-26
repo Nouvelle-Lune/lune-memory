@@ -12,6 +12,16 @@ export function configureSearchView({ render }) {
     renderHost = render;
 }
 
+function dateBoundaryIso(dateStr, endOfDay = false) {
+    if (!dateStr) return null;
+    const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/u);
+    if (!match) return dateStr;
+    const year = Number(match[1]);
+    const month = Number(match[2]) - 1;
+    const day = Number(match[3]) + (endOfDay ? 1 : 0);
+    return new Date(year, month, day, 0, 0, 0, 0).toISOString();
+}
+
 export async function runTranscriptSearch() {
     const s = state.search;
     const query = s.query.trim();
@@ -26,12 +36,14 @@ export async function runTranscriptSearch() {
     s.error = null;
     renderHost();
     try {
+        const sinceIso = dateBoundaryIso(s.since, false);
+        const untilIso = dateBoundaryIso(s.until, true);
         const payload = {
             query,
             ...(s.projectId ? { projectId: s.projectId } : { allProjects: true }),
             ...(s.harness ? { harness: s.harness } : {}),
-            ...(s.since ? { since: s.since } : {}),
-            ...(s.until ? { until: s.until } : {}),
+            ...(sinceIso ? { since: sinceIso } : {}),
+            ...(untilIso ? { until: untilIso } : {}),
             context: s.context,
             limit: 30,
         };
@@ -189,6 +201,32 @@ export function renderSearchView() {
                         HARNESS_NAMES[harness],
                     ),
                 ),
+            ),
+            h(
+                "label",
+                { class: "inline-control" },
+                h("span", { class: "muted small" }, t("searchSince")),
+                h("input", {
+                    type: "date",
+                    class: "input",
+                    value: s.since,
+                    onchange: (event) => {
+                        s.since = event.target.value;
+                    },
+                }),
+            ),
+            h(
+                "label",
+                { class: "inline-control" },
+                h("span", { class: "muted small" }, t("searchUntil")),
+                h("input", {
+                    type: "date",
+                    class: "input",
+                    value: s.until,
+                    onchange: (event) => {
+                        s.until = event.target.value;
+                    },
+                }),
             ),
             h(
                 "label",

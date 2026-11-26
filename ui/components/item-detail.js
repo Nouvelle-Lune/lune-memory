@@ -97,7 +97,7 @@ export function renderItemDetail(detail, { mode = "reader", onNavigateItem, onCl
             : detail.projectName
               ? badge(detail.projectName, "outline")
               : null,
-        item.branch ? badge(`branch: ${item.branch}`, "outline") : null,
+        item.branch ? badge(t("branchBadge", { name: item.branch }), "outline") : null,
         item.general ? badge(t("generalFlag"), "accent") : null,
     ];
 
@@ -137,7 +137,7 @@ export function renderItemDetail(detail, { mode = "reader", onNavigateItem, onCl
                                   class: "inline-link",
                                   onclick: () => navigateTo("runs", { run: item.updatedRun }),
                               },
-                              `run #${item.updatedRun}`,
+                              t("runBadge", { id: item.updatedRun }),
                           ),
                       ]
                     : null,

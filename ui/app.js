@@ -149,8 +149,10 @@ async function loadProjects() {
     state.projects = await api("GET", `/api/projects${state.showMerged ? "?merged=1" : ""}`);
     const changed = projectSignature(state.projects) !== prev;
     if (
-        ["projects", "sessions", "runs", "overview", "state", "search"].includes(state.section) ||
-        (changed && (state.section === "memory" || state.section === "graph"))
+        state.section === "projects" ||
+        state.section === "overview" ||
+        (changed &&
+            ["sessions", "runs", "state", "search", "memory", "graph"].includes(state.section))
     ) {
         renderView();
     }

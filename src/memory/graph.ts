@@ -9,7 +9,7 @@ import type {
     Trust,
 } from "../core/types.ts";
 import { firstSentence } from "../core/util.ts";
-import { text, type Store } from "../store/db.ts";
+import type { Store } from "../store/db.ts";
 import { getSession, listItems, listProjects, liveProjectId } from "../store/rows.ts";
 import { readEvidenceLinks } from "./inspect.ts";
 import {
@@ -181,9 +181,7 @@ function graphItems(
     }
     const globals = itemsInScope(null);
     const preferences = new Set(
-        store
-            .all("SELECT id FROM items WHERE scope = 'global' AND kind = 'preference'")
-            .map((row) => text(row, "id")),
+        globals.filter((item) => item.kind === "preference").map((item) => item.id),
     );
     if (!preferences.size) return globals;
     const projectPreferences = listItems(store, {
@@ -585,9 +583,13 @@ export function buildMemoryGraph(
     if (options.includeSessions) addSessionNodes(store, nodes, edges, citations);
     if (options.includeCoSession) addCoSessionEdges(edges, citations);
 
-    const focus = options.focus && nodes.has(options.focus) ? options.focus : null;
+    const focus = options.focus;
     const hops = Math.min(2, Math.max(1, Math.trunc(options.hops ?? 1) || 1));
-    const visible = focus ? neighborhood(edges, focus, hops) : null;
+    const visible = !focus
+        ? null
+        : nodes.has(focus)
+          ? neighborhood(edges, focus, hops)
+          : new Set<string>();
     let keptNodes = [...nodes.values()].filter((node) => visible === null || visible.has(node.id));
     const totalAvailableNodes = keptNodes.length;
     if (keptNodes.length > MAX_GRAPH_NODES) {

@@ -20,6 +20,7 @@ import { GraphCanvas } from "../graph/canvas.js";
 let activeCanvas = null;
 let graphRequestSeq = 0;
 let detailRequestSeq = 0;
+let pendingResetLayout = false;
 let renderHost = () => {};
 
 export function configureGraphView({ render }) {
@@ -30,6 +31,46 @@ export function cleanupGraphView() {
     if (activeCanvas) {
         activeCanvas.destroy();
         activeCanvas = null;
+    }
+}
+
+function renderGraphNotices() {
+    const g = state.graph;
+    const nodes = [];
+    if (g.data?.meta?.truncated) {
+        nodes.push(
+            h(
+                "div",
+                { class: "notice warning graph-notice" },
+                t("graphTruncated", {
+                    shown: count(g.data.meta.nodeCount),
+                    total: count(g.data.meta.totalAvailableNodes),
+                }),
+            ),
+        );
+    }
+    if (g.error) {
+        nodes.push(h("div", { class: "notice danger graph-notice" }, errorText(g.error)));
+    }
+    return nodes;
+}
+
+function updateGraphChromeInPlace() {
+    const g = state.graph;
+    const notices = document.getElementById("graph-notices");
+    if (notices) notices.replaceChildren(...renderGraphNotices());
+    const loadingEl = document.getElementById("graph-loading-overlay");
+    if (loadingEl) loadingEl.hidden = !(g.loading && !g.data);
+    const scopeSelect = document.getElementById("graph-scope");
+    if (scopeSelect && scopeSelect.value !== g.scope) {
+        scopeSelect.value = g.scope;
+    }
+    const projectSelect = document.getElementById("graph-project");
+    if (projectSelect) {
+        projectSelect.hidden = g.scope !== "project";
+        if (g.projectId && projectSelect.value !== g.projectId) {
+            projectSelect.value = g.projectId;
+        }
     }
 }
 
@@ -56,7 +97,11 @@ export async function loadGraphData({ resetLayout = false } = {}) {
     const seq = ++graphRequestSeq;
     g.loading = true;
     g.error = null;
-    if (state.section === "graph") renderHost();
+    if (resetLayout) pendingResetLayout = true;
+    if (state.section === "graph") {
+        if (activeCanvas) updateGraphChromeInPlace();
+        else renderHost();
+    }
     try {
         const qs = queryString({
             scope: g.scope,
@@ -90,8 +135,15 @@ export async function loadGraphData({ resetLayout = false } = {}) {
         if (seq === graphRequestSeq) {
             g.loading = false;
             if (state.section === "graph") {
-                renderHost();
-                if (resetLayout) activeCanvas?.fitToView();
+                if (activeCanvas && document.getElementById("graph-stage-host")) {
+                    const shouldReset = resetLayout || pendingResetLayout;
+                    pendingResetLayout = false;
+                    updateGraphChromeInPlace();
+                    syncCanvasAndStats(shouldReset);
+                    updateDrawer();
+                } else {
+                    renderHost();
+                }
             }
         }
     }
@@ -333,7 +385,7 @@ function updateDrawer() {
                     node.harness
                         ? badge(HARNESS_NAMES[node.harness] ?? node.harness, "accent")
                         : null,
-                    node.branch ? badge(`branch: ${node.branch}`, "outline") : null,
+                    node.branch ? badge(t("branchBadge", { name: node.branch }), "outline") : null,
                 ),
             ),
             h(
@@ -471,7 +523,7 @@ function renderControlPanel() {
                             syncCanvasAndStats(false);
                         },
                     },
-                    h("option", { value: "", selected: !g.trust }, `${t("all")} trust`),
+                    h("option", { value: "", selected: !g.trust }, t("allTrust")),
                     ITEM_TRUSTS.map((trust) =>
                         h(
                             "option",
@@ -754,32 +806,30 @@ export function renderGraphView() {
         h("option", { value: "all", selected: g.scope === "all" }, t("allScope")),
     );
 
-    const projectSelect =
-        g.scope === "project"
-            ? h(
-                  "select",
-                  {
-                      id: "graph-project",
-                      class: "input select",
-                      "aria-label": t("projectFilter"),
-                      onchange: (event) => {
-                          g.projectId = event.target.value;
-                          g.selectedNodeId = null;
-                          g.detail = null;
-                          quietly(loadGraphData({ resetLayout: true }));
-                      },
-                  },
-                  projects.length === 0
-                      ? h("option", { value: "" }, t("noProjects"))
-                      : projects.map((project) =>
-                            h(
-                                "option",
-                                { value: project.id, selected: g.projectId === project.id },
-                                project.name,
-                            ),
-                        ),
-              )
-            : null;
+    const projectSelect = h(
+        "select",
+        {
+            id: "graph-project",
+            class: "input select",
+            "aria-label": t("projectFilter"),
+            hidden: g.scope !== "project",
+            onchange: (event) => {
+                g.projectId = event.target.value;
+                g.selectedNodeId = null;
+                g.detail = null;
+                quietly(loadGraphData({ resetLayout: true }));
+            },
+        },
+        projects.length === 0
+            ? h("option", { value: "" }, t("noProjects"))
+            : projects.map((project) =>
+                  h(
+                      "option",
+                      { value: project.id, selected: g.projectId === project.id },
+                      project.name,
+                  ),
+              ),
+    );
 
     const canvasHost = h("div", { class: "graph-stage-host", id: "graph-stage-host" });
     const emptyOverlay = h(
@@ -880,20 +930,17 @@ export function renderGraphView() {
         ),
     );
 
-    const truncatedNotice = g.data?.meta?.truncated
-        ? h(
-              "div",
-              { class: "notice warning graph-notice" },
-              t("graphTruncated", {
-                  shown: count(g.data.meta.nodeCount),
-                  total: count(g.data.meta.totalAvailableNodes),
-              }),
-          )
-        : null;
+    const notices = h("div", { id: "graph-notices" }, ...renderGraphNotices());
 
-    const errorNotice = g.error
-        ? h("div", { class: "notice danger graph-notice" }, errorText(g.error))
-        : null;
+    const loadingOverlay = h(
+        "div",
+        {
+            class: "graph-overlay-empty",
+            id: "graph-loading-overlay",
+            hidden: !(g.loading && !g.data),
+        },
+        loading(),
+    );
 
     const drawer = h("aside", {
         class: "graph-drawer",
@@ -905,8 +952,7 @@ export function renderGraphView() {
         "div",
         { class: "graph-workspace" },
         toolbar,
-        truncatedNotice,
-        errorNotice,
+        notices,
         h(
             "div",
             { class: "graph-body" },
@@ -915,7 +961,7 @@ export function renderGraphView() {
                 "div",
                 { class: "graph-stage" },
                 canvasHost,
-                g.loading && !g.data ? h("div", { class: "graph-overlay-empty" }, loading()) : null,
+                loadingOverlay,
                 emptyOverlay,
                 h(
                     "div",
@@ -974,7 +1020,9 @@ export function renderGraphView() {
             },
         });
         activeCanvas.setFrozen(g.frozen);
-        syncCanvasAndStats(false);
+        const shouldReset = pendingResetLayout;
+        pendingResetLayout = false;
+        syncCanvasAndStats(shouldReset);
         updateDrawer();
     });
 

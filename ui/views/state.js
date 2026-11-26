@@ -39,6 +39,36 @@ export function syncStateFromParams(params) {
     if (project !== null) state.diagnostics.projectId = project;
 }
 
+function mergeLiveDiagnostics(prev, next) {
+    if (!prev || prev.projectId !== next.projectId) return next;
+    const prevCheckedOut = new Map(
+        (prev.branches ?? []).map((b) => [`${b.projectId}:${b.name}`, Boolean(b.checkedOut)]),
+    );
+    const mergedBranches = (next.branches ?? []).map((b) => ({
+        ...b,
+        checkedOut: prevCheckedOut.get(`${b.projectId}:${b.name}`) ?? b.checkedOut,
+    }));
+    const mergedInstructions =
+        prev.instructions?.live && prev.instructions.projectId === next.instructions?.projectId
+            ? prev.instructions
+            : next.instructions;
+    const mergedProjection =
+        prev.projection?.currentGeneration !== null ||
+        (prev.projection?.generations?.length ?? 0) > 0
+            ? {
+                  ...next.projection,
+                  currentGeneration: prev.projection.currentGeneration,
+                  generations: prev.projection.generations ?? [],
+              }
+            : next.projection;
+    return {
+        ...next,
+        branches: mergedBranches,
+        instructions: mergedInstructions,
+        projection: mergedProjection,
+    };
+}
+
 export async function loadDiagnostics({ live = true } = {}) {
     const d = state.diagnostics;
     const seq = ++stateSeq;
@@ -52,7 +82,7 @@ export async function loadDiagnostics({ live = true } = {}) {
         });
         const data = await api("GET", `/api/memory/state${qs}`);
         if (seq !== stateSeq) return;
-        d.data = data;
+        d.data = live ? data : mergeLiveDiagnostics(d.data, data);
     } catch (error) {
         if (seq !== stateSeq) return;
         d.error = error;
@@ -140,7 +170,7 @@ function renderPipelineCard(pipeline) {
                 ),
             ),
             pipeline.deferred > 0
-                ? badge(`Deferred: ${count(pipeline.deferred)}`, "warning")
+                ? badge(t("deferredCount", { n: count(pipeline.deferred) }), "warning")
                 : null,
         ),
         queue.length === 0
@@ -247,9 +277,15 @@ function renderPipelineCard(pipeline) {
                                                 )
                                               : null,
                                           row.reviewItems > 0
-                                              ? h("span", {}, `${count(row.reviewItems)} review`)
+                                              ? h(
+                                                    "span",
+                                                    {},
+                                                    t("reviewShort", { n: count(row.reviewItems) }),
+                                                )
                                               : null,
-                                          row.reviewOverflow ? badge("overflow", "warning") : null,
+                                          row.reviewOverflow
+                                              ? badge(t("overflowBadge"), "warning")
+                                              : null,
                                           row.eligibleAt
                                               ? [
                                                     t("eligibleAtLabel", { time: "" }),
@@ -314,7 +350,7 @@ function renderBranchesCard(branches) {
                               "tr",
                               {},
                               [
-                                  "Branch",
+                                  t("branchColumn"),
                                   t("project"),
                                   t("status"),
                                   t("memoryItems"),
@@ -480,7 +516,7 @@ export function renderStateView() {
             stat(
                 t("queueState.eligible"),
                 count(p.eligible ?? 0),
-                `${count(p.waitingIdle ?? 0)} idle`,
+                t("idleCount", { n: count(p.waitingIdle ?? 0) }),
             ),
         ),
         renderItemsMatrix(data.items),

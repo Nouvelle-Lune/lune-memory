@@ -273,12 +273,14 @@ export class GraphCanvas {
 
     hitTest(sx, sy) {
         const world = this.screenToWorld(sx, sy);
-        const maxDist = 26 / this.transform.k;
+        // World-space search radius must cover the largest rendered node (22) plus zoom-scaled padding.
+        const padWorld = 6 / this.transform.k;
+        const maxDist = Math.max(26 / this.transform.k, 22 + padWorld);
         const found = this.layout.findNode(world.x, world.y, maxDist);
         if (!found) return null;
         const dx = found.x - world.x;
         const dy = found.y - world.y;
-        const radius = this.nodeRadius(found) + 6 / this.transform.k;
+        const radius = this.nodeRadius(found) + padWorld;
         return dx * dx + dy * dy <= radius * radius ? found : null;
     }
 

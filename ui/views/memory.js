@@ -33,6 +33,7 @@ let listSeq = 0;
 let detailSeq = 0;
 let localGraphSeq = 0;
 let l1Seq = 0;
+let searchDebounceTimer = null;
 let renderHost = () => {};
 
 export function configureMemoryView({ render }) {
@@ -40,10 +41,23 @@ export function configureMemoryView({ render }) {
 }
 
 export function cleanupMemoryView() {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
     if (localCanvas) {
         localCanvas.destroy();
         localCanvas = null;
     }
+}
+
+function resetMemoryDetail() {
+    const m = state.memory;
+    detailSeq++;
+    localGraphSeq++;
+    m.selectedId = null;
+    m.detail = null;
+    m.detailError = null;
+    m.localGraph = null;
+    cleanupMemoryView();
 }
 
 export function refreshMemoryTheme() {
@@ -118,7 +132,9 @@ export async function loadMemoryItems() {
     const seq = ++listSeq;
     m.loadingList = true;
     m.listError = null;
-    if (state.section === "memory") renderHost();
+    if (state.section === "memory") {
+        if (!patchMemoryListPane()) renderHost();
+    }
     try {
         const kinds =
             m.tab === "wiki" ? ["index", "wiki"] : m.kinds.size > 0 ? [...m.kinds] : undefined;
@@ -151,7 +167,9 @@ export async function loadMemoryItems() {
     } finally {
         if (seq === listSeq) {
             m.loadingList = false;
-            if (state.section === "memory") renderHost();
+            if (state.section === "memory") {
+                if (!patchMemoryListPane()) renderHost();
+            }
         }
     }
 }
@@ -159,7 +177,14 @@ export async function loadMemoryItems() {
 export async function loadMemoryItemDetail(itemId) {
     const m = state.memory;
     const seq = ++detailSeq;
+    localGraphSeq++;
+    const switching = m.detail?.item?.id !== itemId;
     m.selectedId = itemId;
+    if (switching) {
+        m.detail = null;
+        m.localGraph = null;
+        cleanupMemoryView();
+    }
     m.loadingDetail = true;
     m.detailError = null;
     if (state.section === "memory") renderHost();
@@ -172,6 +197,9 @@ export async function loadMemoryItemDetail(itemId) {
         }
     } catch (error) {
         if (seq !== detailSeq) return;
+        m.detail = null;
+        m.localGraph = null;
+        cleanupMemoryView();
         m.detailError = error;
     } finally {
         if (seq === detailSeq) {
@@ -365,14 +393,14 @@ function renderL1Tab() {
                 t("l1BudgetEntries"),
                 data.includedEntries,
                 data.previewLimit,
-                ` (${count(data.totalEntries)} total)`,
+                t("totalSuffix", { n: count(data.totalEntries) }),
             ),
         ),
         data.overBudget ? h("div", { class: "notice warning" }, t("l1OverBudget")) : null,
         m.l1Raw
             ? card(
                   t("l1RawText"),
-                  badge(`${count(data.lines)} lines · ${count(data.bytes)} B`),
+                  badge(`${quantity("linesCount", data.lines)} · ${count(data.bytes)} B`),
                   h("pre", { class: "l1-raw-pre" }, data.text),
               )
             : data.entries.length === 0
@@ -436,6 +464,115 @@ function renderL1Tab() {
     );
 }
 
+function renderMemoryListContent() {
+    const m = state.memory;
+    if (m.loadingList && m.items.length === 0) return loading();
+    if (m.listError) return h("div", { class: "notice danger" }, errorText(m.listError));
+    if (m.items.length === 0) return empty(t("noItems"));
+    return h(
+        "div",
+        { class: "memory-items-scroll" },
+        m.items.map((item) =>
+            h(
+                "button",
+                {
+                    type: "button",
+                    class: `memory-item-card${item.id === m.selectedId ? " active" : ""}${item.status === "retired" ? " retired" : ""}`,
+                    onclick: () => quietly(loadMemoryItemDetail(item.id)),
+                },
+                h(
+                    "div",
+                    { class: "memory-item-top" },
+                    kindBadge(item.kind),
+                    item.status !== "active" ? itemStatusBadge(item.status) : null,
+                    item.branch ? badge(item.branch, "outline") : null,
+                    h("span", { class: "memory-item-time" }, stamp(item.updatedAt)),
+                ),
+                h("div", { class: "memory-item-title" }, item.title),
+                item.excerpt ? h("div", { class: "memory-item-excerpt" }, item.excerpt) : null,
+                h(
+                    "div",
+                    { class: "memory-item-foot muted small" },
+                    enumLabel("trust", item.trust),
+                    ` · ${t("evidenceShort", { n: count(item.liveEvidence ?? item.eventSources ?? 0) })}`,
+                    ` · ${quantity("linksShort", (item.outgoingLinks ?? item.itemSources ?? 0) + (item.backlinks ?? 0))}`,
+                ),
+            ),
+        ),
+    );
+}
+
+function renderMemoryListPager() {
+    const m = state.memory;
+    if (m.total <= m.limit) return null;
+    const canPrev = m.offset > 0;
+    const canNext = m.offset + m.items.length < m.total;
+    return h(
+        "div",
+        { class: "pager" },
+        h(
+            "button",
+            {
+                type: "button",
+                class: "btn small",
+                disabled: !canPrev,
+                onclick: () => {
+                    m.offset = Math.max(0, m.offset - m.limit);
+                    quietly(loadMemoryItems());
+                },
+            },
+            t("prevPage"),
+        ),
+        h(
+            "span",
+            { class: "muted small" },
+            t("pageIndicator", {
+                from: count(m.offset + 1),
+                to: count(m.offset + m.items.length),
+                total: count(m.total),
+            }),
+        ),
+        h(
+            "button",
+            {
+                type: "button",
+                class: "btn small",
+                disabled: !canNext,
+                onclick: () => {
+                    m.offset += m.limit;
+                    quietly(loadMemoryItems());
+                },
+            },
+            t("nextPage"),
+        ),
+    );
+}
+
+function patchMemoryListPane() {
+    const resultsHost = document.getElementById("memory-list-results");
+    if (!resultsHost) return false;
+    const countEl = document.getElementById("memory-list-count");
+    if (countEl) countEl.textContent = quantity("itemsCount", state.memory.total);
+    resultsHost.replaceChildren(renderMemoryListContent());
+    const pagerHost = document.getElementById("memory-list-pager");
+    if (pagerHost) {
+        const pager = renderMemoryListPager();
+        pagerHost.replaceChildren(...(pager ? [pager] : []));
+    }
+    return true;
+}
+
+function scheduleMemorySearch(value) {
+    const m = state.memory;
+    m.q = value;
+    m.offset = 0;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null;
+        quietly(loadMemoryItems());
+    }, 150);
+}
+
 function renderItemListPane() {
     const m = state.memory;
     const isWikiTab = m.tab === "wiki";
@@ -451,9 +588,11 @@ function renderItemListPane() {
             placeholder: t("searchItems"),
             value: m.q,
             oninput: (event) => {
-                m.q = event.target.value;
-                m.offset = 0;
-                quietly(loadMemoryItems());
+                if (event.isComposing) return;
+                scheduleMemorySearch(event.target.value);
+            },
+            oncompositionend: (event) => {
+                scheduleMemorySearch(event.target.value);
             },
         }),
         h(
@@ -471,7 +610,7 @@ function renderItemListPane() {
                               quietly(loadMemoryItems());
                           },
                       },
-                      h("option", { value: "", selected: m.kinds.size === 0 }, `${t("all")} kinds`),
+                      h("option", { value: "", selected: m.kinds.size === 0 }, t("allKinds")),
                       ITEM_KINDS.map((kind) =>
                           h(
                               "option",
@@ -491,7 +630,7 @@ function renderItemListPane() {
                         quietly(loadMemoryItems());
                     },
                 },
-                h("option", { value: "", selected: !m.trust }, `${t("all")} trust`),
+                h("option", { value: "", selected: !m.trust }, t("allTrust")),
                 ITEM_TRUSTS.map((trust) =>
                     h(
                         "option",
@@ -538,97 +677,26 @@ function renderItemListPane() {
                 }),
                 t("includeRetired"),
             ),
-            h("span", { class: "muted small" }, quantity("itemsCount", m.total)),
+            h(
+                "span",
+                { id: "memory-list-count", class: "muted small" },
+                quantity("itemsCount", m.total),
+            ),
         ),
     );
 
-    const listBody =
-        m.loadingList && m.items.length === 0
-            ? loading()
-            : m.listError
-              ? h("div", { class: "notice danger" }, errorText(m.listError))
-              : m.items.length === 0
-                ? empty(t("noItems"))
-                : h(
-                      "div",
-                      { class: "memory-items-scroll" },
-                      m.items.map((item) =>
-                          h(
-                              "button",
-                              {
-                                  type: "button",
-                                  class: `memory-item-card${item.id === m.selectedId ? " active" : ""}${item.status === "retired" ? " retired" : ""}`,
-                                  onclick: () => quietly(loadMemoryItemDetail(item.id)),
-                              },
-                              h(
-                                  "div",
-                                  { class: "memory-item-top" },
-                                  kindBadge(item.kind),
-                                  item.status !== "active" ? itemStatusBadge(item.status) : null,
-                                  item.branch ? badge(item.branch, "outline") : null,
-                                  h("span", { class: "memory-item-time" }, stamp(item.updatedAt)),
-                              ),
-                              h("div", { class: "memory-item-title" }, item.title),
-                              item.excerpt
-                                  ? h("div", { class: "memory-item-excerpt" }, item.excerpt)
-                                  : null,
-                              h(
-                                  "div",
-                                  { class: "memory-item-foot muted small" },
-                                  enumLabel("trust", item.trust),
-                                  ` · ${count(item.liveEvidence ?? item.eventSources ?? 0)} ev`,
-                                  ` · ${count((item.outgoingLinks ?? item.itemSources ?? 0) + (item.backlinks ?? 0))} links`,
-                              ),
-                          ),
-                      ),
-                  );
-
-    const canPrev = m.offset > 0;
-    const canNext = m.offset + m.items.length < m.total;
-    const pager =
-        m.total > m.limit
-            ? h(
-                  "div",
-                  { class: "pager" },
-                  h(
-                      "button",
-                      {
-                          type: "button",
-                          class: "btn small",
-                          disabled: !canPrev,
-                          onclick: () => {
-                              m.offset = Math.max(0, m.offset - m.limit);
-                              quietly(loadMemoryItems());
-                          },
-                      },
-                      t("prevPage"),
-                  ),
-                  h(
-                      "span",
-                      { class: "muted small" },
-                      t("pageIndicator", {
-                          from: count(m.offset + 1),
-                          to: count(m.offset + m.items.length),
-                          total: count(m.total),
-                      }),
-                  ),
-                  h(
-                      "button",
-                      {
-                          type: "button",
-                          class: "btn small",
-                          disabled: !canNext,
-                          onclick: () => {
-                              m.offset += m.limit;
-                              quietly(loadMemoryItems());
-                          },
-                      },
-                      t("nextPage"),
-                  ),
-              )
-            : null;
-
-    return h("aside", { class: "memory-list-pane" }, filters, listBody, pager);
+    const pager = renderMemoryListPager();
+    return h(
+        "aside",
+        { class: "memory-list-pane" },
+        filters,
+        h(
+            "div",
+            { id: "memory-list-results", class: "memory-list-results" },
+            renderMemoryListContent(),
+        ),
+        h("div", { id: "memory-list-pager" }, ...(pager ? [pager] : [])),
+    );
 }
 
 function renderLocalGraphSidebar() {
@@ -709,10 +777,10 @@ export function renderMemoryView() {
             class: "input select",
             onchange: (event) => {
                 m.scope = event.target.value;
-                m.selectedId = null;
-                m.detail = null;
+                resetMemoryDetail();
                 m.offset = 0;
                 if (m.scope === "global" && m.tab === "wiki") m.tab = "items";
+                renderHost();
                 quietly(loadMemoryWorkspace());
             },
         },
@@ -730,10 +798,10 @@ export function renderMemoryView() {
                       "aria-label": t("projectFilter"),
                       onchange: (event) => {
                           m.projectId = event.target.value;
-                          m.selectedId = null;
-                          m.detail = null;
+                          resetMemoryDetail();
                           m.l1Branch = "";
                           m.offset = 0;
+                          renderHost();
                           quietly(loadMemoryWorkspace());
                       },
                   },

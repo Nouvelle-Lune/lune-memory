@@ -353,14 +353,14 @@ function renderEventStream() {
             { class: "chips" },
             badge(HARNESS_NAMES[session.harness] ?? session.harness, "outline"),
             badge(data.projectName || projectName(session.projectId), "outline"),
-            session.branch ? badge(`branch: ${session.branch}`, "outline") : null,
-            badge(`rev ${session.revision}`, "outline"),
+            session.branch ? badge(t("branchBadge", { name: session.branch }), "outline") : null,
+            badge(t("revBadge", { n: count(session.revision) }), "outline"),
             badge(quantity("eventsCount", total), "outline"),
         ),
         session.lastError ? h("div", { class: "notice danger" }, session.lastError) : null,
     );
 
-    const pager =
+    const makePager = () =>
         total > sv.limit
             ? h(
                   "div",
@@ -408,7 +408,7 @@ function renderEventStream() {
     return [
         top,
         headerCard,
-        pager,
+        makePager(),
         events.length === 0
             ? empty(t("noItems"))
             : h(
@@ -416,7 +416,7 @@ function renderEventStream() {
                   { class: "events-stream" },
                   events.map((event) => renderEventCard(event, data.citedBy, sv.highlightSeq)),
               ),
-        pager,
+        makePager(),
     ];
 }
 
