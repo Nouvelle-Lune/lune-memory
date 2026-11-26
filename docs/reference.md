@@ -336,15 +336,16 @@ A file that did not change is not imported again.
 
 ## Session summary (L1)
 
-L1 starts with links to the project index and Global Memory. It lists up to 10 active memory
-items in descending order of `updated_at`. Eligible items include global and current-project
-preferences, working states of branches checked out in live worktrees, and project-wide
-working states when the session has no current branch. Consecutive entries with the same
-scope and kind share a heading. Each entry shows its title and a one-sentence excerpt. Entries
-with `tool` or `inference` trust show that label, and a project exception names its global
-preference. To read an individual entry, look up its title in the linked project or global index.
-A title that the index spells differently, or that matches another eligible entry in the same
-scope, also shows the short file ID. Search for that ID in the index to find the entry.
+L1 starts with links to the project index and Global Memory. It lists up to 10 active items,
+with global preferences first, then current-project preferences, then working states. Within
+each category, entries are sorted by `updated_at` from newest to oldest. L1 includes working
+states of branches checked out in live worktrees and project-wide working states when the
+session has no current branch. Working-state headings identify the branch when available.
+Each entry shows its title and a one-sentence excerpt. Entries with `tool` or `inference` trust
+show that label, and a project exception names its global preference. To read an individual
+entry, look up its title in the linked project or global index. A title that the index spells
+differently, or that matches another eligible entry in the same scope, also shows the short file
+ID. Search for that ID in the index to find the entry.
 
 If Git reports only an external metadata directory for the primary worktree, L1 uses the
 configured or previously seen checkout path to verify the worktree. Opening a session in
