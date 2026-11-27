@@ -35,6 +35,7 @@ import {
 import { GraphCanvas } from "../graph/canvas.js";
 
 let localCanvas = null;
+let workspaceSeq = 0;
 let listSeq = 0;
 let detailSeq = 0;
 let localGraphSeq = 0;
@@ -78,6 +79,39 @@ function resetMemoryDetail() {
     destroyLocalCanvas();
 }
 
+function resetMemoryList({ loading = false } = {}) {
+    const m = state.memory;
+    listSeq++;
+    overviewSeq++;
+    m.items = [];
+    m.total = 0;
+    m.listError = null;
+    m.loadingList = loading;
+    if (m.l2Overview.loading) {
+        m.l2Overview = {
+            projectId: "",
+            hubs: [],
+            workingStates: [],
+            recent: [],
+            loading: false,
+            error: null,
+        };
+    }
+}
+
+function resetProjectLayers() {
+    const m = state.memory;
+    layersSeq++;
+    m.layers = {
+        projectId: "",
+        l2: null,
+        l3: null,
+        snapshot: null,
+        loading: false,
+        error: null,
+    };
+}
+
 export function refreshMemoryTheme() {
     localCanvas?.refreshTheme();
 }
@@ -86,6 +120,7 @@ export function syncMemoryFromParams(params) {
     const m = state.memory;
     const prevScope = m.scope;
     const prevProjectId = m.projectId;
+    const prevTab = m.tab;
     const scope = params.get("scope");
     if (scope === "project" || scope === "global") m.scope = scope;
     const project = params.get("project");
@@ -99,10 +134,7 @@ export function syncMemoryFromParams(params) {
     const rawTab = params.get("tab");
     const tab = rawTab === "l3" ? "items" : rawTab;
     if (targetChanged) {
-        cancelMemorySearchDebounce();
-        resetMemoryDetail();
         m.l1Branch = "";
-        m.offset = 0;
         m.kinds.clear();
         if (!tab) {
             // A different project or scope picks its own default tab from its layer counts.
@@ -111,19 +143,29 @@ export function syncMemoryFromParams(params) {
         }
     }
     if (tab === "l1" || tab === "wiki" || tab === "items") {
-        if (m.tab !== tab && !targetChanged) resetMemoryDetail();
         m.tab = tab;
         m.tabChosen = true;
     }
+    if (m.scope !== "project" && m.tab === "wiki") m.tab = "items";
     const branch = params.get("branch");
     if (branch !== null) m.l1Branch = branch;
     const item = params.get("item");
     if (item) {
-        m.selectedId = item;
         if (m.tab === "l1") m.tab = "items";
         // Without a tab in the link, the layer of the item picks the tab.
         if (!tab) m.tabChosen = false;
     }
+    const tabChanged = m.tab !== prevTab;
+    if (targetChanged || tabChanged) {
+        cancelMemorySearchDebounce();
+        workspaceSeq++;
+        resetMemoryDetail();
+        m.offset = 0;
+        // Clear stale items from the previous tab/scope before the next render and fetch.
+        resetMemoryList({ loading: m.tab !== "l1" });
+        if (targetChanged) resetProjectLayers();
+    }
+    if (item) m.selectedId = item;
 }
 
 // L2 holds the synthesized index and wiki pages. L3 holds the other items.
@@ -143,6 +185,8 @@ function showsL2EmptyState() {
     return (
         m.scope === "project" &&
         m.tab === "wiki" &&
+        !m.listError &&
+        !m.selectedId &&
         currentLayerCounts()?.l2 === 0 &&
         m.items.length === 0
     );
@@ -159,7 +203,7 @@ export async function loadLayerCounts() {
             "GET",
             `/api/memory/state${queryString({ project: projectId, live: 0 })}`,
         );
-        if (seq !== layersSeq) return;
+        if (seq !== layersSeq || m.scope !== "project" || m.projectId !== projectId) return;
         const byKind = snapshot.items?.byKind ?? {};
         const sum = (kinds) => kinds.reduce((n, kind) => n + Number(byKind[kind] ?? 0), 0);
         m.layers = {
@@ -171,10 +215,17 @@ export async function loadLayerCounts() {
             error: null,
         };
     } catch (error) {
-        if (seq !== layersSeq) return;
+        if (seq !== layersSeq || m.scope !== "project" || m.projectId !== projectId) return;
         m.layers = { ...m.layers, projectId, loading: false, error };
     } finally {
-        if (seq === layersSeq && state.section === "memory") renderHost();
+        if (
+            seq === layersSeq &&
+            m.scope === "project" &&
+            m.projectId === projectId &&
+            state.section === "memory"
+        ) {
+            renderHost();
+        }
     }
 }
 
@@ -196,22 +247,35 @@ async function loadL2Overview() {
             fetchItems({ kind: "working_state", sort: "updated", limit: 5 }),
             fetchItems({ kind: L3_KINDS, sort: "updated", limit: 6 }),
         ]);
-        if (seq !== overviewSeq) return;
+        if (seq !== overviewSeq || m.scope !== "project" || m.projectId !== projectId) return;
         m.l2Overview = { projectId, hubs, workingStates, recent, loading: false, error: null };
     } catch (error) {
-        if (seq !== overviewSeq) return;
+        if (seq !== overviewSeq || m.scope !== "project" || m.projectId !== projectId) return;
         m.l2Overview = { ...m.l2Overview, projectId, loading: false, error };
     } finally {
-        if (seq === overviewSeq && state.section === "memory") renderHost();
+        if (
+            seq === overviewSeq &&
+            m.scope === "project" &&
+            m.projectId === projectId &&
+            state.section === "memory"
+        ) {
+            renderHost();
+        }
     }
 }
 
 export async function loadMemoryWorkspace() {
     const m = state.memory;
+    const seq = ++workspaceSeq;
+    const prevProjectId = m.projectId;
+    const prevTab = m.tab;
     if (m.scope === "project" && !m.projectId) {
         m.projectId = defaultProjectId();
     }
     if (m.scope !== "project" && m.tab === "wiki") m.tab = "items";
+    if (m.projectId !== prevProjectId || m.tab !== prevTab) {
+        resetMemoryList({ loading: m.tab !== "l1" });
+    }
     const layers = m.scope === "project" ? loadLayerCounts() : Promise.resolve();
     let detailLoaded = false;
     if (m.scope === "project" && !m.tabChosen && m.tab !== "l1") {
@@ -222,6 +286,7 @@ export async function loadMemoryWorkspace() {
         if (state.section === "memory") renderHost();
         if (m.selectedId) {
             await loadMemoryItemDetail(m.selectedId);
+            if (seq !== workspaceSeq) return;
             detailLoaded = true;
             const kind = m.detail?.item?.kind;
             if (kind) {
@@ -231,23 +296,30 @@ export async function loadMemoryWorkspace() {
         }
         if (!m.tabChosen) {
             await layers;
+            if (seq !== workspaceSeq) return;
             const counts = currentLayerCounts();
             if (counts) {
                 m.tab = counts.l2 > 0 || counts.l3 === 0 ? "wiki" : "items";
                 m.tabChosen = true;
             }
         }
-        if (m.tab !== before) m.offset = 0;
+        if (m.tab !== before) {
+            m.offset = 0;
+            resetMemoryList({ loading: true });
+        }
     }
     if (m.tab === "l1") {
         await Promise.all([loadL1Preview(), layers]);
         return;
     }
     await loadMemoryItems();
+    if (seq !== workspaceSeq) return;
     if (m.selectedId && !(detailLoaded && m.detail?.item?.id === m.selectedId)) {
         await loadMemoryItemDetail(m.selectedId);
+        if (seq !== workspaceSeq) return;
     }
     await layers;
+    if (seq !== workspaceSeq) return;
     if (showsL2EmptyState()) await loadL2Overview();
 }
 
@@ -280,6 +352,9 @@ export async function loadL1Preview() {
 export async function loadMemoryItems({ inPlace = false } = {}) {
     const m = state.memory;
     const seq = ++listSeq;
+    const reqScope = m.scope;
+    const reqProjectId = m.projectId;
+    const reqTab = m.tab;
     m.loadingList = true;
     m.listError = null;
     if (state.section === "memory") {
@@ -287,18 +362,18 @@ export async function loadMemoryItems({ inPlace = false } = {}) {
     }
     try {
         const kinds =
-            m.tab === "wiki"
+            reqTab === "wiki"
                 ? L2_KINDS
                 : m.kinds.size > 0
                   ? [...m.kinds]
-                  : m.scope !== "project" || m.includeL2
+                  : reqScope !== "project" || m.includeL2
                     ? undefined
                     : L3_KINDS;
         const statuses =
             m.statuses.size > 0 ? [...m.statuses] : ["active", "provisional", "source-missing"];
         const qs = queryString({
-            scope: m.scope,
-            ...(m.scope === "project" && m.projectId ? { project: m.projectId } : {}),
+            scope: reqScope,
+            ...(reqScope === "project" && reqProjectId ? { project: reqProjectId } : {}),
             ...(kinds ? { kind: kinds } : {}),
             status: statuses,
             ...(m.trust ? { trust: m.trust } : {}),
@@ -309,11 +384,18 @@ export async function loadMemoryItems({ inPlace = false } = {}) {
             offset: m.offset,
         });
         const page = await api("GET", `/api/memory/items${qs}`);
-        if (seq !== listSeq) return;
+        if (
+            seq !== listSeq ||
+            m.scope !== reqScope ||
+            m.projectId !== reqProjectId ||
+            m.tab !== reqTab
+        ) {
+            return;
+        }
         const items = page.items ?? [];
         // The Project Index leads the L2 list.
         m.items =
-            m.tab === "wiki"
+            reqTab === "wiki"
                 ? [
                       ...items.filter((item) => item.kind === "index"),
                       ...items.filter((item) => item.kind !== "index"),
@@ -326,10 +408,22 @@ export async function loadMemoryItems({ inPlace = false } = {}) {
             quietly(loadMemoryItemDetail(m.selectedId));
         }
     } catch (error) {
-        if (seq !== listSeq) return;
+        if (
+            seq !== listSeq ||
+            m.scope !== reqScope ||
+            m.projectId !== reqProjectId ||
+            m.tab !== reqTab
+        ) {
+            return;
+        }
         m.listError = error;
     } finally {
-        if (seq === listSeq) {
+        if (
+            seq === listSeq &&
+            m.scope === reqScope &&
+            m.projectId === reqProjectId &&
+            m.tab === reqTab
+        ) {
             m.loadingList = false;
             if (state.section === "memory") {
                 if (!inPlace || !patchMemoryListPane()) renderHost();
@@ -588,13 +682,19 @@ function renderL1Tab() {
                                             type: "button",
                                             class: "inline-link",
                                             onclick: () => {
+                                                const prevScope = m.scope;
+                                                m.scope = entry.scope;
                                                 m.tab =
                                                     entry.scope === "project"
                                                         ? memoryTabForKind(entry.kind)
                                                         : "items";
                                                 m.tabChosen = true;
                                                 m.offset = 0;
-                                                m.scope = entry.scope;
+                                                cancelMemorySearchDebounce();
+                                                workspaceSeq++;
+                                                resetMemoryDetail();
+                                                resetMemoryList({ loading: true });
+                                                if (m.scope !== prevScope) resetProjectLayers();
                                                 m.selectedId = entry.itemId;
                                                 quietly(loadMemoryItems());
                                                 quietly(loadMemoryItemDetail(entry.itemId));
@@ -968,7 +1068,9 @@ function openL3({ kind, itemId } = {}) {
     m.includeL2 = false;
     m.offset = 0;
     cancelMemorySearchDebounce();
+    workspaceSeq++;
     resetMemoryDetail();
+    resetMemoryList({ loading: true });
     if (itemId) m.selectedId = itemId;
     renderHost();
     quietly(loadMemoryWorkspace());
@@ -1158,12 +1260,16 @@ export function renderMemoryView() {
             class: "input select",
             "aria-label": t("scopeFilter"),
             onchange: (event) => {
+                if (event.target.value === m.scope) return;
                 m.scope = event.target.value;
                 cancelMemorySearchDebounce();
+                workspaceSeq++;
                 resetMemoryDetail();
                 m.offset = 0;
                 if (m.scope === "global" && m.tab === "wiki") m.tab = "items";
                 else if (m.scope === "project") m.tabChosen = false;
+                resetMemoryList({ loading: m.tab !== "l1" });
+                resetProjectLayers();
                 renderHost();
                 quietly(loadMemoryWorkspace());
             },
@@ -1181,13 +1287,17 @@ export function renderMemoryView() {
                       class: "input select",
                       "aria-label": t("projectFilter"),
                       onchange: (event) => {
+                          if (event.target.value === m.projectId) return;
                           m.projectId = event.target.value;
                           cancelMemorySearchDebounce();
+                          workspaceSeq++;
                           resetMemoryDetail();
                           m.l1Branch = "";
                           m.offset = 0;
                           // A new project picks its own first tab from its layer counts.
                           m.tabChosen = false;
+                          resetMemoryList({ loading: m.tab !== "l1" });
+                          resetProjectLayers();
                           renderHost();
                           quietly(loadMemoryWorkspace());
                       },
@@ -1235,8 +1345,10 @@ export function renderMemoryView() {
                         m.tabChosen = true;
                         m.offset = 0;
                         cancelMemorySearchDebounce();
+                        workspaceSeq++;
                         // An item of one layer is not listed on the other layer's tab.
                         resetMemoryDetail();
+                        resetMemoryList({ loading: m.tab !== "l1" });
                         renderHost();
                         quietly(loadMemoryWorkspace());
                     },

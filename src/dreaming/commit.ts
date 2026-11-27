@@ -376,6 +376,7 @@ interface SynthesisCommitInput extends SynthesisRevision {
     wikis: SynthesisPageOp[];
     index: SynthesisPageOp | null;
     instructions: InstructionFile[];
+    pendingPageIds?: ReadonlySet<string>;
     summary: string;
     warnings: string[];
     rejected: number;
@@ -1609,6 +1610,17 @@ export function commitSynthesis(
                 commit.counts.updated > wikiUpdated,
             rejected: input.rejected + commit.counts.rejected,
         };
+        const pending = new Set(input.pendingPageIds);
+        for (const id of acceptedWikis) pending.delete(id);
+        if (input.index && indexAccepted) pending.delete(input.index.id);
+        else {
+            const index = [...shown.values()].find(
+                (item) => item.kind === "index" && item.status === "active",
+            );
+            if (index) pending.add(index.id);
+        }
+        if (pending.size)
+            store.setMeta(`synthesis_pending:${input.runId}`, JSON.stringify([...pending]));
         saveSynthesisInstructions(store, input.runId, input.instructions);
         finishRun(store, input.runId, {
             status: "ok",

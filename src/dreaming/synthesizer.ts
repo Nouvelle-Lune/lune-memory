@@ -151,18 +151,24 @@ export interface ConsolidateInput {
     groups: readonly (readonly SynthesisCatalogItem[])[];
 }
 
-export interface WikiWriterInput extends ProjectPromptInput {
+interface WikiEvidence {
+    item: Item;
+    sessionTags: string[];
+}
+
+export interface WikiWriterInput {
+    projectName: string;
     cluster: PlannerCluster;
     existing: Item | null;
     siblingTitles: readonly string[];
-    items: readonly Item[];
+    items: readonly WikiEvidence[];
 }
 
 export interface WikiShortenInput {
     projectName: string;
     mode: "create" | "update";
     draft: { title: string; body: string; links: readonly string[]; summary: string };
-    items: readonly Pick<Item, "id" | "title">[];
+    items: readonly WikiEvidence[];
     siblingTitles: readonly string[];
 }
 
@@ -365,6 +371,20 @@ export function renderConsolidateInput(input: ConsolidateInput, nonce = promptNo
     ].join("\n");
 }
 
+function wikiEvidence(catalog: ReadonlyMap<string, SynthesisCatalogItem>): WikiEvidence[] {
+    const tags = new Map<string, string>();
+    return Array.from(catalog.values(), ({ item, sessions }) => ({
+        item,
+        sessionTags: Array.from(sessions, (session) => {
+            const existing = tags.get(session);
+            if (existing) return existing;
+            const tag = `s${tags.size + 1}`;
+            tags.set(session, tag);
+            return tag;
+        }),
+    }));
+}
+
 export function renderWikiWriterInput(input: WikiWriterInput, nonce = promptNonce()): string {
     const lines = [
         "# Cluster",
@@ -374,7 +394,6 @@ export function renderWikiWriterInput(input: WikiWriterInput, nonce = promptNonc
         `Planned title: ${input.cluster.title}`,
         `Planner reason: ${input.cluster.reason}`,
         markerNotice(nonce),
-        ...instructionSection(input.instructions, nonce),
         "",
         "# Sibling wiki pages (for [[Exact Title]] cross-references)",
         listed(
@@ -388,17 +407,19 @@ export function renderWikiWriterInput(input: WikiWriterInput, nonce = promptNonc
             "# Existing wiki page body",
             outsideText(bodyBlock(input.existing.body), nonce),
         );
-    lines.push(
-        "",
-        `# Cluster L3 items (${input.items.length} items)`,
-        listed(
-            input.items.map(
-                (item) =>
-                    `- [${item.id}] ${item.kind}, branch ${item.branch ?? "none"}, trust ${item.trust}, ${item.status}, updated ${item.updatedAt.slice(0, 10)}: ${item.title}\n${bodyBlock(item.body)}`,
-            ),
-            nonce,
-        ),
-    );
+    lines.push("", `# Cluster L3 items (${input.items.length} items)`);
+    const direct: string[] = [];
+    const inferred: string[] = [];
+    for (const { item, sessionTags } of input.items) {
+        const group =
+            item.trust === "inference" || item.status === "source-missing" ? inferred : direct;
+        group.push(
+            `- [${item.id}] ${item.kind}, branch ${item.branch ?? "none"}, trust ${item.trust}, ${item.status}, sessions ${sessionTags.join(", ")}, updated ${item.updatedAt.slice(0, 10)}: ${item.title}\n${bodyBlock(item.body)}`,
+        );
+    }
+    if (direct.length) lines.push("## Direct evidence", listed(direct, nonce));
+    if (inferred.length)
+        lines.push("## Inferred or source-missing evidence", listed(inferred, nonce));
     return lines.join("\n");
 }
 
@@ -424,7 +445,13 @@ export function renderWikiShortenInput(input: WikiShortenInput, nonce = promptNo
         ),
         "",
         "# Cluster L3 items cited in the draft",
-        outsideText(input.items.map(({ id, title }) => `- [${id}] ${title}`).join("\n"), nonce),
+        listed(
+            input.items.map(
+                ({ item, sessionTags }) =>
+                    `- [${item.id}] ${item.title} — trust ${item.trust}, ${item.status}, sessions ${sessionTags.join(", ")}: ${excerpt(item.body, CATALOG_EXCERPT_CHARS)}`,
+            ),
+            nonce,
+        ),
         ...(input.siblingTitles.length
             ? [
                   "",
@@ -464,7 +491,7 @@ export function renderIndexWriterInput(input: IndexWriterInput, nonce = promptNo
         listed(
             input.uncovered.map(
                 (item) =>
-                    `- [${item.id}] ${item.kind}, trust ${item.trust}: ${item.title} — ${excerpt(item.body, CATALOG_EXCERPT_CHARS)}`,
+                    `- [${item.id}] ${item.title} — ${item.kind}, trust ${item.trust}: ${excerpt(item.body, CATALOG_EXCERPT_CHARS)}`,
             ),
             nonce,
         ),
@@ -1063,15 +1090,17 @@ function indexDraft(
     existing: Item | null,
     allowed: ReadonlySet<string>,
     state: PageLinkState,
-): DraftResult<PageDraft> {
+): { draft: PageDraft } | { reason: string; excessLength?: number } {
+    const tooLong = (length: number) => ({
+        reason: bodyLengthReason(length, MAX_INDEX_BODY_CHARS),
+        excessLength: length - MAX_INDEX_BODY_CHARS,
+    });
     const rawBody = replyBody(reply.body);
     const length = rawBody.trim().length;
-    if (length > MAX_INDEX_BODY_CHARS)
-        return { reason: bodyLengthReason(length, MAX_INDEX_BODY_CHARS) };
+    if (length > MAX_INDEX_BODY_CHARS) return tooLong(length);
     const body = normalizeOrganizerBody(rawBody, Number.POSITIVE_INFINITY);
     if (!body) return { reason: "empty body" };
-    if (body.length > MAX_INDEX_BODY_CHARS)
-        return { reason: bodyLengthReason(body.length, MAX_INDEX_BODY_CHARS) };
+    if (body.length > MAX_INDEX_BODY_CHARS) return tooLong(body.length);
     const checked = draftLinks(reply.links, (id) => allowed.has(id));
     if (!checked) return { reason: "links must be an array of item IDs" };
     const { links, dropped } = checked;
@@ -1092,8 +1121,7 @@ function indexDraft(
         (target) => allowed.has(target.id),
     );
     if (!draft.op.body.trim()) return { reason: "empty body" };
-    if (draft.op.body.length > MAX_INDEX_BODY_CHARS)
-        return { reason: bodyLengthReason(draft.op.body.length, MAX_INDEX_BODY_CHARS) };
+    if (draft.op.body.length > MAX_INDEX_BODY_CHARS) return tooLong(draft.op.body.length);
     if (!draft.op.links.length) {
         const badLink = dropped.length
             ? `link ${dropped[0]} is not a wiki page or uncovered item in the index input; `
@@ -1299,18 +1327,18 @@ export async function synthesizeProject(
                             .map((other) => other.cluster.title),
                     ]),
                 ];
-                const items = [...entry.catalog.values()].map(({ item }) => item);
+                const evidence = wikiEvidence(entry.catalog);
                 let reply: Record<string, unknown>;
                 let length: number;
                 try {
                     reply = await ask(
                         WIKI_WRITER_SYSTEM,
                         renderWikiWriterInput({
-                            ...prompt,
+                            projectName: project.name,
                             cluster: entry.cluster,
                             existing: entry.existing,
                             siblingTitles,
-                            items,
+                            items: evidence,
                         }),
                     );
                     length = replyBody(reply.body).trim().length;
@@ -1326,11 +1354,15 @@ export async function synthesizeProject(
                 const body = replyBody(reply.body);
                 const links =
                     modelItemIds(reply.links)?.ids.filter((id) => entry.catalog.has(id)) ?? [];
-                const lookup = buildPageLinkLookup(items, aliases, links);
+                const lookup = buildPageLinkLookup(
+                    evidence.map(({ item }) => item),
+                    aliases,
+                    links,
+                );
                 const siblingKeys = new Set(
                     siblingTitles.map((title) => title.trim().toLowerCase()),
                 );
-                // The retry only sees titles, so it can only reuse citations from the draft.
+                // A shorter draft may retain only evidence cited by the original draft.
                 const cited = new Set([
                     ...links,
                     ...resolvePageLinks(body, lookup, links).flatMap(({ target, targetItem }) =>
@@ -1353,7 +1385,7 @@ export async function synthesizeProject(
                                 links: [...cited],
                                 summary: typeof reply.summary === "string" ? reply.summary : "",
                             },
-                            items: items.filter(({ id }) => cited.has(id)),
+                            items: evidence.filter(({ item }) => cited.has(item.id)),
                             siblingTitles,
                         }),
                     );
@@ -1438,26 +1470,33 @@ export async function synthesizeProject(
             ],
         }));
         progress("index", 0, 1);
-        const reply = await ask(
-            INDEX_WRITER_SYSTEM,
-            renderIndexWriterInput({
-                ...prompt,
-                openBranches: openBranches(store, projectId),
-                durableCount: catalog.size,
-                outline,
-                wikis: finalWikiLines,
-                uncovered,
-            }),
-        );
-        const indexResult = indexDraft(
-            reply,
-            index,
-            new Set([
-                ...finalWikiLines.map((wiki) => wiki.id),
-                ...uncovered.map((item) => item.id),
-            ]),
-            repaired,
-        );
+        const indexInput = renderIndexWriterInput({
+            ...prompt,
+            openBranches: openBranches(store, projectId),
+            durableCount: catalog.size,
+            outline,
+            wikis: finalWikiLines,
+            uncovered,
+        });
+        const allowed = new Set([
+            ...finalWikiLines.map((wiki) => wiki.id),
+            ...uncovered.map((item) => item.id),
+        ]);
+        let reply = await ask(INDEX_WRITER_SYSTEM, indexInput);
+        let indexResult = indexDraft(reply, index, allowed, repaired);
+        let indexCalls = 1;
+        if ("excessLength" in indexResult) {
+            indexCalls++;
+            progress("index", 1, indexCalls);
+            const correction = `The previous index exceeded the ${MAX_INDEX_BODY_CHARS}-character limit by ${indexResult.excessLength} characters. Rewrite it more briefly from the same evidence, retaining links to every active wiki.`;
+            try {
+                reply = await ask(INDEX_WRITER_SYSTEM, `${indexInput}\n\n${correction}`);
+                indexResult = indexDraft(reply, index, allowed, repaired);
+            } catch (error) {
+                input.signal?.throwIfAborted();
+                indexResult = { reason: `shorter index retry failed: ${errorMessage(error)}` };
+            }
+        }
         let indexOp: SynthesisPageOp | null = null;
         if ("reason" in indexResult) rejected(diagnostics, `index: ${indexResult.reason}`);
         else {
@@ -1465,7 +1504,7 @@ export async function synthesizeProject(
             warnAboutRepairs(indexResult.draft, diagnostics);
             result.summary = cleanBody(reply.summary, SUMMARY_CHARS) || result.summary;
         }
-        progress("index", 1, 1);
+        progress("index", indexCalls, indexCalls);
         progress("commit", 0, 1);
         input.signal?.throwIfAborted();
         const committed = commitSynthesis(store, {
@@ -1475,6 +1514,9 @@ export async function synthesizeProject(
             wikis: drafts.map(({ op }) => op),
             index: indexOp,
             instructions: facts.instructions,
+            pendingPageIds: facts.instructionsChanged
+                ? new Set([...facts.dirtyPageIds, ...wikis.keys()])
+                : facts.dirtyPageIds,
             summary: result.summary,
             warnings: diagnostics.warnings,
             rejected: diagnostics.rejected,
