@@ -148,7 +148,10 @@ export function addBulkCatalog(
         for (let offset = 0; offset < rows.length; offset += chunkSize) {
             const chunk = rows.slice(offset, offset + chunkSize);
             const placeholders = chunk
-                .map(() => "(?, 'project', ?, ?, ?, ?, ?, ?, 'active', 'dreaming', 0, NULL, NULL, NULL, ?, 1, 1, ?, ?)")
+                .map(
+                    () =>
+                        "(?, 'project', ?, ?, ?, ?, ?, ?, 'active', 'dreaming', 0, NULL, NULL, NULL, ?, 1, 1, ?, ?)",
+                )
                 .join(", ");
             const params = chunk.flatMap((row) => [
                 row.id,

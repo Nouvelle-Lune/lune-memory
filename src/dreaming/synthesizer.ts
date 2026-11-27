@@ -539,16 +539,17 @@ function assignPlannerRows(
     let invalidRows = 0;
     let invalidLabels = 0;
     for (const pair of value) {
-        const index =
-            Array.isArray(pair) && pair.length === 2
-                ? plannerRowIndex(pair[0], rows.groundedCount)
-                : null;
-        if (index === null) {
-            invalidRows++;
-            continue;
-        }
+        const index = Array.isArray(pair) ? plannerRowIndex(pair[0], rows.groundedCount) : null;
+        const malformed = index === null || pair.length !== 2;
+        if (malformed) invalidRows++;
+        if (index === null) continue;
         if (assignments.has(index)) {
             duplicates.add(index);
+            assignments.set(index, null);
+            continue;
+        }
+        // A malformed pair can still identify a row and conflict with another assignment.
+        if (malformed) {
             assignments.set(index, null);
             continue;
         }
