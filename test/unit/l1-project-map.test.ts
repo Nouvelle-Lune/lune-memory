@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
-import { memoryPaths, type MemoryPaths } from "../../src/core/paths.ts";
+import { memoryPaths, projectViewPaths, type MemoryPaths } from "../../src/core/paths.ts";
 import type { Item } from "../../src/core/types.ts";
 import {
     L1_MAX_BYTES,
@@ -13,6 +13,7 @@ import {
     buildL1,
     previewL1,
 } from "../../src/memory/l1.ts";
+import { regenerateProjection } from "../../src/memory/projection.ts";
 import { itemFileName } from "../../src/memory/view-items.ts";
 import { ProjectResolver } from "../../src/projects/resolver.ts";
 import { Store } from "../../src/store/db.ts";
@@ -384,6 +385,101 @@ describe("L1 Project map summary truncation", () => {
         assert.ok(!summaryLine.includes("word038"));
         assert.ok(!summaryLine.includes("word060"));
         assert.ok(!section.includes("Second sentence tail."));
+    });
+
+    it("keeps a readable prefix when the first sentence is one unbroken word", () => {
+        add({
+            kind: "index",
+            title: "Project Index",
+            body: `${"w".repeat(400)}. Tail sentence.`,
+        });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+        const section = extractProjectMapSection(result.text);
+        const summaryLine = section.split("\n").find((line) => line.includes("wwww"));
+
+        assert.ok(summaryLine, "missing index summary line");
+        assert.ok(summaryLine.length > 100, `summary lost its prefix: ${summaryLine}`);
+        assert.ok(summaryLine.startsWith("w".repeat(100)), summaryLine);
+        assert.ok(summaryLine.endsWith("…"), summaryLine);
+        assert.ok(!section.includes("Tail sentence."));
+    });
+
+    it("does not split a multibyte grapheme when it truncates a long word", () => {
+        const family = "👨‍👩‍👧‍👦";
+        add({
+            kind: "index",
+            title: "Project Index",
+            body: `${family.repeat(200)}。尾部句子。`,
+        });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+        const section = extractProjectMapSection(result.text);
+        const summaryLine = section.split("\n").find((line) => line.includes(family));
+
+        assert.ok(summaryLine, "missing index summary line");
+        assert.ok(
+            summaryLine.length > family.length * 10,
+            `summary lost its prefix: ${summaryLine}`,
+        );
+        assert.match(
+            summaryLine,
+            new RegExp(`^(?:${family})+…$`, "u"),
+            `summary split a grapheme: ${summaryLine}`,
+        );
+        assert.ok(!summaryLine.includes("\uFFFD"));
+        assert.ok(!section.includes("尾部句子。"));
+    });
+});
+
+describe("L1 Project map startup link resolution", () => {
+    it("names an absolute project index that resolves the relative map links", () => {
+        const wiki = add({
+            id: "i-anchor-wiki",
+            kind: "wiki",
+            title: "Anchor Topic",
+            body: "Anchor topic body.",
+        });
+        regenerateProjection(store, paths, { generations: 3 });
+
+        const anchor = projectViewPaths(paths, projectId).index;
+        assert.ok(isAbsolute(anchor), anchor);
+        assert.ok(existsSync(anchor), `the stated anchor does not exist: ${anchor}`);
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+        assert.ok(result.text.includes(anchor), "startup must name the absolute project index");
+
+        const section = extractProjectMapSection(result.text);
+        const wikiLine = projectMapWikiLines(section).find((line) => line.includes(wiki.title));
+        assert.ok(wikiLine, `missing map line for ${wiki.id}`);
+        const target = /\]\(<([^>]+)>\)/u.exec(wikiLine)?.[1];
+        assert.ok(target, `map line has no link: ${wikiLine}`);
+        assert.ok(!isAbsolute(target), `map link must stay relative: ${target}`);
+        assert.ok(
+            existsSync(resolve(dirname(anchor), target)),
+            `map link does not resolve from ${dirname(anchor)}: ${target}`,
+        );
+    });
+
+    it("keeps source-missing L2 out of the Project map", () => {
+        add({
+            kind: "index",
+            title: "Missing Index",
+            body: "Missing overview sentence.",
+            status: "source-missing",
+        });
+        add({
+            kind: "wiki",
+            title: "Missing Wiki",
+            body: "Missing wiki body.",
+            status: "source-missing",
+        });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+
+        assert.ok(!result.text.includes("## Project map"));
+        assert.ok(!result.text.includes("Missing overview sentence."));
+        assert.ok(!result.text.includes("Missing Wiki"));
     });
 });
 

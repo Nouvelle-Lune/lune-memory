@@ -31,6 +31,7 @@ export const PROJECT_MAP_MAX_BYTES = 1536;
 export const PROJECT_MAP_SUMMARY_MAX_CHARS = 300;
 
 const projectMapWords = new Intl.Segmenter(undefined, { granularity: "word" });
+const projectMapGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export interface L1Target {
     projectId: string | null;
@@ -111,6 +112,13 @@ function projectMapSummary(body: string): string {
         const next = index + segment.length;
         if (next >= PROJECT_MAP_SUMMARY_MAX_CHARS) break;
         end = next;
+    }
+    if (end === 0) {
+        for (const { index, segment } of projectMapGraphemes.segment(sentence)) {
+            const next = index + segment.length;
+            if (next > PROJECT_MAP_SUMMARY_MAX_CHARS) break;
+            end = next;
+        }
     }
     return `${sentence.slice(0, end).trimEnd()}…`;
 }
@@ -251,7 +259,7 @@ function guidance(
     ];
     if (projectId)
         lines.push(
-            markdownLink("Project wiki and notes", projectViewPaths(paths, projectId).index),
+            `${markdownLink("Project wiki and notes", projectViewPaths(paths, projectId).index)}. Project map links are relative to the directory containing this index.`,
         );
     lines.push(
         markdownLink("Global memory and project directory", globalViewPaths(paths).index),

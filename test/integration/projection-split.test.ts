@@ -818,3 +818,295 @@ describe("dropping below split removes stale notes/index.md", () => {
         }
     });
 });
+
+describe("source-missing L2 pages on the project home page", () => {
+    it("shows a source-missing index and wiki with a missing marker without counting them as active", () => {
+        const facts = seedFacts(105);
+        const missingWiki = add({
+            id: "i-missing-wiki",
+            kind: "wiki",
+            title: "Orphan Topic",
+            body: "Orphan topic summary.",
+            status: "source-missing",
+            updatedAt: at(200),
+            sources: facts.slice(0, 5).map((item) => ({ kind: "item" as const, itemId: item.id })),
+        });
+        const missingIndex = add({
+            id: "i-missing-index",
+            kind: "index",
+            title: "Project Index",
+            body: "Stale source index overview.",
+            status: "source-missing",
+            updatedAt: at(201),
+        });
+
+        const { dir } = regenerate();
+        const projectRoot = projectRootDir(dir);
+        const indexPath = join(projectRoot, "index.md");
+        const indexMd = readFileSync(indexPath, "utf8");
+
+        const overviewSection = extractSection(indexMd, "Overview");
+        assert.ok(
+            overviewSection.includes(missingIndex.body),
+            "the missing index keeps its overview",
+        );
+        assert.match(overviewSection, /missing/iu, "the index must be marked as missing");
+
+        const wikiSection = extractSection(indexMd, "Wiki");
+        assert.ok(wikiSection.includes(itemFileName(missingWiki)), "the missing wiki needs a link");
+        assert.match(wikiSection, /missing/iu, "the wiki must be marked as missing");
+        const wikiPath = join(projectRoot, "wiki", `${itemFileName(missingWiki)}.md`);
+        assert.ok(existsSync(wikiPath), "the missing wiki page is still generated");
+        const links = assertAllLinksResolve(projectRoot, indexPath);
+        assert.ok(links.has(`wiki/${itemFileName(missingWiki)}.md`));
+
+        assert.equal(
+            existsSync(join(projectRoot, "notes", "index.md")),
+            false,
+            "a source-missing wiki must not trigger the active split",
+        );
+        for (const item of facts) {
+            assert.ok(indexMd.includes(`notes/${itemFileName(item)}`), `missing ${item.id}`);
+        }
+    });
+});
+
+describe("long Project Index overview", () => {
+    const FIRST_SENTENCE = "项目概览第一句：存储引擎按顺序写入并保持最新。";
+    const OVERVIEW_TAIL = "概览末尾标记：完整正文与末尾链接都必须保留。";
+    const WIKI_TAIL = "主题页末尾标记：主题正文与它自己的链接都必须保留。";
+
+    function longOverviewBody(options: { linkTitle: string; tail?: string }): string {
+        const filler = "该段记录项目记忆的完整正文、证据关系与后续导航。".repeat(4);
+        return [
+            FIRST_SENTENCE,
+            "",
+            ...Array.from({ length: 60 }, (_, index) => `概览段落 ${index + 1}: ${filler}`),
+            "",
+            `存储设计细节见 [[${options.linkTitle}|存储主题页]]。`,
+            "",
+            `${options.tail ?? OVERVIEW_TAIL} 收尾链接指向 [[${options.linkTitle}]]。`,
+        ].join("\n");
+    }
+
+    function longWikiBody(noteTitle: string): string {
+        const filler = "该段属于主题页的完整正文，包含证据与后续导航。".repeat(4);
+        return [
+            "存储主题页第一句。",
+            "",
+            ...Array.from({ length: 40 }, (_, index) => `主题正文段落 ${index + 1}: ${filler}`),
+            "",
+            `主题页末尾：细节见 [[${noteTitle}]]。${WIKI_TAIL}`,
+        ].join("\n");
+    }
+
+    function seedLongIndexProject(): { note: Item; wiki: Item; index: Item } {
+        const note = add({
+            id: "i-architecture-note",
+            kind: "fact",
+            title: "Architecture Note",
+            body: "The storage engine writes sequentially.",
+            updatedAt: at(10),
+        });
+        const wiki = add({
+            id: "i-storage-wiki",
+            kind: "wiki",
+            title: "Storage Engine",
+            body: longWikiBody(note.title),
+            updatedAt: at(11),
+            sources: [{ kind: "item", itemId: note.id }],
+        });
+        const index = add({
+            id: "i-project-index",
+            kind: "index",
+            title: "Project Index",
+            body: longOverviewBody({ linkTitle: wiki.title }),
+            updatedAt: at(12),
+        });
+        return { note, wiki, index };
+    }
+
+    it("keeps the complete overview in overview.md and a first-sentence preview in index.md", () => {
+        const { wiki } = seedLongIndexProject();
+
+        const { dir } = regenerate();
+        const projectRoot = projectRootDir(dir);
+        const indexPath = join(projectRoot, "index.md");
+        const overviewPath = join(projectRoot, "overview.md");
+        assert.ok(existsSync(overviewPath), "a long overview gets its own page");
+
+        const actualIndex = readFileSync(indexPath, "utf8");
+        const actualOverview = readFileSync(overviewPath, "utf8");
+        const overviewSection = extractSection(actualIndex, "Overview");
+
+        assert.ok(
+            overviewSection.includes(FIRST_SENTENCE),
+            "the root keeps the complete first sentence",
+        );
+        for (const marker of [OVERVIEW_TAIL, "概览段落 1:", "概览段落 60:"]) {
+            assert.ok(
+                actualOverview.includes(marker),
+                `overview.md must keep ${JSON.stringify(marker)}`,
+            );
+            assert.ok(
+                !overviewSection.includes(marker),
+                `index.md must not inline ${JSON.stringify(marker)}`,
+            );
+        }
+        assert.ok(actualOverview.includes("存储主题页"), "the alias label survives");
+        assert.equal(statSync(overviewPath).mode & 0o777, 0o600);
+        assert.equal(existsSync(join(projectRoot, "notes", "index.md")), false);
+
+        const indexLinks = assertAllLinksResolve(projectRoot, indexPath);
+        assert.ok(indexLinks.has("overview.md"), "index.md must link its overview");
+        assert.ok(indexLinks.has(`wiki/${itemFileName(wiki)}.md`));
+        const overviewLinks = assertAllLinksResolve(projectRoot, overviewPath);
+        assert.ok(
+            overviewLinks.has(`wiki/${itemFileName(wiki)}.md`),
+            "the trailing wiki link must resolve from overview.md",
+        );
+    });
+
+    it("writes a long wiki body in full with its own evidence link", () => {
+        const { note, wiki } = seedLongIndexProject();
+
+        const { dir } = regenerate();
+        const projectRoot = projectRootDir(dir);
+        const wikiPath = join(projectRoot, "wiki", `${itemFileName(wiki)}.md`);
+        const actualWiki = readFileSync(wikiPath, "utf8");
+
+        for (const marker of ["主题正文段落 1:", "主题正文段落 40:", WIKI_TAIL]) {
+            assert.ok(
+                actualWiki.includes(marker),
+                `the wiki page must keep ${JSON.stringify(marker)}`,
+            );
+        }
+        const wikiLinks = assertAllLinksResolve(projectRoot, wikiPath);
+        assert.ok(wikiLinks.has(`notes/${itemFileName(note)}.md`));
+        const indexMd = readFileSync(join(projectRoot, "index.md"), "utf8");
+        assert.ok(extractSection(indexMd, "Wiki").includes(itemFileName(wiki)));
+        const indexLinks = assertAllLinksResolve(projectRoot, join(projectRoot, "index.md"));
+        assert.ok(indexLinks.has(`wiki/${itemFileName(wiki)}.md`));
+    });
+
+    it("keeps a short overview inline without an overview page", () => {
+        add({
+            id: "i-short-index",
+            kind: "index",
+            title: "Project Index",
+            body: "短概览第一句。第二句也保留在根页面内。",
+            updatedAt: at(10),
+        });
+        add({
+            id: "i-short-fact",
+            kind: "fact",
+            title: "Small Fact",
+            body: "Small fact body.",
+            updatedAt: at(11),
+        });
+
+        const { dir } = regenerate();
+        const projectRoot = projectRootDir(dir);
+        const indexPath = join(projectRoot, "index.md");
+        const actualIndex = readFileSync(indexPath, "utf8");
+
+        assert.equal(existsSync(join(projectRoot, "overview.md")), false);
+        assert.ok(
+            extractSection(actualIndex, "Overview").includes(
+                "短概览第一句。第二句也保留在根页面内。",
+            ),
+        );
+        const links = assertAllLinksResolve(projectRoot, indexPath);
+        assert.ok(!links.has("overview.md"));
+    });
+
+    it("links the complete overview from a split root index too", () => {
+        const facts = seedFacts(105);
+        add({
+            id: "i-split-wiki",
+            kind: "wiki",
+            title: "Core Wiki",
+            body: "Core wiki summary.",
+            updatedAt: at(200),
+            sources: facts.slice(0, 5).map((item) => ({ kind: "item" as const, itemId: item.id })),
+        });
+        add({
+            id: "i-split-index",
+            kind: "index",
+            title: "Project Index",
+            body: longOverviewBody({ linkTitle: "Core Wiki" }),
+            updatedAt: at(201),
+        });
+
+        const { dir } = regenerate();
+        const projectRoot = projectRootDir(dir);
+        const indexPath = join(projectRoot, "index.md");
+        const overviewPath = join(projectRoot, "overview.md");
+        const actualIndex = readFileSync(indexPath, "utf8");
+
+        assert.ok(existsSync(join(projectRoot, "notes", "index.md")), "the project stays split");
+        assert.ok(existsSync(overviewPath), "the split root also overflows its overview");
+        const overviewSection = extractSection(actualIndex, "Overview");
+        assert.ok(overviewSection.includes(FIRST_SENTENCE));
+        assert.ok(!overviewSection.includes(OVERVIEW_TAIL));
+        assert.ok(readFileSync(overviewPath, "utf8").includes(OVERVIEW_TAIL));
+
+        const links = assertAllLinksResolve(projectRoot, indexPath);
+        assert.ok(links.has("overview.md"));
+        assert.ok(links.has("notes/index.md"));
+        assertAllLinksResolve(projectRoot, overviewPath);
+    });
+
+    it("refreshes overview.md and removes it again when projectItem stores a shorter index", () => {
+        const { index } = seedLongIndexProject();
+        const first = regenerate();
+        const view = projectViewPaths(paths, PROJECT);
+        const overviewPath = join(view.root, "overview.md");
+        assert.ok(existsSync(overviewPath));
+
+        const refreshedTail = "刷新后的概览末尾标记。";
+        const refreshed = {
+            ...index,
+            body: longOverviewBody({ linkTitle: "Storage Engine", tail: refreshedTail }),
+            updatedAt: at(100),
+        };
+        putItem(store, refreshed);
+        projectItem(store, paths, refreshed, { generations: 3 });
+
+        assert.equal(realpathSync(paths.views), realpathSync(first.dir));
+        const actualRefreshed = readFileSync(overviewPath, "utf8");
+        assert.ok(actualRefreshed.includes(refreshedTail));
+        assert.ok(!actualRefreshed.includes(OVERVIEW_TAIL), "overview.md kept stale text");
+        assert.ok(
+            extractSection(readFileSync(view.index, "utf8"), "Overview").includes(FIRST_SENTENCE),
+        );
+
+        const shortBody = "短概览第一句。第二句保留在内联根页面中。";
+        const shortened = { ...index, body: shortBody, updatedAt: at(101) };
+        putItem(store, shortened);
+        projectItem(store, paths, shortened, { generations: 3 });
+
+        assert.equal(existsSync(overviewPath), false, "a short overview must remove overview.md");
+        const actualRestored = readFileSync(view.index, "utf8");
+        assert.ok(extractSection(actualRestored, "Overview").includes(shortBody));
+        assertAllLinksResolve(view.root, view.index);
+    });
+
+    it("removes a stale overview.md when projectItem retires the Project Index", () => {
+        const { index } = seedLongIndexProject();
+        regenerate();
+        const view = projectViewPaths(paths, PROJECT);
+        const overviewPath = join(view.root, "overview.md");
+        assert.ok(existsSync(overviewPath));
+
+        store.run("UPDATE items SET status = 'retired' WHERE id = ?", index.id);
+        projectItem(store, paths, { ...index, status: "retired" }, { generations: 3 });
+
+        assert.equal(existsSync(overviewPath), false, "the stale overview.md must be removed");
+        const actualIndex = readFileSync(view.index, "utf8");
+        const links = assertAllLinksResolve(view.root, view.index);
+        assert.ok(!links.has("overview.md"));
+        assert.ok(!actualIndex.includes(OVERVIEW_TAIL));
+        assert.ok(extractSection(actualIndex, "Overview").trim().length > 0);
+    });
+});

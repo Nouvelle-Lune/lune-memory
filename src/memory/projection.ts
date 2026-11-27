@@ -64,6 +64,7 @@ export const INDEX_OPEN_LIMIT = 20;
 
 const FILE_MODE = 0o600;
 const RECENT_SESSIONS = 20;
+const COMPACT_INDEX_BYTES = 15 * 1024;
 const LOCK_TIMEOUT_MS = 10_000;
 const LOCK_STALE_MS = 60_000;
 
@@ -346,7 +347,7 @@ function renderProjectIndex(
     items: readonly Item[],
     globalPrefs: ReadonlyMap<string, Item>,
     wikiCoverage: ReadonlyMap<string, readonly string[]>,
-): { index: string; notesIndex: string | null } {
+): { index: string; notesIndex: string | null; overview: string | null } {
     const lines = [`# ${project.name}`, "", READ_ONLY_NOTE, ""];
     lines.push(`Project id: ${project.id}`);
     if (project.root) lines.push(`Root: ${project.root}`);
@@ -354,17 +355,23 @@ function renderProjectIndex(
     const shown = items.filter(isShown);
     const confirmed = shown.filter((item) => item.status !== "provisional");
     const split = splitProjectIndex(items, wikiCoverage);
-    const index = confirmed.find((item) => item.kind === "index" && item.status === "active");
+    const index =
+        confirmed.find((item) => item.kind === "index" && item.status === "active") ??
+        confirmed.find((item) => item.kind === "index" && item.status === "source-missing");
+    const overviewWarning =
+        index?.status === "source-missing"
+            ? "The sources of this Project Index are missing. Check it before you rely on it."
+            : null;
+    lines.push("## Overview", "", ...(overviewWarning ? [overviewWarning, ""] : []));
+    const overviewPosition = lines.length;
+    const renderedOverview = index ? renderOverview(index.body.trim(), ctx) : null;
     lines.push(
-        "## Overview",
-        "",
-        index
-            ? renderOverview(index.body.trim(), ctx)
-            : "No Project Index yet. Dreaming writes one when the project has enough durable memory.",
+        renderedOverview ??
+            "No Project Index yet. Dreaming writes one when the project has enough durable memory.",
         "",
     );
 
-    const wiki = confirmed.filter((item) => item.kind === "wiki" && item.status === "active");
+    const wiki = confirmed.filter((item) => item.kind === "wiki");
     if (wiki.length) {
         lines.push("## Wiki", "");
         for (const item of wiki) {
@@ -474,8 +481,30 @@ function renderProjectIndex(
         if (more > 0) lines.push(`- ${more} older sessions.`);
         lines.push("");
     }
+    let overview: string | null = null;
+    if (
+        index &&
+        renderedOverview &&
+        Buffer.byteLength(lines.join("\n"), "utf8") >= COMPACT_INDEX_BYTES
+    ) {
+        const preview = firstSentence(wikiLinkLabels(index.body), 300);
+        const replacement = `${preview}\n\n[[overview|Full overview]]`;
+        if (Buffer.byteLength(replacement, "utf8") < Buffer.byteLength(renderedOverview, "utf8")) {
+            lines[overviewPosition] = replacement;
+            overview = [
+                `# ${project.name} overview`,
+                "",
+                READ_ONLY_NOTE,
+                "",
+                ...(overviewWarning ? [overviewWarning, ""] : []),
+                renderedOverview,
+                "",
+            ].join("\n");
+        }
+    }
     return {
         index: lines.join("\n"),
+        overview,
         notesIndex: split
             ? renderNotesIndex(project, confirmed, globalPrefs, provisional, sessions)
             : null,
@@ -600,9 +629,20 @@ function writeScope(
     const wikiCoverage = project
         ? projectWikiCoverage(store, project.id)
         : new Map<string, string[]>();
-    const { index, notesIndex } = project
+    const { index, notesIndex, overview } = project
         ? renderProjectIndex(ctx, project, items, extra.globalPrefs, wikiCoverage)
-        : { index: renderGlobalIndex(ctx, items, extra.projects), notesIndex: null };
+        : {
+              index: renderGlobalIndex(ctx, items, extra.projects),
+              notesIndex: null,
+              overview: null,
+          };
+    const overviewPath = join(root, "overview.md");
+    if (overview !== null) {
+        writeFileAtomic(overviewPath, overview, FILE_MODE);
+        files++;
+    } else if (project) {
+        rmSync(overviewPath, { force: true });
+    }
     const notesIndexPath = join(root, `${NOTES_INDEX_TARGET}.md`);
     if (notesIndex !== null) {
         writeFileAtomic(notesIndexPath, notesIndex, FILE_MODE);

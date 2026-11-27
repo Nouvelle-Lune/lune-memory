@@ -11,7 +11,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 
 import {
@@ -194,7 +194,6 @@ describe("buildL1", () => {
             "The user's current request takes precedence over past memory.",
             "Trust labels identify user statements, tool results, and agent inferences.",
             "The memory files are read-only. The wiki and notes provide more context when the current task needs it.",
-            `[Project wiki and notes](<${projectViewPaths(paths, projectId).index}>)`,
             `[Global memory and project directory](<${globalViewPaths(paths).index}>)`,
             "If you need details from a past session, you can use `transcript_search` to look them up.",
             "Save a durable fact, decision or lesson with the `note_write` tool.",
@@ -208,10 +207,25 @@ describe("buildL1", () => {
 
         const actual = result.text;
 
-        assert.equal(actual, expected);
+        // The editable guidance sentence is not part of the snapshot; only its target and base
+        // must stay locatable so that relative Project map links resolve.
+        const projectIndex = projectViewPaths(paths, projectId).index;
+        const guidanceLines = actual.split("\n").filter((line) => line.includes(projectIndex));
+        assert.equal(guidanceLines.length, 1, "startup must name the project index once");
+        const projectTarget = /\]\(<([^>]+)>\)/u.exec(guidanceLines[0]!)?.[1];
+        assert.ok(projectTarget, "the project guidance needs a link target");
+        assert.equal(projectTarget, projectIndex);
+        assert.ok(isAbsolute(projectTarget));
+        assert.equal(dirname(projectTarget), projectViewPaths(paths, projectId).root);
+        const withoutProjectGuide = actual
+            .split("\n")
+            .filter((line) => line !== guidanceLines[0])
+            .join("\n");
+
+        assert.equal(withoutProjectGuide, expected);
         assert.deepEqual(
             [result.lines, result.bytes],
-            [expected.split("\n").length - 1, Buffer.byteLength(expected)],
+            [actual.split("\n").length - 1, Buffer.byteLength(actual)],
         );
         // The preview points at the scope indexes; an entry names no page and no item id.
         for (const line of memoryBullets(actual)) {
