@@ -27,10 +27,22 @@ import { errorMessage, firstSentence, nowIso, safeSegment, writeFileAtomic } fro
 import { checkedOutBranches, projectGitRoots } from "../projects/git.ts";
 import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
-import { fullL1View, l1Entries, type FullL1View, type L1Result } from "./l1.ts";
-import { buildScopeLinkLookup, itemLinkTarget, rewriteWikiLinks } from "./links.ts";
+import { fullL1View, l1Entries, renderProjectMap, type FullL1View, type L1Result } from "./l1.ts";
+import { projectWikiCoverage } from "./l2.ts";
+import {
+    buildScopeLinkLookup,
+    extractWikiLinks,
+    itemLinkTarget,
+    markdownLink,
+    resolveWikiLink,
+    rewriteWikiLinks,
+    wikiLinkLabels,
+    type ScopeLinkLookup,
+} from "./links.ts";
+import { rewritePageLinks } from "./page-links.ts";
 import {
     DURABLE_KINDS,
+    isL2Kind,
     isShown,
     itemFileName,
     itemFolder,
@@ -45,6 +57,10 @@ export { itemFileName } from "./view-items.ts";
  * it: each full regeneration writes a new generation folder and swaps the `views` symlink to it
  * in one rename. Retired items disappear, and manual edits are lost.
  */
+
+export const INDEX_SPLIT_THRESHOLD = 100;
+export const INDEX_UNCOVERED_LIMIT = 20;
+export const INDEX_OPEN_LIMIT = 20;
 
 const FILE_MODE = 0o600;
 const RECENT_SESSIONS = 20;
@@ -64,9 +80,9 @@ const KIND_TITLES: Record<ItemKind, string> = {
     note: "Notes",
 };
 
-const DURABLE_KNOWLEDGE_KINDS: readonly ItemKind[] = DURABLE_KINDS.filter(
-    (kind) => kind !== "preference",
-);
+const DURABLE_KNOWLEDGE_KINDS = DURABLE_KINDS.filter((kind) => kind !== "preference");
+const L3_KINDS: readonly ItemKind[] = [...DURABLE_KINDS, "working_state", "open_item"];
+const NOTES_INDEX_TARGET = "notes/index";
 
 const READ_ONLY_NOTE =
     "> Read-only view that lune-memory generates from its database. Edits are lost at the next Dreaming pass.";
@@ -101,16 +117,14 @@ function yamlValue(value: string | null): string {
 }
 
 function itemLink(item: Item): string {
-    return `[[${itemLinkTarget(item)}|${itemIndexAlias(item)}]]`;
+    return `[[${itemLinkTarget(item)}|${itemIndexAlias(item).replace(/[\r\n]+/gu, " ")}]]`;
 }
 
-interface ScopeContext {
+interface ScopeContext extends ScopeLinkLookup {
     store: Store;
     paths: MemoryPaths;
     /** Project of the scope. Null for Global Memory. */
     projectId: string | null;
-    titles: Map<string, Item>;
-    byId: Map<string, Item>;
 }
 
 function sourceLine(ctx: ScopeContext, source: SourceRef): string {
@@ -161,7 +175,11 @@ function renderItemPage(ctx: ScopeContext, item: Item): string {
         lines.push("The sources of this item are gone. Check it before you rely on it.", "");
     }
     lines.push(
-        rewriteWikiLinks(item.body.trim(), ctx.titles, item.kind === "wiki" ? ctx.byId : undefined),
+        rewriteWikiLinks(
+            item.body.trim(),
+            ctx.byTitle,
+            item.kind === "wiki" ? ctx.byId : undefined,
+        ),
         "",
     );
     if (item.sources.length) {
@@ -170,17 +188,20 @@ function renderItemPage(ctx: ScopeContext, item: Item): string {
     return lines.join("\n");
 }
 
-function listLine(item: Item, withSummary = true): string {
-    const summary = withSummary ? `: ${firstSentence(item.body)}` : "";
-    return `- ${itemLink(item)}${statusLabel(item)}${summary}`;
+function listLine(item: Item, link = itemLink): string {
+    return `- ${link(item)}${statusLabel(item)}: ${firstSentence(wikiLinkLabels(item.body))}`;
 }
 
-function sessionLine(session: SessionRow, projectId: string | null): string {
+function sessionLine(session: SessionRow, projectId: string | null, inNotes = false): string {
     const time = session.updatedAt ?? session.changedAt;
     const title = session.title ? ` ${session.title.replace(/\s+/gu, " ").slice(0, 80)}` : "";
-    const link = projectId
-        ? `[[transcripts/${session.harness}/${safeSegment(session.id)}|${session.harness} ${time}]]`
-        : `${session.harness} ${time}`;
+    const label = `${session.harness} ${time}`;
+    const target = `transcripts/${session.harness}/${safeSegment(session.id)}`;
+    const link = !projectId
+        ? label
+        : inNotes
+          ? markdownLink(label, `../${target}.md`)
+          : `[[${target}|${label}]]`;
     const processed =
         session.processedRevision !== null && session.processedRevision >= session.revision
             ? ""
@@ -213,32 +234,147 @@ function openBranchNames(store: Store, projectId: string): string[] {
         .map((row) => String(row.name));
 }
 
+interface ProjectIndexSplit {
+    total: number;
+    counts: ReadonlyMap<ItemKind, number>;
+    uncoveredDurable: Item[];
+    recentOpen: Item[];
+}
+
+export function splitProjectIndex(
+    items: readonly Item[],
+    wikiCoverage: ReadonlyMap<string, readonly string[]>,
+): ProjectIndexSplit | null {
+    const active = items.filter((item) => item.status === "active");
+    const wiki = active.filter((item) => item.kind === "wiki");
+    const l3 = active.filter((item) => !isL2Kind(item.kind));
+    if (!wiki.length || l3.length <= INDEX_SPLIT_THRESHOLD) return null;
+
+    const counts = new Map(L3_KINDS.map((kind) => [kind, 0]));
+    for (const item of l3) counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+    const covered = new Set(wiki.flatMap((item) => wikiCoverage.get(item.id) ?? []));
+    l3.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+    return {
+        total: l3.length,
+        counts,
+        uncoveredDurable: l3
+            .filter((item) => DURABLE_KINDS.includes(item.kind) && !covered.has(item.id))
+            .slice(0, INDEX_UNCOVERED_LIMIT),
+        recentOpen: l3.filter((item) => item.kind === "open_item").slice(0, INDEX_OPEN_LIMIT),
+    };
+}
+
+function renderOverview(body: string, lookup: ScopeLinkLookup): string {
+    return rewritePageLinks(body, extractWikiLinks(body), (link) => {
+        const item = resolveWikiLink(link.target, lookup);
+        const label = (link.alias ?? link.target).trim();
+        return item ? `[[${itemLinkTarget(item)}${link.anchor ?? ""}|${label}]]` : label;
+    });
+}
+
+function renderL3Listing(items: readonly Item[], formatLine: (item: Item) => string): string[] {
+    const lines: string[] = [];
+    const durable = DURABLE_KNOWLEDGE_KINDS.flatMap((kind) => {
+        const group = items.filter((item) => item.kind === kind);
+        return group.length ? [`### ${KIND_TITLES[kind]}`, "", ...group.map(formatLine), ""] : [];
+    });
+    if (durable.length) lines.push("## Durable knowledge", "", ...durable);
+    const open = items.filter((item) => item.kind === "open_item");
+    if (open.length) lines.push("## Open items", "", ...open.map(formatLine), "");
+    return lines;
+}
+
+function preferenceLine(
+    item: Item,
+    globalPrefs: ReadonlyMap<string, Item>,
+    link = itemLink,
+): string {
+    const exceptions = item.sources.flatMap((source) =>
+        source.kind === "item" ? (globalPrefs.get(source.itemId)?.title ?? []) : [],
+    );
+    const suffix = exceptions.length
+        ? ` Exception to the global preference: ${exceptions.join(", ")}.`
+        : "";
+    return `${listLine(item, link)}${suffix}`;
+}
+
+function renderNotesIndex(
+    project: Project,
+    items: readonly Item[],
+    globalPrefs: ReadonlyMap<string, Item>,
+    provisional: readonly Item[],
+    sessions: readonly SessionRow[],
+): string {
+    const noteLink = (item: Item) => markdownLink(item.title, `${itemFileName(item)}.md`);
+    const formatLine = (item: Item) => listLine(item, noteLink);
+    const lines = [
+        `# ${project.name} L3 notes`,
+        "",
+        READ_ONLY_NOTE,
+        "",
+        ...renderL3Listing(items, formatLine),
+    ];
+    for (const kind of ["preference", "working_state"] as const) {
+        const group = items.filter((item) => item.kind === kind);
+        if (group.length)
+            lines.push(
+                `## ${KIND_TITLES[kind]}`,
+                "",
+                ...group.map((item) =>
+                    kind === "preference"
+                        ? preferenceLine(item, globalPrefs, noteLink)
+                        : formatLine(item),
+                ),
+                "",
+            );
+    }
+    if (provisional.length)
+        lines.push("## Agent notes not yet reviewed", "", ...provisional.map(formatLine), "");
+    if (sessions.length)
+        lines.push(
+            "## Recent transcripts",
+            "",
+            ...sessions.map((session) => sessionLine(session, project.id, true)),
+            "",
+        );
+    return lines.join("\n");
+}
+
 function renderProjectIndex(
     ctx: ScopeContext,
     project: Project,
-    items: Item[],
-    globalPrefs: Map<string, Item>,
-): string {
+    items: readonly Item[],
+    globalPrefs: ReadonlyMap<string, Item>,
+    wikiCoverage: ReadonlyMap<string, readonly string[]>,
+): { index: string; notesIndex: string | null } {
     const lines = [`# ${project.name}`, "", READ_ONLY_NOTE, ""];
     lines.push(`Project id: ${project.id}`);
     if (project.root) lines.push(`Root: ${project.root}`);
     lines.push("");
     const shown = items.filter(isShown);
-    const active = shown.filter((item) => item.status !== "provisional");
-    const index = active.filter((item) => item.kind === "index");
-    lines.push("## Overview", "");
-    if (index.length) {
-        for (const item of index)
-            lines.push(rewriteWikiLinks(item.body.trim(), ctx.titles, ctx.byId), "");
-    } else {
-        lines.push(
-            "No Project Index yet. The list below is generated from the stored items.",
-            `Run \`lune-memory dream --project ${project.id} --synthesize\` to write one.`,
-            "",
-        );
+    const confirmed = shown.filter((item) => item.status !== "provisional");
+    const split = splitProjectIndex(items, wikiCoverage);
+    const index = confirmed.find((item) => item.kind === "index" && item.status === "active");
+    lines.push(
+        "## Overview",
+        "",
+        index
+            ? renderOverview(index.body.trim(), ctx)
+            : "No Project Index yet. Dreaming writes one when the project has enough durable memory.",
+        "",
+    );
+
+    const wiki = confirmed.filter((item) => item.kind === "wiki" && item.status === "active");
+    if (wiki.length) {
+        lines.push("## Wiki", "");
+        for (const item of wiki) {
+            const covered = wikiCoverage.get(item.id)?.length ?? 0;
+            lines.push(`${listLine(item)} (${covered} L3 ${covered === 1 ? "item" : "items"})`);
+        }
+        lines.push("");
     }
 
-    const state = active.filter((item) => item.kind === "working_state");
+    const state = confirmed.filter((item) => item.kind === "working_state");
     const branches = openBranchNames(ctx.store, project.id);
     const branchNames = [
         ...new Set([...branches, ...state.map((item) => item.branch ?? "")].filter(Boolean)),
@@ -259,46 +395,60 @@ function renderProjectIndex(
         }
     }
 
-    const prefs = active.filter((item) => item.kind === "preference");
-    if (prefs.length) {
+    const prefs = confirmed.filter((item) => item.kind === "preference");
+    if (split && prefs.length) {
+        lines.push(
+            "## Preferences",
+            "",
+            `[[${NOTES_INDEX_TARGET}#Preferences|${prefs.length} project preferences]]`,
+            "",
+        );
+    } else if (prefs.length) {
         lines.push("## Preferences", "");
-        for (const item of prefs) {
-            const exceptions = item.sources
-                .map((source) =>
-                    source.kind === "item" ? globalPrefs.get(source.itemId) : undefined,
-                )
-                .filter((pref): pref is Item => pref !== undefined);
-            const suffix = exceptions.length
-                ? ` Exception to the global preference: ${exceptions.map((pref) => pref.title).join(", ")}.`
-                : "";
-            lines.push(`${listLine(item)}${suffix}`);
-        }
+        lines.push(...prefs.map((item) => preferenceLine(item, globalPrefs)));
         lines.push("");
     }
 
-    const wiki = active.filter((item) => item.kind === "wiki");
-    if (wiki.length) lines.push("## Wiki", "", ...wiki.map((item) => listLine(item)), "");
-
-    const durable = active.filter((item) => DURABLE_KNOWLEDGE_KINDS.includes(item.kind));
-    if (durable.length) {
-        lines.push("## Durable knowledge", "");
-        for (const kind of DURABLE_KNOWLEDGE_KINDS) {
-            const group = durable.filter((item) => item.kind === kind);
-            if (group.length)
-                lines.push(
-                    `### ${KIND_TITLES[kind]}`,
-                    "",
-                    ...group.map((item) => listLine(item)),
-                    "",
-                );
+    if (split) {
+        lines.push(
+            "## L3 notes",
+            "",
+            `[[${NOTES_INDEX_TARGET}|All ${split.total} L3 notes]]`,
+            "",
+            "| Kind | Active |",
+            "| --- | ---: |",
+        );
+        for (const [kind, count] of split.counts) lines.push(`| ${KIND_TITLES[kind]} | ${count} |`);
+        lines.push("");
+        if (split.uncoveredDurable.length) {
+            lines.push(
+                "## Durable knowledge",
+                "",
+                ...split.uncoveredDurable.map((item) => `- ${itemLink(item)}`),
+                "",
+            );
         }
+        if (split.recentOpen.length) {
+            lines.push(
+                "## Open items",
+                "",
+                ...split.recentOpen.map((item) => `- ${itemLink(item)}`),
+                "",
+            );
+        }
+    } else {
+        lines.push(...renderL3Listing(confirmed, (item) => listLine(item)));
     }
 
-    const open = active.filter((item) => item.kind === "open_item");
-    if (open.length) lines.push("## Open items", "", ...open.map((item) => listLine(item)), "");
-
     const provisional = shown.filter((item) => item.status === "provisional");
-    if (provisional.length) {
+    if (provisional.length && split) {
+        lines.push(
+            "## Agent notes not yet reviewed",
+            "",
+            `[[${NOTES_INDEX_TARGET}#Agent notes not yet reviewed|${provisional.length} provisional notes]]`,
+            "",
+        );
+    } else if (provisional.length) {
         lines.push(
             "## Agent notes not yet reviewed",
             "",
@@ -313,13 +463,23 @@ function renderProjectIndex(
         `Transcripts are evidence, not facts. Folder: ${projectTranscriptDir(ctx.paths, project.id)}`,
         "",
     );
-    if (sessions.length) {
+    if (split && sessions.length) {
+        lines.push(
+            `[[${NOTES_INDEX_TARGET}#Recent transcripts|Recent transcripts]] · ${sessionCount(ctx.store, project.id)} sessions.`,
+            "",
+        );
+    } else if (sessions.length) {
         lines.push(...sessions.map((session) => sessionLine(session, project.id)));
         const more = sessionCount(ctx.store, project.id) - sessions.length;
         if (more > 0) lines.push(`- ${more} older sessions.`);
         lines.push("");
     }
-    return lines.join("\n");
+    return {
+        index: lines.join("\n"),
+        notesIndex: split
+            ? renderNotesIndex(project, confirmed, globalPrefs, provisional, sessions)
+            : null,
+    };
 }
 
 function renderGlobalIndex(ctx: ScopeContext, items: Item[], projects: Project[]): string {
@@ -379,8 +539,7 @@ function scopeContext(
     projectId: string | null,
     items: Item[],
 ): ScopeContext {
-    const { byTitle: titles, byId } = buildScopeLinkLookup(items);
-    return { store, paths, projectId, titles, byId };
+    return { store, paths, projectId, ...buildScopeLinkLookup(items) };
 }
 
 function scopeItems(store: Store, projectId: string | null): Item[] {
@@ -438,18 +597,28 @@ function writeScope(
         );
         files++;
     }
-    const index = project
-        ? renderProjectIndex(ctx, project, items, extra.globalPrefs)
-        : renderGlobalIndex(ctx, items, extra.projects);
+    const wikiCoverage = project
+        ? projectWikiCoverage(store, project.id)
+        : new Map<string, string[]>();
+    const { index, notesIndex } = project
+        ? renderProjectIndex(ctx, project, items, extra.globalPrefs, wikiCoverage)
+        : { index: renderGlobalIndex(ctx, items, extra.projects), notesIndex: null };
+    const notesIndexPath = join(root, `${NOTES_INDEX_TARGET}.md`);
+    if (notesIndex !== null) {
+        writeFileAtomic(notesIndexPath, notesIndex, FILE_MODE);
+        files++;
+    }
     writeFileAtomic(join(root, "index.md"), index, FILE_MODE);
     files++;
+    if (project && notesIndex === null) rmSync(notesIndexPath, { force: true });
+    const projectMap = project ? renderProjectMap(items, wikiCoverage) : [];
     const branches =
         project && items.some((item) => item.kind === "working_state" && item.branch !== null)
             ? checkedOutBranches(projectGitRoots(store, project.id))
             : new Set<string>();
     for (const projectWide of project ? [false, true] : [true]) {
         const entries = l1Entries(extra.globalPrefs, project ? items : [], branches, projectWide);
-        const full = fullL1View(paths, project?.id ?? null, projectWide, entries);
+        const full = fullL1View(paths, project?.id ?? null, projectWide, entries, projectMap);
         writeFileAtomic(join(root, basename(full.path)), full.text, FILE_MODE);
         files++;
     }

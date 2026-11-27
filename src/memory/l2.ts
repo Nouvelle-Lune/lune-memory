@@ -11,6 +11,25 @@ export function itemLinkIds(item: Pick<Item, "sources">): string[] {
     return item.sources.flatMap((source) => (source.kind === "item" ? [source.itemId] : []));
 }
 
+export function projectWikiCoverage(store: Store, projectId: string): Map<string, string[]> {
+    const coverage = new Map<string, string[]>();
+    for (const row of store.all(
+        `SELECT wiki.id AS wiki_id, s.ref_item FROM items wiki
+         JOIN item_sources s ON s.item_id = wiki.id AND s.ref_kind = 'item'
+         JOIN items target ON target.id = s.ref_item AND target.kind NOT IN ('index', 'wiki')
+           AND target.status = 'active' AND target.scope = 'project' AND target.project_id = wiki.project_id
+         WHERE wiki.project_id = ? AND wiki.scope = 'project'
+           AND wiki.kind = 'wiki' AND wiki.status = 'active'`,
+        projectId,
+    )) {
+        const id = text(row, "wiki_id");
+        const links = coverage.get(id) ?? [];
+        links.push(text(row, "ref_item"));
+        coverage.set(id, links);
+    }
+    return coverage;
+}
+
 export function l2Referencers(store: Store, targets: readonly string[]): Item[] {
     if (!targets.length) return [];
     return store

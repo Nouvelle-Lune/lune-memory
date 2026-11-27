@@ -18,11 +18,19 @@ import {
 import type { ProjectResolver } from "../projects/resolver.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems, liveProjectId } from "../store/rows.ts";
+import { projectWikiCoverage } from "./l2.ts";
+import { itemLinkTarget, markdownLink, markdownTitle, wikiLinkLabels } from "./links.ts";
 import { itemIndexAlias, itemViewPath } from "./view-items.ts";
 
 export const L1_MAX_LINES = 200;
 export const L1_MAX_BYTES = 25 * 1024;
 export const RECENT_LIMIT = 10;
+export const PROJECT_MAP_WIKI_LIMIT = 8;
+export const PROJECT_MAP_MAX_LINES = 12;
+export const PROJECT_MAP_MAX_BYTES = 1536;
+export const PROJECT_MAP_SUMMARY_MAX_CHARS = 300;
+
+const projectMapWords = new Intl.Segmenter(undefined, { granularity: "word" });
 
 export interface L1Target {
     projectId: string | null;
@@ -94,13 +102,55 @@ function oneLine(text: string): string {
     return text.replace(/\s+/gu, " ").trim();
 }
 
-function markdownTitle(text: string): string {
-    return oneLine(text).replace(/[\\[\]]/gu, "\\$&");
+function projectMapSummary(body: string): string {
+    const sentence = firstSentence(wikiLinkLabels(body), Number.POSITIVE_INFINITY);
+    if (sentence.length <= PROJECT_MAP_SUMMARY_MAX_CHARS) return sentence;
+
+    let end = 0;
+    for (const { index, segment } of projectMapWords.segment(sentence)) {
+        const next = index + segment.length;
+        if (next >= PROJECT_MAP_SUMMARY_MAX_CHARS) break;
+        end = next;
+    }
+    return `${sentence.slice(0, end).trimEnd()}…`;
 }
 
-function link(label: string, path: string): string {
-    const target = path.replace(/[<>\r\n]/gu, encodeURIComponent);
-    return `[${markdownTitle(label)}](<${target}>)`;
+export function renderProjectMap(
+    items: readonly Item[],
+    wikiCoverage: ReadonlyMap<string, readonly string[]>,
+): string[] {
+    const index = items.find((item) => item.kind === "index" && item.status === "active");
+    const wiki = items.filter((item) => item.kind === "wiki" && item.status === "active");
+    if (!index && !wiki.length) return [];
+
+    const lines = ["## Project map"];
+    const summary = index ? projectMapSummary(index.body) : "";
+    if (summary) lines.push("", summary);
+
+    const coverage = (item: Item) => wikiCoverage.get(item.id)?.length ?? 0;
+    const pages = wiki
+        .sort(
+            (a, b) =>
+                coverage(b) - coverage(a) ||
+                a.title.localeCompare(b.title) ||
+                a.id.localeCompare(b.id),
+        )
+        .slice(0, PROJECT_MAP_WIKI_LIMIT)
+        .map((item) => `- ${markdownLink(item.title, `${itemLinkTarget(item)}.md`)}`);
+    while (pages.length) {
+        const section = [...lines, "", ...pages];
+        if (
+            section.length <= PROJECT_MAP_MAX_LINES &&
+            byteLength(`${section.join("\n")}\n`) <= PROJECT_MAP_MAX_BYTES
+        )
+            return section;
+        pages.pop();
+    }
+    return lines;
+}
+
+function projectMapBlock(lines: readonly string[]): string[] {
+    return lines.length ? [`\n${lines.join("\n")}`] : [];
 }
 
 function entryFor(item: Item, globals: ReadonlyMap<string, Item>): L1Entry {
@@ -121,7 +171,7 @@ function entryFor(item: Item, globals: ReadonlyMap<string, Item>): L1Entry {
 
 function linkedEntry(paths: MemoryPaths, { item, description }: L1Entry): string {
     const path = itemViewPath(paths, item);
-    const title = path ? link(item.title, path) : markdownTitle(item.title);
+    const title = path ? markdownLink(item.title, path) : markdownTitle(item.title);
     const kind =
         item.kind === "working_state"
             ? item.branch
@@ -200,9 +250,11 @@ function guidance(
         "The memory files are read-only. The wiki and notes provide more context when the current task needs it.",
     ];
     if (projectId)
-        lines.push(link("Project wiki and notes", projectViewPaths(paths, projectId).index));
+        lines.push(
+            markdownLink("Project wiki and notes", projectViewPaths(paths, projectId).index),
+        );
     lines.push(
-        link("Global memory and project directory", globalViewPaths(paths).index),
+        markdownLink("Global memory and project directory", globalViewPaths(paths).index),
         "If you need details from a past session, you can use `transcript_search` to look them up.",
         "Save a durable fact, decision or lesson with the `note_write` tool.",
     );
@@ -225,13 +277,19 @@ export function fullL1View(
     projectId: string | null,
     projectWide: boolean,
     entries: readonly L1Entry[],
+    projectMap: readonly string[] = [],
 ): FullL1View {
     const root = projectId ? projectViewPaths(paths, projectId).root : globalViewPaths(paths).root;
     const name = projectId && projectWide ? "l1-project.md" : "l1.md";
     const lines = entries.map((entry) => linkedEntry(paths, entry));
     return {
         path: join(root, name),
-        text: [...guidance(paths, projectId), ...entryBlocks(lines), ""].join("\n"),
+        text: [
+            ...guidance(paths, projectId),
+            ...projectMapBlock(projectMap),
+            ...entryBlocks(lines),
+            "",
+        ].join("\n"),
     };
 }
 
@@ -249,12 +307,12 @@ function fits(text: string): boolean {
     return lineCount(text) <= L1_MAX_LINES && byteLength(text) <= L1_MAX_BYTES;
 }
 
-function loadL1Entries(
+function loadL1(
     store: Store,
     projectId: string | null,
     liveBranches: ReadonlySet<string>,
     projectWide: boolean,
-): L1Entry[] {
+): { entries: L1Entry[]; projectMap: string[] } {
     const globals = new Map(
         listItems(store, { scope: "global", kind: ["preference"], status: ["active"] }).map(
             (item) => [item.id, item],
@@ -264,11 +322,16 @@ function loadL1Entries(
         ? listItems(store, {
               scope: "project",
               projectId,
-              kind: ["preference", "working_state"],
+              kind: ["preference", "working_state", "index", "wiki"],
               status: ["active"],
           })
         : [];
-    return l1Entries(globals, projectItems, liveBranches, projectWide);
+    return {
+        entries: l1Entries(globals, projectItems, liveBranches, projectWide),
+        projectMap: projectId
+            ? renderProjectMap(projectItems, projectWikiCoverage(store, projectId))
+            : [],
+    };
 }
 
 function fitL1(
@@ -276,17 +339,18 @@ function fitL1(
     projectId: string | null,
     branch: string | null,
     entries: readonly L1Entry[],
+    projectMap: readonly string[],
     sessionId?: string | null,
 ): { preview: L1Result; fullView: FullL1View | undefined; includedEntries: number } {
     const preview = entryBlocks(previewEntries(entries));
-    const header = guidance(paths, projectId, sessionId);
+    const header = [...guidance(paths, projectId, sessionId), ...projectMapBlock(projectMap)];
     const overBudget = !fits(renderL1([...header, ...preview]));
     const fullView =
         overBudget || entries.length > RECENT_LIMIT
-            ? fullL1View(paths, projectId, branch === null, entries)
+            ? fullL1View(paths, projectId, branch === null, entries, projectMap)
             : undefined;
     const notice = fullView
-        ? `The full startup memory is at ${link("this location", fullView.path)}.`
+        ? `The full startup memory is at ${markdownLink("this location", fullView.path)}.`
         : "";
 
     const blocks = [...header, ...preview.slice(0, RECENT_LIMIT)];
@@ -327,12 +391,13 @@ export function buildL1(
         (!repo || currentCheckout) && target.branch && liveBranches.has(target.branch)
             ? target.branch
             : null;
-    const entries = loadL1Entries(store, projectId, liveBranches, branch === null);
+    const { entries, projectMap } = loadL1(store, projectId, liveBranches, branch === null);
     const { preview, fullView } = fitL1(
         paths,
         projectId,
         branch,
         entries,
+        projectMap,
         options.announceSession === false ? null : options.sessionId,
     );
     return { ...preview, ...(fullView ? { fullView } : {}) };
@@ -356,8 +421,8 @@ export function previewL1(
         }
     }
     const branches = branch ? new Set([...liveBranches, branch]) : liveBranches;
-    const entries = loadL1Entries(store, projectId, branches, branch === null);
-    const { preview, includedEntries } = fitL1(paths, projectId, branch, entries);
+    const { entries, projectMap } = loadL1(store, projectId, branches, branch === null);
+    const { preview, includedEntries } = fitL1(paths, projectId, branch, entries, projectMap);
     return {
         ...preview,
         liveBranches: [...liveBranches].sort(),

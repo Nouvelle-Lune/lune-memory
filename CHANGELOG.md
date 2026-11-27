@@ -27,6 +27,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Synthesis triggers and controls.** Dreaming checks for backfill, a missing index, recent item changes, stale topic coverage and changed instruction files, even on passes without eligible sessions. Use `dream --project <id> --synthesize` or the Dream API to run synthesis on demand. The memory state API shows the latest run, coverage and next trigger for each project.
 - **Automatic synthesis cooldown.** Dreaming waits 12 hours after any synthesis attempt, including failed and skipped runs. This keeps a failing pass from repeating on every scan.
 - **Synthesis in the web console.** State shows a synthesis card for each project with the last run, the index, the wiki pages, the coverage, the stale pages and the next trigger. During the cooldown the card shows when automatic runs start again and a Waiting badge. The Synthesize button on the card and on the empty Index & Wiki tab starts a synthesis for the project, and the activity list shows when a synthesis starts and ends.
+- **Startup project map.** L1 shows a short project overview and up to eight wiki links, ordered by how many notes each page covers.
 
 ### Changed
 
@@ -44,6 +45,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Startup memory priority.** L1 lists global preferences first, then project preferences, then working states. It sorts each group by most recent update before applying the startup limits.
 - **Monochrome web console redesign.** Replace the warm cream-and-terracotta web styles with a minimalist black-and-white Swiss-editorial palette across light and dark themes, paired with an inline lunar aperture emblem, higher typographic hierarchy and tabular telemetry strips. Remove bordered capsule clutter, nested boxes and duplicate graph controls across Overview, Memory, Graph and State, while updating `GraphCanvas` to encode memory node kinds by monochrome contrast and geometric silhouettes.
 - **Memory layers in the web console.** Mark Project Index and Topic Wiki items as L2 and the other kinds as L3 with layer badges. The Memory view opens on the Index & Wiki tab, the items list can hide or show L2 items, and a project without L2 items shows an empty state that explains how Dreaming writes them. The graph shows a notice with a button for shared-session edges when no wiki links exist, and State splits the kind counts by layer.
+- **Compact project index.** Put the overview and wiki coverage first. Projects with a wiki and more than 100 active notes show counts and recent notes on the index, with the complete list at `notes/index.md`.
 
 ### Fixed
 

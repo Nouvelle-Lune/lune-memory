@@ -97,7 +97,7 @@ describe("projection files", () => {
         assert.ok(readFileSync(join(dir, "README.md"), "utf8").includes(PROJECT));
     });
 
-    it("says that the list is generated from stored items when the project has no Project Index", () => {
+    it("says Dreaming writes a Project Index when the project has no Project Index", () => {
         add({ title: "Use WAL mode" });
 
         const { dir } = regenerate();
@@ -105,7 +105,7 @@ describe("projection files", () => {
         const index = readFileSync(join(dir, "projects", PROJECT, "index.md"), "utf8");
         assert.ok(
             index.includes(
-                "No Project Index yet. The list below is generated from the stored items.",
+                "No Project Index yet. Dreaming writes one when the project has enough durable memory.",
             ),
         );
         assert.ok(index.includes("Use WAL mode"));

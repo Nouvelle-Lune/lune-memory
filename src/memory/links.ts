@@ -33,6 +33,24 @@ export function extractWikiLinks(body: string): ParsedWikiLink[] {
     });
 }
 
+export function wikiLinkLabels(body: string): string {
+    return body.replace(WIKILINK, (_match, target: string, _anchor, alias: string | undefined) =>
+        (alias ?? target).trim(),
+    );
+}
+
+export function markdownTitle(text: string): string {
+    return text
+        .replace(/\s+/gu, " ")
+        .trim()
+        .replace(/[\\[\]]/gu, "\\$&");
+}
+
+export function markdownLink(label: string, path: string): string {
+    const target = path.replace(/[<>\r\n]/gu, encodeURIComponent);
+    return `[${markdownTitle(label)}](<${target}>)`;
+}
+
 export function itemLinkTarget(item: Item): string {
     const folder = itemFolder(item);
     return folder ? `${folder}/${itemFileName(item)}` : "index";

@@ -326,9 +326,17 @@ describe("buildL1", () => {
             "Working state on feat/live",
             "Working state on main",
         ]);
-        for (const excluded of ["Project wide", "Draft", "Retired", "Decision", "Index"]) {
+        for (const excluded of ["Project wide", "Draft", "Retired", "Decision"]) {
             assert.ok(!result.text.includes(excluded), `still present: ${excluded}`);
         }
+        const memoryItemsStart = result.text.indexOf("## Memory items");
+        assert.notEqual(memoryItemsStart, -1);
+        const nextHeadingOffset = result.text.indexOf("\n## ", memoryItemsStart + 1);
+        const memoryItemsSection =
+            nextHeadingOffset === -1
+                ? result.text.slice(memoryItemsStart)
+                : result.text.slice(memoryItemsStart, nextHeadingOffset);
+        assert.ok(!memoryItemsSection.includes("Index"), "still present in Memory items: Index");
         assert.ok(!result.text.includes("Other project"));
         assert.equal(result.overBudget, false);
     });
