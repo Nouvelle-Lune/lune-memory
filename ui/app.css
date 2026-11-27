@@ -2272,6 +2272,10 @@ body.has-savebar .toasts {
     text-overflow: ellipsis;
 }
 
+.memory-item-card .memory-item-top .badge.layer-badge {
+    flex: none;
+}
+
 .memory-item-time {
     flex: none;
     margin-left: auto;
@@ -2987,6 +2991,13 @@ body.has-savebar .toasts {
     min-width: 0;
 }
 
+.graph-notice-actions {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+}
+
 .graph-notice-action .btn {
     flex: none;
 }
@@ -3478,6 +3489,25 @@ body.has-savebar .toasts {
     text-overflow: ellipsis;
     white-space: nowrap;
     vertical-align: bottom;
+}
+
+.synthesis-table th:first-child,
+.synthesis-table td:first-child {
+    min-width: 140px;
+    max-width: clamp(160px, 24vw, 340px);
+}
+
+.synthesis-table td:first-child .inline-link {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+}
+
+.synthesis-table td:nth-child(n + 2) {
+    white-space: nowrap;
 }
 
 /* Workspace responsive breakpoints --------------------------------------------------------- */

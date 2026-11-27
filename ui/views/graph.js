@@ -54,15 +54,34 @@ function renderGraphNotices() {
         nodes.push(h("div", { class: "notice danger graph-notice" }, errorText(g.error)));
     }
     if (showsNoWikiLinksNotice()) {
+        const noticeKey = noWikiNoticeKey();
         nodes.push(
             h(
                 "div",
                 { class: "notice neutral graph-notice graph-notice-action" },
                 h("span", {}, t("graphNoWikiLinks")),
                 h(
-                    "button",
-                    { type: "button", class: "btn small", onclick: showCoSessionEdges },
-                    t("graphShowCoSession"),
+                    "div",
+                    { class: "graph-notice-actions" },
+                    h(
+                        "button",
+                        { type: "button", class: "btn small", onclick: showCoSessionEdges },
+                        t("graphShowCoSession"),
+                    ),
+                    h(
+                        "button",
+                        {
+                            type: "button",
+                            class: "btn small ghost",
+                            "aria-label": t("dismiss"),
+                            title: t("dismiss"),
+                            onclick: () => {
+                                state.graph.dismissedNoWikiNoticeFor = noticeKey;
+                                updateGraphChromeInPlace();
+                            },
+                        },
+                        "×",
+                    ),
                 ),
             ),
         );
@@ -74,9 +93,15 @@ function renderGraphNotices() {
 // edges are the cheapest way to give that graph some structure.
 const WIKI_EDGE_TYPES = new Set(["wikilink", "wiki_covers", "index_lists"]);
 
+function noWikiNoticeKey() {
+    const g = state.graph;
+    return `${g.scope}:${g.scope === "project" ? g.projectId : ""}`;
+}
+
 function showsNoWikiLinksNotice() {
     const g = state.graph;
-    if (g.loading || g.error || !g.data || g.includeCoSession) return false;
+    if (g.scope === "global" || g.loading || g.error || !g.data || g.includeCoSession) return false;
+    if (g.dismissedNoWikiNoticeFor === noWikiNoticeKey()) return false;
     const itemNodes = (g.data.nodes ?? []).filter((node) => node.nodeType === "item");
     if (itemNodes.length < 2) return false;
     return !(g.data.edges ?? []).some((edge) => WIKI_EDGE_TYPES.has(edge.edgeType));
@@ -542,6 +567,7 @@ function renderControlPanel() {
                 type: "search",
                 class: "input",
                 placeholder: t("graphSearch"),
+                "aria-label": t("graphSearch"),
                 value: g.search,
                 oninput: (event) => {
                     g.search = event.target.value;
@@ -555,6 +581,7 @@ function renderControlPanel() {
                     "select",
                     {
                         class: "input select",
+                        "aria-label": t("trustFilter"),
                         onchange: (event) => {
                             g.trust = event.target.value;
                             syncCanvasAndStats(false);
@@ -843,6 +870,7 @@ export function renderGraphView() {
         {
             id: "graph-scope",
             class: "input select",
+            "aria-label": t("scopeFilter"),
             onchange: (event) => {
                 g.scope = event.target.value;
                 g.selectedNodeId = null;
@@ -920,7 +948,8 @@ export function renderGraphView() {
                     type: "button",
                     class: "btn small",
                     onclick: () => activeCanvas?.zoomBy(1.22),
-                    title: "+",
+                    "aria-label": t("zoomIn"),
+                    title: t("zoomIn"),
                 },
                 "+",
             ),
@@ -930,7 +959,8 @@ export function renderGraphView() {
                     type: "button",
                     class: "btn small",
                     onclick: () => activeCanvas?.zoomBy(1 / 1.22),
-                    title: "-",
+                    "aria-label": t("zoomOut"),
+                    title: t("zoomOut"),
                 },
                 "−",
             ),

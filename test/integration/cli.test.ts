@@ -63,6 +63,16 @@ describe("exit codes", () => {
         ["an unknown config action", ["config", "wipe"], /Unknown config action/u],
         ["a config set without value", ["config", "set", "retentionDays"], /Usage: config set/u],
         ["a bad session label", ["dream", "nolabel"], /Not a harness:id label/u],
+        [
+            "dream --synthesize without --project",
+            ["dream", "--synthesize"],
+            /--synthesize requires --project <id>/u,
+        ],
+        [
+            "dream --synthesize for the unassigned sessions",
+            ["dream", "--synthesize", "--project", "_unassigned"],
+            /--synthesize requires --project <id>/u,
+        ],
         ["a forget without session", ["forget", "pi"], /Give a session/u],
         ["an unknown daemon action", ["daemon", "frobnicate"], /Unknown daemon action/u],
         ["both hook flags", ["setup", "claude", "--install-hook", "--remove-hook"], /not both/u],

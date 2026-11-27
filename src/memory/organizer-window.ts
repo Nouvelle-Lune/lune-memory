@@ -1,5 +1,5 @@
 import type { Item, SessionRow } from "../core/types.ts";
-import { DURABLE_KINDS } from "./view-items.ts";
+import { DURABLE_KINDS, isL2Kind } from "./view-items.ts";
 
 export const MAX_ITEMS = 300;
 export const MAX_OPEN_ITEMS = 60;
@@ -72,7 +72,7 @@ const TITLE_STOPWORDS = new Set([
 const CJK_RUN =
     /([\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}]+)/u;
 
-function titleTokens(title: string): string[] {
+export function titleTokens(title: string): string[] {
     const words =
         title
             .normalize("NFKC")
@@ -94,9 +94,9 @@ function titleTokens(title: string): string[] {
 export function selectOrganizerWindow<T extends OrganizerWindowItem>(
     input: OrganizerWindowInput<T>,
 ): OrganizerWindow<T> {
-    const ordered = [...new Map(input.items.map((item) => [item.id, item])).values()].sort((a, b) =>
-        b.updatedAt.localeCompare(a.updatedAt),
-    );
+    const ordered = [...new Map(input.items.map((item) => [item.id, item])).values()]
+        .filter((item) => !isL2Kind(item.kind))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const branches = new Set(input.results.map((result) => result.snapshot.session.branch));
     branches.delete(null);
     const candidates = input.results.flatMap((result) => result.candidates);
@@ -118,7 +118,6 @@ export function selectOrganizerWindow<T extends OrganizerWindowItem>(
     };
 
     take(ordered.filter((item) => item.kind === "working_state"));
-    take(ordered.filter((item) => item.kind === "index" || item.kind === "wiki"));
     take(
         ordered.filter(
             (item) =>

@@ -11,7 +11,15 @@ import {
     showActionError,
     streamEvents,
 } from "./core/api.js";
-import { $, h, projectName, refreshToasts, STATUS_TONES, toast } from "./core/dom.js";
+import {
+    $,
+    h,
+    projectName,
+    refreshToasts,
+    STATUS_TONES,
+    syncActionButtons,
+    toast,
+} from "./core/dom.js";
 import {
     count,
     enumLabel,
@@ -114,6 +122,7 @@ const RENDERERS = {
 async function loadStatus() {
     state.status = await api("GET", "/api/status");
     renderConn();
+    syncActionButtons();
     if (state.section === "overview" || state.section === "storage") renderView();
 }
 
@@ -242,6 +251,30 @@ function describeDream(data) {
                           }),
                       "warning",
                   ];
+        case "synthesis_started":
+            return [
+                () =>
+                    t("activitySynthesisStarted", {
+                        project: projectName(detail.projectId),
+                        trigger: enumLabel("trigger", detail.trigger),
+                    }),
+                "accent",
+            ];
+        case "synthesis_finished":
+            if (detail.status === "ok") {
+                return [
+                    () => t("activitySynthesisUpdated", { project: projectName(detail.projectId) }),
+                    "success",
+                ];
+            }
+            return [
+                () =>
+                    t("activitySynthesisFinished", {
+                        project: projectName(detail.projectId),
+                        status: enumLabel("status", detail.status),
+                    }) + (detail.error ? ` · ${detail.error}` : ""),
+                detail.status === "failed" ? "danger" : "warning",
+            ];
         case "projection_written":
             return [
                 () => t("activityViewsWritten", { generation: generationName(detail.generation) }),
@@ -302,7 +335,8 @@ function onEvent(name, payload) {
             data.type === "pass_started" ||
             data.type === "pass_finished" ||
             data.type === "project_committed" ||
-            data.type === "global_finished"
+            data.type === "global_finished" ||
+            data.type === "synthesis_finished"
         ) {
             quietly(loadStatus());
             quietly(loadRuns());
@@ -310,6 +344,7 @@ function onEvent(name, payload) {
         if (
             data.type === "project_committed" ||
             data.type === "global_finished" ||
+            data.type === "synthesis_finished" ||
             data.type === "pass_finished"
         ) {
             markMemoryStaleIfViewing();

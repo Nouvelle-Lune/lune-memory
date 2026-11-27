@@ -14,7 +14,7 @@ import {
     trustBadge,
 } from "../core/dom.js";
 import { enumLabel, shortId, t } from "../core/i18n.js";
-import { HARNESS_NAMES, memoryTabForKind, navigateTo } from "../core/state.js";
+import { HARNESS_NAMES, layerOfKind, memoryTabForKind, navigateTo } from "../core/state.js";
 import { renderItemDiff } from "./diff.js";
 import { renderMarkdown } from "./markdown.js";
 
@@ -278,7 +278,18 @@ export function renderItemDetail(detail, { mode = "reader", onNavigateItem, onCl
                 badge(String(evidenceList.length)),
             ),
             evidenceList.length === 0
-                ? h("p", { class: "muted small" }, t("noEvidence"))
+                ? h(
+                      "p",
+                      { class: "muted small" },
+                      t(
+                          layerOfKind(item.kind) === "L2" &&
+                              outgoingList.some(
+                                  (entry) => entry.relation !== "wikilink" && entry.target,
+                              )
+                              ? "l2TransitiveEvidence"
+                              : "noEvidence",
+                      ),
+                  )
                 : h(
                       "div",
                       { class: "evidence-list" },

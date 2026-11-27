@@ -5,6 +5,11 @@ import type { MemoryPaths } from "../core/paths.ts";
 import type { Project } from "../core/types.ts";
 import { errorMessage, mapLimit, newId, nowIso, takePidLock } from "../core/util.ts";
 import { regenerateProjection } from "../memory/projection.ts";
+import {
+    readSynthesisFacts,
+    synthesisTrigger,
+    type SynthesisTrigger,
+} from "../memory/synthesis.ts";
 import { SHOWN_STATUSES } from "../memory/view-items.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems, listProjects } from "../store/rows.ts";
@@ -46,6 +51,9 @@ import {
     type Usage,
 } from "./model.ts";
 import { organizeProject, type OrganizerInput, type OrganizerOp } from "./organizer.ts";
+import { synthesizeProject, type SynthesisPassResult } from "./synthesizer.ts";
+
+export type { SynthesisPassResult } from "./synthesizer.ts";
 
 export type DreamEventType =
     | "pass_started"
@@ -53,6 +61,9 @@ export type DreamEventType =
     | "project_committed"
     | "project_failed"
     | "global_finished"
+    | "synthesis_started"
+    | "synthesis_progress"
+    | "synthesis_finished"
     | "projection_written"
     | "pass_finished";
 
@@ -68,6 +79,8 @@ export interface DreamOptions {
     trigger: string;
     /** Manual trigger: ignore the idle threshold and the attempt limit. */
     force?: boolean;
+    /** Run L2 synthesis for the selected project regardless of its automatic trigger. */
+    synthesize?: boolean;
     /** Only sessions of this project. Null means sessions outside any project. */
     projectId?: string | null;
     /** Only these sessions, as `harness:id`. */
@@ -111,6 +124,7 @@ export interface PassSummary {
     failedSessions: string[];
     projects: ProjectPassResult[];
     global: GlobalPassResult | null;
+    synthesis: SynthesisPassResult[];
     closedBranches: string[];
     projection: string | null;
     usage: Usage;
@@ -153,6 +167,7 @@ function newSummary(pass: string, trigger: string): PassSummary {
         failedSessions: [],
         projects: [],
         global: null,
+        synthesis: [],
         closedBranches: [],
         projection: null,
         usage: emptyUsage(),
@@ -185,8 +200,8 @@ function needsModel(work: ProjectWork): boolean {
 
 /**
  * Run one Dreaming pass (§5). It refreshes branch states, finds eligible session revisions,
- * runs the Analyzers in parallel, the Organizer of each project, the global pass, and then
- * regenerates the Markdown projection. A pass with no eligible work makes no model call.
+ * runs the Analyzers in parallel, the project Organizers, the global pass and any due synthesis,
+ * then regenerates the Markdown projection. A pass with no eligible work makes no model call.
  * It never throws for a session or project failure: those are recorded as failed runs.
  */
 export async function runDreamingPass(
@@ -234,6 +249,7 @@ async function runLocked(
     summary: PassSummary,
     emit: (type: DreamEventType, data?: Record<string, unknown>) => void,
 ): Promise<void> {
+    if (options.synthesize && !options.projectId) throw new Error("Synthesis requires a projectId");
     const now = options.now ?? Date.now();
     const { pass, trigger } = summary;
     const instructions: InstructionCache = new Map();
@@ -339,7 +355,10 @@ async function runLocked(
             workOptions({ maxAttempts: config.dreaming.maxAttempts, force: options.force }),
         ).model;
     let model: DreamingModel | null = options.model ?? null;
-    if (needModel && !model) {
+    let triedModel = false;
+    const ensureModel = (): void => {
+        if (model || triedModel) return;
+        triedModel = true;
         if (!config.dreaming.model) {
             summary.status = "no-model";
             summary.errors.push(
@@ -355,7 +374,8 @@ async function runLocked(
                 summary.errors.push(errorMessage(error));
             }
         }
-    }
+    };
+    if (needModel) ensureModel();
 
     const itemProjects = new Set([
         ...work.keys(),
@@ -510,8 +530,78 @@ async function runLocked(
         }
     }
 
+    const synthesis = instructionProjects(store, options.projectId).flatMap((project) => {
+        const facts = readSynthesisFacts(store, project.id);
+        const trigger: SynthesisTrigger | null = options.synthesize
+            ? "manual"
+            : synthesisTrigger(facts, now);
+        if (trigger) return [{ projectId: project.id, facts, trigger }];
+        if (facts.instructionError)
+            summary.warnings.push(
+                `Synthesis instruction files of ${project.id}: ${facts.instructionError}`,
+            );
+        return [];
+    });
+    if (options.synthesize && !synthesis.length && options.projectId) {
+        const error = `Project ${options.projectId} is unknown or merged`;
+        summary.synthesis.push({
+            projectId: options.projectId,
+            trigger: "manual",
+            status: "failed",
+            runId: null,
+            counts: null,
+            summary: "",
+            warnings: [],
+            error,
+        });
+    }
+    if (synthesis.length) ensureModel();
+    const synthesisModel = model ? limitSynthesisCalls(model, config.dreaming.concurrency) : null;
+    const synthesisOutcomes = await mapLimit(
+        synthesis,
+        config.dreaming.concurrency,
+        async ({ projectId, facts, trigger }) => {
+            emit("synthesis_started", { projectId, trigger });
+            let outcome: SynthesisPassResult = {
+                projectId,
+                trigger,
+                status: "skipped",
+                runId: null,
+                counts: null,
+                summary: "No Dreaming model is available.",
+                warnings: [],
+                error: null,
+            };
+            try {
+                if (synthesisModel) {
+                    const run = await synthesizeProject(store, synthesisModel, {
+                        projectId,
+                        trigger,
+                        facts,
+                        pass,
+                        now: options.now,
+                        signal: options.signal,
+                        concurrency: config.dreaming.concurrency,
+                        onProgress: (progress) =>
+                            emit("synthesis_progress", { projectId, trigger, ...progress }),
+                    });
+                    outcome = run.result;
+                    if (run.called) summary.called = true;
+                    addUsage(summary.usage, run.usage);
+                }
+            } catch (error) {
+                outcome = { ...outcome, status: "failed", summary: "", error: errorMessage(error) };
+            }
+            emit("synthesis_finished", { ...outcome });
+            return outcome;
+        },
+    );
+    summary.synthesis.push(...synthesisOutcomes);
+
     const committed =
-        summary.projects.some((entry) => entry.status === "ok") || summary.global?.status === "ok";
+        summary.projects.some((entry) => entry.status === "ok") ||
+        summary.global?.status === "ok" ||
+        summary.synthesis.some((entry) => entry.status === "ok");
     if (committed) {
         try {
             const projection = regenerateProjection(store, paths, config);
@@ -528,13 +618,35 @@ async function runLocked(
     const failures =
         summary.failedSessions.length +
         summary.projects.filter((entry) => entry.status === "failed").length +
-        (summary.global?.status === "failed" ? 1 : 0);
+        (summary.global?.status === "failed" ? 1 : 0) +
+        summary.synthesis.filter((entry) => entry.status === "failed").length;
     if (summary.status === "no-model") return;
     if (failures === 0 && !summary.errors.length) {
         summary.status = committed || summary.trivial ? "ok" : "idle";
     } else {
         summary.status = committed ? "partial" : "failed";
     }
+}
+
+/** Share the model limit across projects whose wiki writers also run in parallel. */
+function limitSynthesisCalls(model: DreamingModel, limit: number): DreamingModel {
+    let free = limit;
+    const waiting: (() => void)[] = [];
+    return {
+        ref: model.ref,
+        async complete(system, user, signal) {
+            if (free > 0) free--;
+            else await new Promise<void>((resolve) => waiting.push(resolve));
+            try {
+                signal?.throwIfAborted();
+                return await model.complete(system, user, signal);
+            } finally {
+                const next = waiting.shift();
+                if (next) next();
+                else free++;
+            }
+        },
+    };
 }
 
 /** `instructions` holds the shared instruction files of the snapshot's project. */

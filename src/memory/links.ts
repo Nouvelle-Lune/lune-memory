@@ -60,21 +60,45 @@ export function buildScopeLinkLookup(
     return { byTitle, byTarget, byId };
 }
 
-export function resolveWikiLink(target: string, lookup: ScopeLinkLookup): Item | null {
-    const trimmed = target.trim();
-    return (
-        lookup.byTitle.get(trimmed.toLowerCase()) ??
-        lookup.byTarget.get(trimmed.replace(/\.md$/iu, "").toLowerCase()) ??
-        lookup.byId.get(trimmed) ??
-        null
-    );
+function normalizedTitle(title: string): string {
+    return title
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
-export function rewriteWikiLinks(body: string, titles: Map<string, Item>): string {
+export function resolveWikiLink(
+    target: string,
+    lookup: ScopeLinkLookup,
+    options: { nearTitles?: boolean } = {},
+): Item | null {
+    const trimmed = target.trim();
+    const exact =
+        lookup.byTitle.get(trimmed.toLowerCase()) ??
+        lookup.byTarget.get(trimmed.replace(/\.md$/iu, "").toLowerCase()) ??
+        lookup.byId.get(trimmed);
+    if (exact || !options.nearTitles) return exact ?? null;
+    const normalized = normalizedTitle(trimmed);
+    if (!normalized) return null;
+    let found: Item | null = null;
+    for (const [title, item] of lookup.byTitle) {
+        if (normalizedTitle(title) !== normalized) continue;
+        if (found && found.id !== item.id) return null;
+        found = item;
+    }
+    return found;
+}
+
+export function rewriteWikiLinks(
+    body: string,
+    titles: ReadonlyMap<string, Item>,
+    byId?: ReadonlyMap<string, Item>,
+): string {
     return body.replace(
         WIKILINK,
         (match, target: string, anchor: string | undefined, alias: string | undefined) => {
-            const item = titles.get(target.trim().toLowerCase());
+            const key = target.trim();
+            const item = titles.get(key.toLowerCase()) ?? byId?.get(key);
             if (!item) return match;
             return `[[${itemLinkTarget(item)}${anchor ?? ""}|${alias ?? target.trim()}]]`;
         },

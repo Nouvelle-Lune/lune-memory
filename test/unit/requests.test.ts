@@ -148,6 +148,25 @@ describe("other parsers", () => {
         rejects(() => parseDream({ sessions: [1] }), /sessions must be a list of strings/u);
     });
 
+    it("parseDream keeps synthesize with a project id", () => {
+        const actual = parseDream({ synthesize: true, projectId: "p" });
+
+        assert.deepEqual(actual, {
+            trigger: "manual",
+            force: false,
+            synthesize: true,
+            projectId: "p",
+        });
+    });
+
+    it("parseDream rejects synthesize without a project id", () => {
+        rejects(() => parseDream({ synthesize: true }), /synthesize requires a projectId/u);
+        rejects(
+            () => parseDream({ synthesize: true, projectId: "  " }),
+            /synthesize requires a projectId/u,
+        );
+    });
+
     it("parseHarnessList rejects unknown harnesses", () => {
         assert.equal(parseHarnessList({}), undefined);
         assert.deepEqual(parseHarnessList({ harnesses: ["pi", "codex"] }), ["pi", "codex"]);

@@ -1,7 +1,6 @@
 import { nowIso } from "../core/util.ts";
-import { branchStates, gitCommonDirectory } from "../projects/git.ts";
+import { branchStates, projectGitRoots } from "../projects/git.ts";
 import { text, textOrNull, type Store } from "../store/db.ts";
-import { getProject } from "../store/rows.ts";
 
 export type ClosedState = "merged" | "deleted";
 
@@ -15,23 +14,6 @@ export interface BranchRefresh {
     checked: number;
     closed: string[];
     reopened: string[];
-}
-
-export function projectGitRoots(store: Store, projectId: string): string[] {
-    const project = getProject(store, projectId);
-    if (!project) return [];
-    const clones = store
-        .all(
-            "SELECT value FROM project_locators WHERE project_id = ? AND kind = 'git_common_dir' ORDER BY value",
-            projectId,
-        )
-        .map((row) => text(row, "value"));
-    const root = project.root;
-    if (!root) return clones;
-    // A path first seen as a linked worktree can later be reused by a different repository.
-    const commonDir = gitCommonDirectory(root);
-    if (clones.length && !clones.some((clone) => clone === commonDir)) return clones;
-    return [root, ...clones];
 }
 
 /** Open branches of a project, in the order they were first seen. */

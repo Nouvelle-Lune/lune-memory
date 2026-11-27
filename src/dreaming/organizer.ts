@@ -7,7 +7,7 @@ import {
     type OrganizerWindow,
     type OrganizerWindowCoverage,
 } from "../memory/organizer-window.ts";
-import { DURABLE_KINDS } from "../memory/view-items.ts";
+import { isL2Kind } from "../memory/view-items.ts";
 import {
     asRecords,
     backgroundSource,
@@ -22,13 +22,12 @@ import {
     cleanTitle,
     excerpt,
     isBackgroundEvent,
-    ORGANIZER_BODY_END,
-    ORGANIZER_BODY_START,
     parseTrust,
     stringList,
 } from "./evidence.ts";
 import { renderInstructionSection, type InstructionFile } from "./instructions.ts";
 import { emptyUsage, parseJsonReply, type DreamingModel, type Usage } from "./model.ts";
+import { ORGANIZER_L3_ONLY_PATCH } from "./synthesizer-prompts.ts";
 
 export {
     MAX_ITEMS,
@@ -41,16 +40,8 @@ export {
     type OrganizerWindowItem,
 } from "../memory/organizer-window.ts";
 
-const INDEX_CHARS = 6000;
-const WIKI_CHARS = 1500;
 const ITEM_CHARS = 300;
 const EVENT_CHARS = 400;
-const MIN_INDEX_ITEMS = 5;
-const MIN_INDEX_DURABLE_ITEMS = 2;
-
-export const INDEX_STOPGAP_LINE =
-    "This project has no Project Index. All current items are shown below. Create the Project Index in this pass under rule 12.";
-export const INDEX_STOPGAP_RULE = `12. Project Index. When the input states that this project has no Project Index, include exactly one "create" op with kind "index" and title "Project Index". Ground it in events under rule 1: cite supporting session evidence, or use "from" for key existing active items whose content it sums up, and put every existing item it names in "links". Start the body directly with one plain sentence that says what the project is, with no leading heading. Follow with short "###" sections for the main parts of the project, naming the existing items or wiki pages that cover each part with [[Exact Title]] links copied verbatim from Current items. Keep the body within 4,000 characters, make no claims unsupported by the items or events, and never invent item IDs; the backend validates every op and rejects what breaks a rule.`;
 
 /** Kinds that the Organizer can create. Agent notes keep the `note` kind for themselves. */
 const CREATE_KINDS: Record<string, ItemKind> = {
@@ -62,8 +53,6 @@ const CREATE_KINDS: Record<string, ItemKind> = {
     reference: "reference",
     progress: "working_state",
     working_state: "working_state",
-    wiki: "wiki",
-    index: "index",
 };
 
 interface Evidence {
@@ -145,16 +134,7 @@ export interface OrganizerPlan {
 
 export const ORGANIZER_SYSTEM = `You are the Organizer of lune-memory. lune-memory keeps the memory of coding agents across sessions and harnesses. You organize the memory of one project. You get the current items of the project and the results of the Session Analyzers, and you reply with the changes to make. The backend validates and commits each change.
 
-Item kinds:
-- preference: how the user wants agents to work in this project.
-- decision: a project decision and its reason.
-- fact: a stable fact about the project, its tools or its environment.
-- lesson: a lesson from a failure, and what to do instead.
-- open_item: work that is still to do. Set "branch" when the work belongs to one Git branch.
-- reference: where to find something, for example a file, a document or a command.
-- working_state: the current progress on one Git branch: what is done and what is next. Keep one working_state item per branch, and set "branch".
-- wiki: a topic page that synthesizes many items across sessions: current conclusions, reasons, changes over time. Create one only when a topic is too complex to explain through single items. Put the items it covers in "links".
-- index: the Project Index. A project has at most one. It describes what the project does, its main parts, and which wiki pages cover each topic.
+${ORGANIZER_L3_ONLY_PATCH.itemKinds}
 
 Operations:
 - create: a new item.
@@ -163,7 +143,7 @@ Operations:
 - merge: join two or more items of the same kind into the first one. The backend retires the others.
 
 Rules:
-1. Evidence. Each create, update and merge cites the events or candidates that support it, for example ["s1.e4", "s2.c1"]. A candidate stands for its events. Every kind needs evidence, wiki and index too: cite the events they sum up, or use "from" for items whose content they hold, which brings the events of those items. Never cite item ids as evidence: use "from" for items whose content you move into this item, and "links" for related items.
+${ORGANIZER_L3_ONLY_PATCH.rule1}
 2. Trust. Use "user" for what the user states or clearly accepts, "tool" for what tool output shows, and "inference" for conclusions and claims of the assistant. The backend lowers a trust that the evidence does not support. It rejects a preference whose evidence has no user statement or user answer.
 3. Scope and duplicates. Verify each candidate's kind, title and body against the cited events, reading a proposal with the user's response to it. Keep the action, timing, scope and conditions supported by the evidence. Revise the candidate to fit the evidence or omit it. Use a preference for a practice the user establishes for future work. Summarize completed one-time arrangements and retain a task-specific decision when its reason or outcome matters later. Update or merge equivalent items. Use a candidate's "updates" ID when changing that item.
 4. Uncertainty. When results conflict and the evidence does not show which one is right, keep both views and say that the item is not verified. Do not pick a side.
@@ -188,41 +168,12 @@ Reply with one JSON object and nothing else:
   ]
 }`;
 
-export function organizerSystem(indexStopgap: boolean): string {
-    return indexStopgap
-        ? ORGANIZER_SYSTEM.replace(/^11\. .+$/mu, (rule) => `${rule}\n${INDEX_STOPGAP_RULE}`)
-        : ORGANIZER_SYSTEM;
+export function organizerSystem(): string {
+    return ORGANIZER_SYSTEM;
 }
 
 function indented(text: string): string[] {
     return text.split("\n").map((line) => (line ? `  ${line}` : ""));
-}
-
-function clip(text: string, max: number): string {
-    const value = text.trimEnd();
-    return value.length <= max ? value : `${value.slice(0, max)}\n[truncated]`;
-}
-
-/** One item for the model. Index and wiki bodies are blocks, because the Organizer edits them. */
-function itemBlock(item: Item): string[] {
-    if (item.kind === "index" || item.kind === "wiki") {
-        const max = item.kind === "index" ? INDEX_CHARS : WIKI_CHARS;
-        return [itemLine(item, 0), ORGANIZER_BODY_START, clip(item.body, max), ORGANIZER_BODY_END];
-    }
-    return [itemLine(item, ITEM_CHARS)];
-}
-
-export function needsIndexStopgap(
-    items: readonly Pick<Item, "kind" | "status">[],
-    window: Pick<OrganizerWindowCoverage, "truncated">,
-): boolean {
-    if (window.truncated) return false;
-    const active = items.filter((item) => item.status === "active");
-    return (
-        active.length >= MIN_INDEX_ITEMS &&
-        !active.some((item) => item.kind === "index") &&
-        active.filter((item) => DURABLE_KINDS.includes(item.kind)).length >= MIN_INDEX_DURABLE_ITEMS
-    );
 }
 
 function truncationWarning(window: OrganizerWindowCoverage): string {
@@ -257,19 +208,21 @@ function labelsOf(result: AnalyzerResult, events: EventRow[]): string {
 function renderInput(
     input: OrganizerInput,
     window: OrganizerWindow<Item>,
-    indexStopgap: boolean,
     nonce: string = randomBytes(4).toString("hex"),
 ): string {
     const lines: string[] = ["# Project", `Name: ${input.projectName}`];
     lines.push(
         `Open Git branches: ${input.openBranches.length ? input.openBranches.join(", ") : "none known"}`,
     );
-    if (indexStopgap) lines.push(INDEX_STOPGAP_LINE);
 
     lines.push("", "# Global preferences (read-only)");
     if (input.globals.length)
         for (const item of input.globals) lines.push(itemLine(item, ITEM_CHARS));
     else lines.push("None.");
+
+    lines.push("", ORGANIZER_L3_ONLY_PATCH.projectMapSectionHeading);
+    const l2 = input.items.filter((item) => item.status === "active" && isL2Kind(item.kind));
+    lines.push(...(l2.length ? l2.map((item) => `- ${item.title}`) : ["None."]));
 
     if (input.closedBranches.length) {
         lines.push("", "# Closed branches");
@@ -284,7 +237,7 @@ function renderInput(
 
     lines.push("", "# Current items");
     if (window.items.length) {
-        for (const item of window.items) lines.push(...itemBlock(item));
+        for (const item of window.items) lines.push(itemLine(item, ITEM_CHARS));
     } else {
         lines.push("None.");
     }
@@ -361,7 +314,7 @@ function selectProjectWindow(input: OrganizerInput): OrganizerWindow<Item> {
 /** Render the user message of one Organizer call. */
 export function renderOrganizerInput(input: OrganizerInput, nonce?: string): string {
     const window = selectProjectWindow(input);
-    return renderInput(input, window, needsIndexStopgap(input.items, window), nonce);
+    return renderInput(input, window, nonce);
 }
 
 const REF = /^s(\d+)\.(e|c)(\d+)$/u;
@@ -532,7 +485,6 @@ export async function organizeProject(
     signal?: AbortSignal,
 ): Promise<OrganizerPlan> {
     const window = selectProjectWindow(input);
-    const indexStopgap = needsIndexStopgap(input.items, window);
     const plan: OrganizerPlan = {
         summary: "",
         ops: [],
@@ -542,8 +494,8 @@ export async function organizeProject(
     };
     try {
         const completion = await model.complete(
-            organizerSystem(indexStopgap),
-            renderInput(input, window, indexStopgap),
+            organizerSystem(),
+            renderInput(input, window),
             signal,
         );
         plan.usage = completion.usage;

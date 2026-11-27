@@ -166,6 +166,7 @@ export const state = {
         centerForce: 0.08,
         frozen: false,
         controlsOpen: true,
+        dismissedNoWikiNoticeFor: null,
         data: null,
         loading: false,
         error: null,

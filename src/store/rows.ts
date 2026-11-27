@@ -396,8 +396,29 @@ export function recordHistory(
 // ---------------------------------------------------------------------------------------------
 // Runs
 
-export type RunKind = "project" | "global" | "branches" | "note" | "forget" | "revert";
+export type RunKind =
+    | "project"
+    | "global"
+    | "synthesis"
+    | "branches"
+    | "note"
+    | "forget"
+    | "revert";
 export type RunStatus = "running" | "ok" | "failed" | "reverted" | "skipped";
+
+export interface SynthesisCounts {
+    merged: number;
+    wikiCreated: number;
+    wikiUpdated: number;
+    wikiRetired: number;
+    indexWritten: boolean;
+    rejected: number;
+}
+
+interface SynthesisRunReport {
+    summary: string;
+    counts: SynthesisCounts | null;
+}
 
 export interface RunRow {
     id: number;
@@ -413,6 +434,8 @@ export interface RunRow {
     warnings: string[];
     error: string | null;
     usage: Record<string, number> | null;
+    summary?: string;
+    counts?: SynthesisCounts | null;
 }
 
 export function runFromRow(row: Row): RunRow {
@@ -430,6 +453,7 @@ export function runFromRow(row: Row): RunRow {
         warnings: jsonOr<string[]>(row, "warnings", []),
         error: textOrNull(row, "error"),
         usage: jsonOr<Record<string, number> | null>(row, "usage", null),
+        ...jsonOr<SynthesisRunReport | null>(row, "report", null),
     };
 }
 
@@ -442,6 +466,7 @@ export function startRun(
         trigger: string;
         model?: string | null;
         sessions?: string[];
+        now?: number;
     },
 ): number {
     return store.run(
@@ -452,7 +477,7 @@ export function startRun(
         input.projectId ?? null,
         input.trigger,
         input.model ?? null,
-        nowIso(),
+        nowIso(input.now),
         JSON.stringify(input.sessions ?? []),
     ).lastId;
 }
@@ -466,6 +491,8 @@ export function finishRun(
         error?: string | null;
         usage?: Record<string, number> | null;
         sessions?: string[];
+        report?: SynthesisRunReport;
+        now?: number;
     },
 ): void {
     const current = getRun(store, id);
@@ -473,22 +500,26 @@ export function finishRun(
         `UPDATE runs SET status = ?, finished_at = ?, warnings = ?, error = ?, usage = ?, sessions = ?
          WHERE id = ?`,
         result.status,
-        nowIso(),
+        nowIso(result.now),
         JSON.stringify(result.warnings ?? current?.warnings ?? []),
         result.error ?? null,
         result.usage ? JSON.stringify(result.usage) : null,
         JSON.stringify(result.sessions ?? current?.sessions ?? []),
         id,
     );
+    if (result.report) store.setMeta(`synthesis_report:${id}`, JSON.stringify(result.report));
 }
 
+const RUNS_WITH_REPORT = `SELECT r.*, m.value AS report FROM runs r
+    LEFT JOIN meta m ON r.kind = 'synthesis' AND m.key = 'synthesis_report:' || r.id`;
+
 export function getRun(store: Store, id: number): RunRow | null {
-    const row = store.get("SELECT * FROM runs WHERE id = ?", id);
+    const row = store.get(`${RUNS_WITH_REPORT} WHERE r.id = ?`, id);
     return row ? runFromRow(row) : null;
 }
 
 export function listRuns(store: Store, limit = 20): RunRow[] {
-    return store.all("SELECT * FROM runs ORDER BY id DESC LIMIT ?", limit).map(runFromRow);
+    return store.all(`${RUNS_WITH_REPORT} ORDER BY r.id DESC LIMIT ?`, limit).map(runFromRow);
 }
 
 /** Text form of an event source: `harness:session:eventKey`. */

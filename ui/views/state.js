@@ -2,6 +2,7 @@
 // Surfaces item distributions, Dreaming eligibility queue with idle countdown,
 // Git branch lifecycle, shared instruction file drift, global promotions and projections.
 
+import { synthesizeButton } from "../components/synthesize.js";
 import { api, errorText, queryString, quietly } from "../core/api.js";
 import {
     actionButton,
@@ -15,6 +16,7 @@ import {
     queueStateBadge,
     stamp,
     stat,
+    statusBadge,
     toast,
 } from "../core/dom.js";
 import { count, enumLabel, generationName, quantity, shortId, t } from "../core/i18n.js";
@@ -421,6 +423,215 @@ function renderBranchesCard(branches) {
     );
 }
 
+/** The cooldown counts from the last attempt; a past time means no wait. */
+function synthesisCooldownUntil(entry) {
+    const at = entry.cooldownUntil ? Date.parse(entry.cooldownUntil) : NaN;
+    return Number.isFinite(at) && at > Date.now() ? entry.cooldownUntil : null;
+}
+
+function synthesisDueBadge(entry) {
+    if (entry.trigger)
+        return badge(
+            t("synthesisDue", { trigger: enumLabel("synthesisTrigger", entry.trigger) }),
+            "warning",
+        );
+    // Automatic triggers stay silent during the cooldown, so the state is not known yet.
+    if (synthesisCooldownUntil(entry)) return badge(t("synthesisCoolingDown"), "neutral");
+    return badge(t("synthesisUpToDate"), "success");
+}
+
+function synthesisLastRun(entry) {
+    const run = entry.lastRun;
+    if (!run) return t("never");
+    return h(
+        "span",
+        { class: "cell-badges" },
+        h(
+            "button",
+            {
+                type: "button",
+                class: "inline-link",
+                onclick: () => navigateTo("runs", { run: run.id }),
+            },
+            `#${run.id}`,
+        ),
+        statusBadge(run.status),
+        run.finishedAt ? stamp(run.finishedAt) : null,
+    );
+}
+
+function synthesisIndexBadge(entry) {
+    return entry.hasIndex
+        ? badge(t("synthesisIndexPresent"), "success")
+        : badge(t("synthesisIndexMissing"), "warning");
+}
+
+function synthesisCoverage(entry) {
+    return t("synthesisCoverageValue", {
+        covered: count(entry.coveredItems ?? 0),
+        total: count(entry.durableItems ?? 0),
+    });
+}
+
+function organizerWindowValue(window) {
+    if (!window) return t("none");
+    return h(
+        "span",
+        { class: "cell-badges" },
+        t("organizerWindowItems", { shown: count(window.shown), total: count(window.total) }),
+        window.truncated ? badge(t("organizerWindowTruncated"), "warning") : null,
+    );
+}
+
+function renderProjectSynthesis(entry, window, projectId) {
+    return card(
+        t("stateSynthesis"),
+        entry ? synthesisDueBadge(entry) : null,
+        entry || window
+            ? h(
+                  "dl",
+                  { class: "facts" },
+                  entry
+                      ? [
+                            fact(t("synthesisLastRun"), synthesisLastRun(entry)),
+                            fact(t("synthesisIndex"), synthesisIndexBadge(entry)),
+                            fact(t("synthesisWikiPages"), count(entry.wikiPages ?? 0)),
+                            fact(t("synthesisCoverage"), synthesisCoverage(entry)),
+                            fact(t("synthesisChanged"), count(entry.changedSince ?? 0)),
+                            fact(t("synthesisDirtyPages"), count(entry.dirtyPages ?? 0)),
+                            fact(
+                                t("synthesisCooldown"),
+                                synthesisCooldownUntil(entry)
+                                    ? stamp(synthesisCooldownUntil(entry))
+                                    : t("none"),
+                            ),
+                        ]
+                      : null,
+                  window
+                      ? [
+                            fact(t("organizerWindow"), organizerWindowValue(window)),
+                            fact(
+                                t("organizerWindowDurable"),
+                                t("organizerWindowItems", {
+                                    shown: count(window.durableShown),
+                                    total: count(window.durableTotal),
+                                }),
+                            ),
+                        ]
+                      : null,
+              )
+            : empty(t("stateSynthesisEmpty")),
+        entry
+            ? h(
+                  "p",
+                  { class: "hint" },
+                  t(
+                      entry.trigger
+                          ? `synthesisHint.${entry.trigger}`
+                          : synthesisCooldownUntil(entry)
+                            ? "synthesisHint.cooldown"
+                            : "synthesisHint.none",
+                  ),
+              )
+            : null,
+        h("div", { class: "actions" }, synthesizeButton("state-synthesize", projectId)),
+    );
+}
+
+function renderAllSynthesis(synthesis, windows) {
+    const ids = [...new Set([...Object.keys(synthesis), ...Object.keys(windows)])];
+    const due = ids.filter((id) => synthesis[id]?.trigger).length;
+    const rows = ids
+        .map((id) => ({ id, name: projectName(id), entry: synthesis[id], window: windows[id] }))
+        .sort(
+            (a, b) =>
+                Number(Boolean(b.entry?.trigger)) - Number(Boolean(a.entry?.trigger)) ||
+                a.name.localeCompare(b.name),
+        );
+    return card(
+        t("stateSynthesis"),
+        due > 0
+            ? badge(String(due), "warning")
+            : ids.length > 0
+              ? badge(t("synthesisUpToDate"), "success")
+              : null,
+        rows.length === 0
+            ? empty(t("stateSynthesisEmpty"))
+            : h(
+                  "div",
+                  { class: "table-wrap" },
+                  h(
+                      "table",
+                      { class: "table synthesis-table" },
+                      h(
+                          "thead",
+                          {},
+                          h(
+                              "tr",
+                              {},
+                              [
+                                  t("project"),
+                                  t("synthesisLastRun"),
+                                  t("synthesisNext"),
+                                  t("synthesisIndex"),
+                                  t("synthesisWikiPages"),
+                                  t("synthesisCoverage"),
+                                  t("organizerWindow"),
+                              ].map((label) => h("th", { scope: "col" }, label)),
+                          ),
+                      ),
+                      h(
+                          "tbody",
+                          {},
+                          rows.map(({ id, name, entry, window }) =>
+                              h(
+                                  "tr",
+                                  {},
+                                  h(
+                                      "td",
+                                      { title: name },
+                                      h(
+                                          "button",
+                                          {
+                                              type: "button",
+                                              class: "inline-link",
+                                              onclick: () => navigateTo("state", { project: id }),
+                                          },
+                                          name,
+                                      ),
+                                  ),
+                                  h(
+                                      "td",
+                                      { class: "nowrap" },
+                                      entry ? synthesisLastRun(entry) : "—",
+                                  ),
+                                  h("td", {}, entry ? synthesisDueBadge(entry) : "—"),
+                                  h("td", {}, entry ? synthesisIndexBadge(entry) : "—"),
+                                  h("td", {}, entry ? count(entry.wikiPages ?? 0) : "—"),
+                                  h("td", {}, entry ? synthesisCoverage(entry) : "—"),
+                                  h("td", {}, organizerWindowValue(window)),
+                              ),
+                          ),
+                      ),
+                  ),
+              ),
+    );
+}
+
+function renderSynthesisCard(data, projectId) {
+    const synthesis = data.synthesis;
+    const windows = data.organizerWindow;
+    if (!synthesis && !windows) return null;
+    if (projectId) {
+        return renderProjectSynthesis(
+            synthesis?.[projectId] ?? null,
+            windows?.[projectId] ?? null,
+            projectId,
+        );
+    }
+    return renderAllSynthesis(synthesis ?? {}, windows ?? {});
+}
+
 function renderInstructionsCard(instructions, projectId) {
     return card(
         t("stateInstructions"),
@@ -514,6 +725,11 @@ export function renderStateView() {
                   className: "btn primary small",
                   unavailable: () =>
                       Boolean(state.status?.daemon?.busy || !state.status?.dreaming?.model),
+                  unavailableTitle: () => {
+                      if (!state.status?.dreaming?.model) return t("noModelNotice");
+                      if (state.status?.daemon?.busy) return t("dreamingActive");
+                      return null;
+                  },
               },
           )
         : null;
@@ -546,6 +762,7 @@ export function renderStateView() {
             ),
         ),
         renderItemsMatrix(data.items),
+        renderSynthesisCard(data, d.projectId),
         renderPipelineCard(p),
         renderBranchesCard(data.branches ?? []),
         renderInstructionsCard(data.instructions, d.projectId),

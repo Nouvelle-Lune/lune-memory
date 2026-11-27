@@ -14,7 +14,7 @@ import {
 } from "../harness/dreaming.ts";
 
 const TITLE = "Use SQLite for storage";
-const INDEX_TITLE = "Project Index";
+const LARGE_TITLE = "Large decision";
 
 /** One project with one session whose first event states a decision. */
 function seedDecision(env: DreamEnv): void {
@@ -30,14 +30,14 @@ test("a project commit far over the startup-context budget is kept without a ret
     const env = createDreamEnv(t);
     seedDecision(env);
     // 400 lines exceed the 200-line startup budget on their own.
-    const indexBody = oversizedBody();
+    const largeBody = oversizedBody();
     env.route({
         analyzer: analyzerReply([decisionCandidate(TITLE)]),
         organizer: {
-            summary: "A large index and a decision.",
+            summary: "A large decision and a small one.",
             ops: [
                 createOp(TITLE, ["s1.c1"]),
-                createOp(INDEX_TITLE, ["s1.c1"], { kind: "index", body: indexBody }),
+                createOp(LARGE_TITLE, ["s1.c1"], { body: largeBody }),
             ],
         },
     });
@@ -50,7 +50,7 @@ test("a project commit far over the startup-context budget is kept without a ret
     assert.equal(project?.status, "ok");
     assert.equal(project?.counts?.created, 2);
     const items = dreamingItems(env, "p1");
-    assert.equal(items.find((item) => item.kind === "index")?.body, indexBody);
+    assert.equal(items.find((item) => item.title === LARGE_TITLE)?.body, largeBody);
     assert.equal(
         items.some((item) => item.title === TITLE),
         true,

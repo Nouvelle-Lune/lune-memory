@@ -8,11 +8,31 @@ import {
     type Trust,
 } from "../core/types.ts";
 import { errorMessage, newId, nowIso } from "../core/util.ts";
+import {
+    coveredL3Ids,
+    hasL2Evidence,
+    itemLinkIds,
+    l2Referencers,
+    MIN_L2_COVERED_ITEMS,
+    MIN_NEW_WIKI_COVERED_ITEMS,
+    reachesItem,
+} from "../memory/l2.ts";
+import { buildScopeLinkLookup, extractWikiLinks, resolveWikiLink } from "../memory/links.ts";
 import { contentHash } from "../memory/notes.ts";
-import type { Store } from "../store/db.ts";
+import {
+    buildPageLinkLookup,
+    pageLinkText,
+    resolvePageLinks,
+    rewritePageLinks,
+    type PageLinkLookup,
+} from "../memory/page-links.ts";
+import { saveSynthesisInstructions, type SynthesisTrigger } from "../memory/synthesis.ts";
+import { isL2Kind, SHOWN_STATUSES, type L2Kind } from "../memory/view-items.ts";
+import { num, type Store } from "../store/db.ts";
 import {
     finishRun,
     getItem,
+    getRun,
     getProject,
     getSession,
     listItems,
@@ -22,6 +42,7 @@ import {
     sourceKey,
     startRun,
     sessionOwnershipKey,
+    type SynthesisCounts,
 } from "../store/rows.ts";
 import type { AnalyzerResult, NoteReview } from "./analyzer.ts";
 import type { ClosedBranch } from "./branches.ts";
@@ -36,6 +57,7 @@ import {
     eventSource,
     hasUserEvent,
     idemKey,
+    liveEvents,
     ORGANIZER_BODY_END,
     ORGANIZER_BODY_START,
     uniqueSources,
@@ -47,6 +69,7 @@ import {
     hasUncheckedChange,
     saveSnapshots,
     sharedInstructionFiles,
+    snapshotsMatch,
     type InstructionFile,
     type InstructionView,
 } from "./instructions.ts";
@@ -154,7 +177,7 @@ function staleMessage(changed: readonly string[]): string {
     return `evidence changed during the pass: ${changed.join(", ")}`;
 }
 
-function normalizeOrganizerBody(body: string, max = DEFAULT_BODY_CHARS): string {
+export function normalizeOrganizerBody(body: string, max = DEFAULT_BODY_CHARS): string {
     const lines = body
         .replace(/^\s*\n/u, "")
         .trimEnd()
@@ -231,6 +254,195 @@ function changed(before: Item, after: Item): boolean {
         before.general !== after.general ||
         !sameSources(before.sources, after.sources)
     );
+}
+
+export interface L2GroundingOp {
+    projectId: string;
+    kind: L2Kind;
+    /** Existing item ID for an update. */
+    id?: string | null;
+    links: readonly string[];
+    trust?: Trust;
+}
+
+export type L2GroundingResult = { ok: true; trust: Trust } | { ok: false; reason: string };
+
+type FindItem = (id: string) => Item | null;
+
+function itemLookup(store: Store): FindItem {
+    const cache = new Map<string, Item | null>();
+    return (id) => {
+        if (!cache.has(id)) cache.set(id, getItem(store, id));
+        return cache.get(id) ?? null;
+    };
+}
+
+function l2Evidence(
+    store: Store,
+    op: L2GroundingOp,
+    find: FindItem,
+    pins?: EventPins,
+    checkTarget?: (item: Item) => void,
+): { trust: Trust; sessions: Set<string>; covered: number } {
+    if (op.id && reachesItem(op.links, op.id, find)) reject(`item ${op.id} would create a cycle`);
+    const active = (id: string): Item | null => {
+        const item = find(id);
+        return item?.scope === "project" &&
+            item.projectId === op.projectId &&
+            item.status === "active"
+            ? item
+            : null;
+    };
+    const requireActive = (id: string): Item => {
+        const target = active(id);
+        if (!target) reject(`link ${id} is not an active item of this project`);
+        checkTarget?.(target);
+        return target;
+    };
+    for (const id of op.links) {
+        const target = requireActive(id);
+        if (target.kind === "index") reject(`link ${id}: an L2 page cannot link to an index`);
+        if (op.kind === "index" && target.kind === "wiki") {
+            for (const coveredId of itemLinkIds(target)) {
+                if (find(coveredId)?.kind === "index") {
+                    reject(`wiki ${id} links to an index through ${coveredId}`);
+                }
+            }
+        }
+    }
+    const covered = coveredL3Ids(
+        {
+            kind: op.kind,
+            sources: op.links.map((itemId) => ({ kind: "item", itemId })),
+        },
+        active,
+    );
+    const min = op.kind === "wiki" && !op.id ? MIN_NEW_WIKI_COVERED_ITEMS : MIN_L2_COVERED_ITEMS;
+    if (covered.size < min) reject(`${op.kind} needs at least ${min} covered L3 item(s)`);
+    const direct = new Set(op.links);
+    const events: EventRow[] = [];
+    const sessions = new Set<string>();
+    let allUser = true;
+    for (const id of covered) {
+        const target = requireActive(id);
+        const live = pins
+            ? checkEvidence(store, target.sources, pins, undefined, { allowAlreadyMissing: true })
+            : { events: liveEvents(store, target.sources), changed: [] };
+        if (live.changed.length) throw new Stale(staleMessage(live.changed));
+        if (direct.has(id) && !live.events.length)
+            reject(`covered L3 item ${id} has no live evidence`);
+        allUser &&= target.trust === "user";
+        for (const event of live.events) {
+            events.push(event);
+            sessions.add(`${event.harness}:${event.sessionId}`);
+        }
+    }
+    if (!events.length) reject(`${op.kind} has no live evidence in its covered L3 items`);
+    const ceiling = allUser ? "user" : "tool";
+    const claimed = op.trust && TRUST_RANK[op.trust] < TRUST_RANK[ceiling] ? op.trust : ceiling;
+    return { trust: clampTrust(claimed, events, op.kind), sessions, covered: covered.size };
+}
+
+/** Validate a proposed L2 write against current item links and live L4 evidence. */
+export function checkL2Grounding(store: Store, op: L2GroundingOp): L2GroundingResult {
+    try {
+        return { ok: true, trust: l2Evidence(store, op, itemLookup(store)).trust };
+    } catch (error) {
+        if (!(error instanceof Rejected)) throw error;
+        return { ok: false, reason: error.message };
+    }
+}
+
+export interface SynthesisPageOp {
+    id: string;
+    kind: L2Kind;
+    create: boolean;
+    title: string;
+    body: string;
+    links: string[];
+}
+
+export interface SynthesisRevision {
+    projectId: string;
+    runId: number;
+    now: number;
+    seen: ReadonlyMap<string, Item>;
+    itemPins: EventPins;
+}
+
+interface SynthesisCommitInput extends SynthesisRevision {
+    trigger: SynthesisTrigger;
+    merges: MergeOp[];
+    wikis: SynthesisPageOp[];
+    index: SynthesisPageOp | null;
+    instructions: InstructionFile[];
+    summary: string;
+    warnings: string[];
+    rejected: number;
+    usage: Usage;
+    limits: SynthesisPageLimits;
+    finishedAt?: number;
+}
+
+export class SynthesisCommitError extends Error {
+    readonly warnings: string[];
+
+    constructor(warnings: string[], message = "No synthesis page passed validation") {
+        super(message);
+        this.warnings = warnings;
+    }
+}
+
+interface SynthesisPageLimits {
+    minWikiItems: number;
+    minWikiSessions: number;
+    maxWikiPages: number;
+    maxIndexChars: number;
+    maxWikiChars: number;
+}
+
+export function synthesisPageItem(
+    op: SynthesisPageOp,
+    projectId: string,
+    runId: number,
+    at: string,
+): Item {
+    return {
+        id: op.id,
+        scope: "project",
+        projectId,
+        kind: op.kind,
+        title: op.title,
+        body: op.body,
+        branch: null,
+        trust: "inference",
+        status: "active",
+        origin: "dreaming",
+        general: false,
+        writerHarness: null,
+        writerSession: null,
+        idemKey: null,
+        contentHash: contentHash(op.title, op.body),
+        createdRun: runId,
+        updatedRun: runId,
+        createdAt: at,
+        updatedAt: at,
+        sources: [],
+    };
+}
+
+function pageBody(op: SynthesisPageOp, body: string, lookup: PageLinkLookup): string {
+    const sources = new Set(op.links);
+    const links = resolvePageLinks(body, lookup, op.links);
+    return rewritePageLinks(body, links, (link) => {
+        const target = link.targetItem;
+        if (!target) return null;
+        if (target.id === op.id || target.kind === "index") reject(`invalid wikilink ${link.raw}`);
+        if ((!isL2Kind(target.kind) || op.kind === "index") && !sources.has(target.id)) {
+            reject(`wikilink ${link.raw} must also be in the page's links`);
+        }
+        return pageLinkText(link, target, lookup) ?? reject(`ambiguous wikilink ${link.raw}`);
+    });
 }
 
 /** Shared state of one project commit. */
@@ -415,32 +627,47 @@ class ProjectCommit {
     // Organizer operations
 
     apply(op: OrganizerOp): void {
+        this.attempt(
+            op.op,
+            () => {
+                if (op.op === "create" && isL2Kind(op.kind))
+                    reject(`the Organizer cannot write ${op.kind} items`);
+                if (op.op === "create") this.create(op);
+                else if (op.op === "update") {
+                    this.update(op);
+                    this.touched.add(op.id);
+                } else if (op.op === "retire") this.retire(op);
+                else {
+                    this.merge(op);
+                    for (const id of op.ids) this.touched.add(id);
+                }
+            },
+            op.op === "retire" ? [] : op.events,
+        );
+    }
+
+    private attempt(label: string, apply: () => void, events: readonly EventRow[] = []): boolean {
         try {
-            if (op.op === "create") this.create(op);
-            else if (op.op === "update") {
-                this.update(op);
-                this.touched.add(op.id);
-            } else if (op.op === "retire") this.retire(op);
-            else {
-                this.merge(op);
-                for (const id of op.ids) this.touched.add(id);
-            }
+            apply();
+            return true;
         } catch (error) {
             if (!(error instanceof Rejected)) throw error;
             this.counts.rejected++;
-            this.warnings.push(`Rejected ${op.op}: ${error.message}`);
-            if (error instanceof Stale && op.op !== "retire") {
-                for (const event of op.events) this.hold.add(eventId(event));
+            this.warnings.push(`Rejected ${label}: ${error.message}`);
+            if (error instanceof Stale) {
+                for (const event of events) this.hold.add(eventId(event));
             }
+            return false;
         }
     }
 
-    /** A project item that an operation can change. */
+    /** An L3 project item that an Organizer or a merge can change. */
     private target(id: string): Item {
         const item = getItem(this.store, id);
         if (!item || item.scope !== "project" || item.projectId !== this.projectId) {
             reject(`item ${id} is not an item of this project`);
         }
+        if (isL2Kind(item.kind)) reject(`item ${id} is L2 and belongs to synthesis`);
         if (item.status === "provisional") reject(`item ${id} is a provisional note`);
         if (item.status === "retired") reject(`item ${id} is retired`);
         return item;
@@ -536,52 +763,23 @@ class ProjectCommit {
         return branch;
     }
 
-    private duplicateOf(kind: ItemKind, hash: string, self: string | null): Item | null {
+    private duplicateOf(kind: ItemKind, hash: string, except: readonly string[]): Item | null {
         const row = this.store.get(
             `SELECT id FROM items WHERE scope = 'project' AND project_id = ? AND kind = ?
-            AND status IN ('active', 'source-missing') AND content_hash = ? AND id != ?`,
+            AND status IN ('active', 'source-missing') AND content_hash = ? AND id NOT IN (SELECT value FROM json_each(?))`,
             this.projectId,
             kind,
             hash,
-            self ?? "",
+            JSON.stringify(except),
         );
         return row ? getItem(this.store, String(row.id)) : null;
     }
 
-    private activeIndex(): Item | null {
-        return (
-            listItems(this.store, {
-                scope: "project",
-                projectId: this.projectId,
-                kind: ["index"],
-                status: ["active", "source-missing"],
-            })[0] ?? null
-        );
-    }
-
     private create(op: CreateOp): void {
-        if (op.kind === "index") {
-            const index = this.activeIndex();
-            if (index) {
-                this.update({
-                    op: "update",
-                    id: index.id,
-                    title: op.title,
-                    body: op.body,
-                    trust: null,
-                    events: op.events,
-                    from: op.from,
-                    links: op.links,
-                });
-                return;
-            }
-        }
         const evidence = uniqueSources([
             ...op.events.map(eventSource),
             ...this.fromSources(op.from),
         ]);
-        // Every kind needs evidence. A wiki page or the index is a projection, and a projection
-        // cannot prove itself (§6): it cites the events it sums up, directly or through `from`.
         const events = this.evidence(evidence, op.kind);
         if (!events.length) reject(`"${op.title}" has no evidence`);
         this.requireUserStatement(op.kind, events, `preference "${op.title}"`);
@@ -589,8 +787,7 @@ class ProjectCommit {
             ...events.map(eventSource),
             ...this.linkSources(op.links, op.kind),
         ]);
-        const long = op.kind === "wiki" || op.kind === "index";
-        const body = normalizeOrganizerBody(op.body, long ? LONG_BODY : undefined);
+        const body = normalizeOrganizerBody(op.body);
         if (!body) reject(`"${op.title}" needs a body`);
         const hash = contentHash(op.title, body);
         const key = idemKey(op.kind, events, `project:${this.projectId}`, op.title);
@@ -600,7 +797,7 @@ class ProjectCommit {
             hash,
         );
         if (known) reject(`"${op.title}" was extracted before as ${String(known.item_id)}`);
-        const duplicate = this.duplicateOf(op.kind, hash, null);
+        const duplicate = this.duplicateOf(op.kind, hash, []);
         if (duplicate) reject(`"${op.title}" duplicates ${duplicate.id}`);
         const item: Item = {
             id: newId("i"),
@@ -638,11 +835,14 @@ class ProjectCommit {
     private update(op: UpdateOp): void {
         const before = this.target(op.id);
         const cited = [...op.events.map(eventSource), ...this.fromSources(op.from)];
-        let sources = uniqueSources([
-            ...before.sources,
-            ...cited,
-            ...this.linkSources(op.links, before.kind, before.id),
-        ]);
+        const links = this.linkSources(op.links, before.kind, before.id);
+        const added = links.filter(
+            (link) => !before.sources.some((old) => sourceKey(old) === sourceKey(link)),
+        );
+        if (reachesItem(itemLinkIds({ sources: added }), before.id, itemLookup(this.store))) {
+            reject(`item ${before.id} would create a cycle`);
+        }
+        let sources = uniqueSources([...before.sources, ...cited, ...links]);
         let events = this.evidence(sources, before.kind);
         if (!events.length) reject(`item ${before.id} would have no evidence`);
         if (
@@ -683,7 +883,7 @@ class ProjectCommit {
             updatedAt: this.at,
         };
         if (!changed(before, after)) return;
-        const duplicate = this.duplicateOf(after.kind, after.contentHash, after.id);
+        const duplicate = this.duplicateOf(after.kind, after.contentHash, [after.id]);
         if (duplicate) reject(`item ${after.id} would duplicate ${duplicate.id}`);
         this.save(before, after);
         if (op.events.length) {
@@ -706,12 +906,23 @@ class ProjectCommit {
 
     private retire(op: RetireOp): void {
         const item = getItem(this.store, op.id);
-        if (item?.status === "retired" && item.projectId === this.projectId) return;
+        if (item?.status === "retired" && item.projectId === this.projectId && !isL2Kind(item.kind))
+            return;
         this.retireItem(this.target(op.id));
         this.counts.retired++;
     }
 
     private merge(op: MergeOp): void {
+        this.saveMerge(this.prepareMerge(op));
+    }
+
+    private saveMerge({ keep, rest, after }: ReturnType<ProjectCommit["prepareMerge"]>): void {
+        this.save(keep, after);
+        for (const item of rest) this.retireItem(item);
+        this.counts.merged++;
+    }
+
+    private prepareMerge(op: MergeOp): { keep: Item; rest: Item[]; after: Item } {
         const items = op.ids.map((id) => this.target(id));
         const [keep, ...rest] = items;
         if (!keep || !rest.length) reject("a merge needs two items");
@@ -750,13 +961,190 @@ class ProjectCommit {
             updatedRun: this.runId,
             updatedAt: this.at,
         };
-        const duplicate = this.duplicateOf(after.kind, after.contentHash, after.id);
-        if (duplicate && !op.ids.includes(duplicate.id)) {
-            reject(`the merged item would duplicate ${duplicate.id}`);
+        const duplicate = this.duplicateOf(after.kind, after.contentHash, op.ids);
+        if (duplicate) reject(`the merged item would duplicate ${duplicate.id}`);
+        return { keep, rest, after };
+    }
+
+    private checkSynthesisRevision(item: Item, seen: ReadonlyMap<string, Item>): void {
+        if (item.updatedRun === this.runId) return;
+        const previous = seen.get(item.id);
+        if (!previous || item.updatedRun !== previous.updatedRun || changed(previous, item)) {
+            reject(`item ${item.id} changed during synthesis`);
         }
-        this.save(keep, after);
-        for (const item of rest) this.retireItem(item);
-        this.counts.merged++;
+    }
+
+    private prepareSynthesisMerge(op: MergeOp, seen: ReadonlyMap<string, Item>) {
+        const items = op.ids.map((id) => this.target(id));
+        for (const item of items) this.checkSynthesisRevision(item, seen);
+        if (items.some((item) => item.status !== "active")) reject("merge targets must be active");
+        if (new Set(items.map((item) => item.branch)).size > 1)
+            reject("merged items are on different branches");
+        if (items[0]?.kind === "preference") {
+            if (new Set(items.map((item) => item.general)).size > 1)
+                reject("merged preferences have different scopes");
+            for (const item of items)
+                this.requireUserStatement(
+                    item.kind,
+                    this.evidence(item.sources, item.kind),
+                    item.id,
+                );
+        }
+        if (op.body.trim().length > LONG_BODY) reject("the merged body is too long");
+        const prepared = this.prepareMerge(op);
+        const { keep, rest, after } = prepared;
+        const links = itemLinkIds(after);
+        if (links.length) {
+            const find = itemLookup(this.store);
+            const existing = new Set(itemLinkIds(keep));
+            const parents = l2Referencers(
+                this.store,
+                rest.map(({ id }) => id),
+            );
+            if (
+                reachesItem(
+                    links.filter((id) => !existing.has(id)),
+                    keep.id,
+                    find,
+                ) ||
+                parents.some((page) => reachesItem(links, page.id, find))
+            ) {
+                reject(`merging into ${keep.id} would create a cycle`);
+            }
+        }
+        return prepared;
+    }
+
+    previewSynthesisMerge(op: MergeOp, seen: ReadonlyMap<string, Item>): Item | null {
+        try {
+            return this.prepareSynthesisMerge(op, seen).after;
+        } catch (error) {
+            if (!(error instanceof Rejected)) throw error;
+            return null;
+        }
+    }
+
+    applySynthesisMerge(op: MergeOp, seen: ReadonlyMap<string, Item>): boolean {
+        return this.attempt(`merge ${op.ids.join(", ")}`, () =>
+            this.saveMerge(this.prepareSynthesisMerge(op, seen)),
+        );
+    }
+
+    applySynthesisPage(
+        op: SynthesisPageOp,
+        seen: ReadonlyMap<string, Item>,
+        limits: SynthesisPageLimits,
+        lookup: PageLinkLookup,
+    ): boolean {
+        return this.attempt(`${op.kind} ${op.title}`, () => {
+            const find = itemLookup(this.store);
+            const before = find(op.id);
+            if (op.create) {
+                if (before) reject(`item ${op.id} already exists`);
+                const count = this.store.get(
+                    "SELECT COUNT(*) AS n FROM items WHERE scope = 'project' AND project_id = ? AND kind = ? AND status IN ('active', 'source-missing')",
+                    this.projectId,
+                    op.kind,
+                );
+                if (count && num(count, "n") >= (op.kind === "index" ? 1 : limits.maxWikiPages))
+                    reject(`the project is at its ${op.kind} page limit`);
+            } else {
+                if (
+                    !before ||
+                    before.projectId !== this.projectId ||
+                    before.scope !== "project" ||
+                    before.kind !== op.kind ||
+                    (before.status !== "active" && before.status !== "source-missing")
+                ) {
+                    reject(`item ${op.id} is no longer an editable project ${op.kind}`);
+                }
+                this.checkSynthesisRevision(before, seen);
+            }
+            if (op.create && reachesItem(op.links, op.id, find)) {
+                reject(`item ${op.id} would create a cycle`);
+            }
+            const evidence = l2Evidence(
+                this.store,
+                {
+                    ...op,
+                    projectId: this.projectId,
+                    id: op.create ? null : op.id,
+                },
+                find,
+                this.pins,
+                (item) => this.checkSynthesisRevision(item, seen),
+            );
+            if (
+                op.create &&
+                op.kind === "wiki" &&
+                (evidence.covered < limits.minWikiItems ||
+                    evidence.sessions.size < limits.minWikiSessions)
+            ) {
+                reject(
+                    `a new wiki needs ${limits.minWikiItems} covered L3 items from ${limits.minWikiSessions} sessions`,
+                );
+            }
+            const max = op.kind === "index" ? limits.maxIndexChars : limits.maxWikiChars;
+            const body = pageBody(op, normalizeOrganizerBody(op.body, max + 1), lookup);
+            if (!body) reject("a page needs a body");
+            if (body.length > max) reject(`the body exceeds ${max} characters`);
+            const after: Item = {
+                ...(before ?? synthesisPageItem(op, this.projectId, this.runId, this.at)),
+                title: op.title,
+                body,
+                contentHash: contentHash(op.title, body),
+                sources: [...new Set(op.links)].map((itemId) => ({ kind: "item", itemId })),
+                status: "active",
+                trust: evidence.trust,
+                updatedRun: this.runId,
+                updatedAt: this.at,
+            };
+            const duplicate = this.duplicateOf(op.kind, after.contentHash, [op.id]);
+            if (duplicate) reject(`page ${op.id} would duplicate ${duplicate.id}`);
+            if (before && !changed(before, after)) return;
+            this.save(before, after);
+            if (before) this.counts.updated++;
+            else this.counts.created++;
+        });
+    }
+
+    remapSynthesisCoverage(
+        page: Item,
+        remap: ReadonlyMap<string, string>,
+        seen: ReadonlyMap<string, Item>,
+        lookup: PageLinkLookup,
+    ): Item | null {
+        const previous = buildScopeLinkLookup(
+            itemLinkIds(page).flatMap((id) => seen.get(id) ?? []),
+        );
+        const sources = uniqueSources(
+            page.sources.map((source) =>
+                source.kind === "item"
+                    ? { kind: "item", itemId: remap.get(source.itemId) ?? source.itemId }
+                    : source,
+            ),
+        );
+        const body = rewritePageLinks(page.body, extractWikiLinks(page.body), (link) => {
+            const target = resolveWikiLink(link.target, previous, { nearTitles: true });
+            const id = target && remap.get(target.id);
+            const survivor = id ? lookup.byId.get(id) : null;
+            return survivor ? pageLinkText(link, survivor, lookup) : null;
+        });
+        const after: Item = {
+            ...page,
+            sources,
+            body,
+            contentHash: contentHash(page.title, body),
+            updatedRun: this.runId,
+            updatedAt: this.at,
+        };
+        if (!changed(page, after)) return null;
+        if (sources.some((source) => source.kind === "event")) {
+            const links = sources.filter((source) => source.kind === "item");
+            if (hasL2Evidence(this.store, { ...after, sources: links })) after.sources = links;
+        }
+        this.save(page, after);
+        return after;
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1050,6 +1438,186 @@ export function commitProject(store: Store, input: ProjectCommitInput): CommitRe
             warnings: commit.warnings,
             itemIds: [...commit.itemIds],
         };
+    });
+}
+
+/** Use the merge validator to show the writers the survivors before any item is changed. */
+export function previewSynthesisMerges(
+    store: Store,
+    input: SynthesisRevision,
+    merges: readonly MergeOp[],
+): Map<string, Item> {
+    const commit = new ProjectCommit(store, input.projectId, input.runId, input.now);
+    commit.pinItems(input.itemPins);
+    const survivors = new Map<string, Item>();
+    for (const merge of merges) {
+        const survivor = commit.previewSynthesisMerge(merge, input.seen);
+        if (
+            survivor &&
+            ![...survivors.values()].some(
+                (item) => item.kind === survivor.kind && item.contentHash === survivor.contentHash,
+            )
+        ) {
+            survivors.set(survivor.id, survivor);
+        }
+    }
+    return survivors;
+}
+
+/** Apply all item writes of a synthesis in one transaction after the model calls finish. */
+export function commitSynthesis(
+    store: Store,
+    input: SynthesisCommitInput,
+): { counts: SynthesisCounts; warnings: string[] } {
+    return store.tx(() => {
+        const project = getProject(store, input.projectId);
+        if (!project || project.mergedInto)
+            throw new Error(`Project ${input.projectId} is no longer live`);
+        const run = getRun(store, input.runId);
+        if (run?.status !== "running" || run.kind !== "synthesis" || run.projectId !== project.id) {
+            throw new Error(`Synthesis run ${input.runId} is no longer running for ${project.id}`);
+        }
+        const instructionHashes = new Map(input.instructions.map((file) => [file.path, file]));
+        if (!snapshotsMatch(sharedInstructionFiles(store, project), instructionHashes)) {
+            throw new Error("Project instruction files changed during synthesis");
+        }
+        const commit = new ProjectCommit(store, project.id, input.runId, input.now);
+        commit.pinItems(input.itemPins);
+        commit.warnings.push(...input.warnings);
+        const remap = new Map<string, string>();
+        const rejectedGroups = new Map<string, string[]>();
+        const aliases = new Map<string, string>();
+        for (const merge of input.merges) {
+            const survivor = merge.ids[0]!;
+            if (commit.applySynthesisMerge(merge, input.seen)) {
+                for (const id of merge.ids) {
+                    remap.set(id, survivor);
+                    const previous = input.seen.get(id);
+                    if (previous) aliases.set(previous.title, survivor);
+                }
+            } else {
+                rejectedGroups.set(survivor, merge.ids);
+                aliases.set(merge.title, survivor);
+            }
+        }
+        const shown = new Map(
+            listItems(store, {
+                scope: "project",
+                projectId: project.id,
+                status: SHOWN_STATUSES,
+            }).map((item) => [item.id, item]),
+        );
+        const drafts = new Map(
+            input.wikis.map((op) => [
+                op.id,
+                synthesisPageItem(op, project.id, input.runId, nowIso(input.now)),
+            ]),
+        );
+        const remapLinks = (ids: readonly string[]): string[] => [
+            ...new Set(ids.flatMap((id) => rejectedGroups.get(id) ?? [remap.get(id) ?? id])),
+        ];
+        const written: Item[] = [];
+        const acceptedWikis = new Set<string>();
+        for (const op of input.wikis) {
+            const links = remapLinks(op.links);
+            const lookup = buildPageLinkLookup(
+                [...shown.values(), ...drafts.values()],
+                aliases,
+                links,
+            );
+            drafts.delete(op.id);
+            if (!commit.applySynthesisPage({ ...op, links }, input.seen, input.limits, lookup))
+                continue;
+            const item = getItem(store, op.id)!;
+            const previous = shown.get(op.id);
+            if (previous && previous.title !== item.title) aliases.set(previous.title, op.id);
+            shown.set(op.id, item);
+            acceptedWikis.add(op.id);
+            written.push(item);
+        }
+
+        const wikiCreated = commit.counts.created;
+        const wikiUpdated = commit.counts.updated;
+        const remapLookup = buildPageLinkLookup([...shown.values()], [], []);
+        const rewired: string[] = [];
+        let wikiLinksUpdated = 0;
+        let indexLinksUpdated = false;
+        for (const page of l2Referencers(store, [...remap.keys()])) {
+            if (page.projectId !== project.id || acceptedWikis.has(page.id)) continue;
+            const item = commit.remapSynthesisCoverage(page, remap, input.seen, remapLookup);
+            if (!item) continue;
+            rewired.push(item.id);
+            if (item.kind === "wiki") wikiLinksUpdated++;
+            else indexLinksUpdated = true;
+            shown.set(item.id, item);
+        }
+
+        let indexAccepted = false;
+        if (input.index) {
+            const links = remapLinks(input.index.links);
+            const lookup = buildPageLinkLookup([...shown.values()], aliases, links);
+            // The writer can use a wiki summary in plain prose as well as through a link.
+            if (acceptedWikis.size < input.wikis.length) {
+                commit.counts.rejected++;
+                commit.warnings.push(
+                    "Rejected index: a wiki draft in its input did not pass validation",
+                );
+            } else {
+                indexAccepted = commit.applySynthesisPage(
+                    { ...input.index, links },
+                    input.seen,
+                    input.limits,
+                    lookup,
+                );
+                if (indexAccepted) {
+                    const item = getItem(store, input.index.id)!;
+                    shown.set(item.id, item);
+                    written.push(item);
+                }
+            }
+        }
+        if (acceptedWikis.size === 0 && !indexAccepted)
+            throw new SynthesisCommitError(commit.warnings);
+        const find = itemLookup(store);
+        for (const id of rewired) {
+            const page = find(id)!;
+            if (reachesItem(itemLinkIds(page), id, find)) {
+                throw new SynthesisCommitError(
+                    commit.warnings,
+                    `Merging would create a link cycle at ${id}`,
+                );
+            }
+        }
+        const lookup = buildPageLinkLookup([...shown.values()], [], []);
+        for (const item of written) {
+            const unknown = new Set(
+                extractWikiLinks(item.body)
+                    .filter((link) => !resolveWikiLink(link.target, lookup))
+                    .map((link) => link.raw),
+            );
+            for (const link of unknown)
+                commit.warnings.push(`Unknown wikilink ${link} in ${item.kind} ${item.title}`);
+        }
+        const counts: SynthesisCounts = {
+            merged: commit.counts.merged,
+            wikiCreated,
+            wikiUpdated: wikiUpdated + wikiLinksUpdated,
+            wikiRetired: 0,
+            indexWritten:
+                indexLinksUpdated ||
+                commit.counts.created > wikiCreated ||
+                commit.counts.updated > wikiUpdated,
+            rejected: input.rejected + commit.counts.rejected,
+        };
+        saveSynthesisInstructions(store, input.runId, input.instructions);
+        finishRun(store, input.runId, {
+            status: "ok",
+            now: input.finishedAt,
+            warnings: commit.warnings,
+            usage: input.usage,
+            report: { summary: input.summary, counts },
+        });
+        return { counts, warnings: commit.warnings };
     });
 }
 

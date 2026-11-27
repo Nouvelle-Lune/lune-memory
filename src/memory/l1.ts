@@ -9,8 +9,12 @@ import {
     type Trust,
 } from "../core/types.ts";
 import { byteLength, firstSentence, lineCount, safeSegment } from "../core/util.ts";
-import { projectGitRoots } from "../dreaming/branches.ts";
-import { checkedOutBranches, gitCommonDirectory, type RepoInfo } from "../projects/git.ts";
+import {
+    checkedOutBranches,
+    gitCommonDirectory,
+    projectGitRoots,
+    type RepoInfo,
+} from "../projects/git.ts";
 import type { ProjectResolver } from "../projects/resolver.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems, liveProjectId } from "../store/rows.ts";

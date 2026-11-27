@@ -254,17 +254,36 @@ export async function act(button, work, showError = errorDisplay) {
 
 export const pendingActions = new Set();
 
+const actionButtonStates = new Map();
+
+function applyActionButtonState(button, id, { unavailable, unavailableTitle }) {
+    const blocked = Boolean(unavailable());
+    button.disabled = blocked || pendingActions.has(id);
+    if (unavailableTitle) {
+        const hint = blocked ? unavailableTitle() : null;
+        if (hint) button.title = hint;
+        else button.removeAttribute("title");
+    }
+}
+
+/** Re-evaluate disabled state and tooltips for mounted action buttons after status updates. */
+export function syncActionButtons() {
+    for (const [id, spec] of actionButtonStates) {
+        const current = $(id);
+        if (current) applyActionButtonState(current, id, spec);
+    }
+}
+
 export function actionButton(
     id,
     label,
     work,
-    { className = "btn", unavailable = () => false } = {},
+    { className = "btn", unavailable = () => false, unavailableTitle = null } = {},
 ) {
-    const button = h(
-        "button",
-        { type: "button", id, class: className, disabled: unavailable() || pendingActions.has(id) },
-        label,
-    );
+    const spec = { unavailable, unavailableTitle };
+    actionButtonStates.set(id, spec);
+    const button = h("button", { type: "button", id, class: className }, label);
+    applyActionButtonState(button, id, spec);
     button.addEventListener("click", async () => {
         if (pendingActions.has(id) || unavailable()) return;
         // Live updates and locale changes can replace the button while the action is in flight.
@@ -274,7 +293,7 @@ export function actionButton(
         } finally {
             pendingActions.delete(id);
             const current = $(id);
-            if (current) current.disabled = unavailable();
+            if (current) applyActionButtonState(current, id, spec);
         }
     });
     return button;

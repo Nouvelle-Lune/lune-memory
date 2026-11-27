@@ -29,6 +29,12 @@ import { GLOBAL_SYSTEM } from "../../src/dreaming/global.ts";
 import { INSTRUCTION_CHECK_SYSTEM } from "../../src/dreaming/instruction-check.ts";
 import { runDreamingPass, type DreamOptions, type PassSummary } from "../../src/dreaming/index.ts";
 import { organizerSystem } from "../../src/dreaming/organizer.ts";
+import {
+    CONSOLIDATE_SYSTEM,
+    INDEX_WRITER_SYSTEM,
+    PLANNER_SYSTEM,
+    WIKI_WRITER_SYSTEM,
+} from "../../src/dreaming/synthesizer-prompts.ts";
 import { Store } from "../../src/store/db.ts";
 import { listItems, putSession } from "../../src/store/rows.ts";
 
@@ -40,7 +46,15 @@ export const FAUX_REF = `${FAUX_PROVIDER}/${FAUX_MODEL_ID}`;
 export const NOW = Date.parse("2030-01-15T12:00:00.000Z");
 export const HOUR = 3_600_000;
 
-export type Role = "analyzer" | "organizer" | "global" | "instruction";
+export type Role =
+    | "analyzer"
+    | "organizer"
+    | "global"
+    | "instruction"
+    | "planner"
+    | "consolidate"
+    | "wiki"
+    | "index";
 
 export interface ModelCall {
     role: Role;
@@ -106,7 +120,11 @@ export interface DreamEnv {
 
 function roleOf(system: string): Role {
     if (system === ANALYZER_SYSTEM) return "analyzer";
-    if (system === organizerSystem(false) || system === organizerSystem(true)) return "organizer";
+    if (system === organizerSystem()) return "organizer";
+    if (system === PLANNER_SYSTEM) return "planner";
+    if (system === CONSOLIDATE_SYSTEM) return "consolidate";
+    if (system === WIKI_WRITER_SYSTEM) return "wiki";
+    if (system === INDEX_WRITER_SYSTEM) return "index";
     if (system === GLOBAL_SYSTEM) return "global";
     if (system === INSTRUCTION_CHECK_SYSTEM) return "instruction";
     throw new Error(`Unknown prompt: ${system.slice(0, 60)}`);
@@ -160,6 +178,10 @@ export function createDreamEnv(
         organizer: 0,
         global: 0,
         instruction: 0,
+        planner: 0,
+        consolidate: 0,
+        wiki: 0,
+        index: 0,
     };
 
     t.after(() => {

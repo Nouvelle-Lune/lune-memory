@@ -15,6 +15,12 @@ export const DURABLE_KINDS: readonly ItemKind[] = [
     "preference",
 ];
 
+export type L2Kind = Extract<ItemKind, "index" | "wiki">;
+
+export function isL2Kind(kind: ItemKind): kind is L2Kind {
+    return kind === "index" || kind === "wiki";
+}
+
 /** File name of an item page, without `.md`. The id keeps names unique. */
 export function itemFileName(item: Pick<Item, "id" | "title">): string {
     return `${slugify(item.title)}-${safeSegment(item.id)}`;

@@ -67,6 +67,10 @@ const UI_FILES: Record<string, { file: string; type: string; vendor?: boolean }>
         file: "components/item-detail.js",
         type: "text/javascript; charset=utf-8",
     },
+    "/ui/components/synthesize.js": {
+        file: "components/synthesize.js",
+        type: "text/javascript; charset=utf-8",
+    },
     "/ui/graph/layout.js": { file: "graph/layout.js", type: "text/javascript; charset=utf-8" },
     "/ui/graph/canvas.js": { file: "graph/canvas.js", type: "text/javascript; charset=utf-8" },
     "/ui/views/settings.js": { file: "views/settings.js", type: "text/javascript; charset=utf-8" },

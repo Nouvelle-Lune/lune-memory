@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { text, type Store } from "../store/db.ts";
+import { getProject } from "../store/rows.ts";
 
 function readGit(cwd: string, args: string[]): string {
     try {
@@ -14,6 +16,23 @@ function readGit(cwd: string, args: string[]): string {
     } catch (error) {
         throw new Error(`Git ${args.join(" ")} failed in ${cwd}`, { cause: error });
     }
+}
+
+export function projectGitRoots(store: Store, projectId: string): string[] {
+    const project = getProject(store, projectId);
+    if (!project) return [];
+    const clones = store
+        .all(
+            "SELECT value FROM project_locators WHERE project_id = ? AND kind = 'git_common_dir' ORDER BY value",
+            projectId,
+        )
+        .map((row) => text(row, "value"));
+    const root = project.root;
+    if (!root) return clones;
+    // A path first seen as a linked worktree can later be reused by a different repository.
+    const commonDir = gitCommonDirectory(root);
+    if (clones.length && !clones.some((clone) => clone === commonDir)) return clones;
+    return [root, ...clones];
 }
 
 /** Read-only Git queries where a missing Git or repository must not stop an import. */

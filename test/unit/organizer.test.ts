@@ -4,12 +4,10 @@ import { describe, it } from "node:test";
 import type { Item, ItemKind } from "../../src/core/types.ts";
 import type { AnalyzerResult } from "../../src/dreaming/analyzer.ts";
 import {
-    INDEX_STOPGAP_LINE,
-    INDEX_STOPGAP_RULE,
     MAX_ITEMS,
-    needsIndexStopgap,
     ORGANIZER_SYSTEM,
     organizerSystem,
+    parseOrganizerReply,
     renderOrganizerInput,
     type OrganizerInput,
 } from "../../src/dreaming/organizer.ts";
@@ -37,103 +35,30 @@ function input(items: Item[], overrides: Partial<OrganizerInput> = {}): Organize
     };
 }
 
-const covered = { truncated: false };
-
-describe("needsIndexStopgap", () => {
-    it("is true for five active items with two durable ones and no index", () => {
-        assert.equal(needsIndexStopgap(activeSet(5), covered), true);
-    });
-
-    it("is false when the window is truncated", () => {
-        assert.equal(needsIndexStopgap(activeSet(5), { truncated: true }), false);
-    });
-
-    it("is false with fewer than five active items", () => {
-        assert.equal(needsIndexStopgap(activeSet(4), covered), false);
-    });
-
-    it("does not count retired or provisional items as active", () => {
-        const items = [
-            ...activeSet(4),
-            item("r", "decision", { status: "retired" }),
-            item("p", "note", { status: "provisional" }),
-        ];
-
-        assert.equal(needsIndexStopgap(items, covered), false);
-    });
-
-    it("is false when an active index exists", () => {
-        const items = [...activeSet(4), item("i", "index")];
-
-        assert.equal(needsIndexStopgap(items, covered), false);
-    });
-
-    it("is true when the only index is retired", () => {
-        const items = [...activeSet(5), item("i", "index", { status: "retired" })];
-
-        assert.equal(needsIndexStopgap(items, covered), true);
-    });
-
-    it("is false with fewer than two active durable items", () => {
-        const items = [
-            item("d", "decision"),
-            item("o1", "open_item"),
-            item("o2", "open_item"),
-            item("o3", "open_item"),
-            item("w", "working_state"),
-        ];
-
-        assert.equal(needsIndexStopgap(items, covered), false);
-    });
-});
-
 describe("organizerSystem", () => {
-    it("returns the base prompt unchanged without the stopgap", () => {
-        assert.equal(organizerSystem(false), ORGANIZER_SYSTEM);
+    it("returns the base prompt", () => {
+        assert.equal(organizerSystem(), ORGANIZER_SYSTEM);
     });
 
-    it("places rule 12 directly after rule 11 and before the closing instruction", () => {
-        const lines = organizerSystem(true).split("\n");
-
-        const rule11 = lines.findIndex((line) => line.startsWith("11. "));
-        assert.notEqual(rule11, -1);
-        assert.equal(lines[rule11 + 1], INDEX_STOPGAP_RULE);
-        assert.ok(INDEX_STOPGAP_RULE.startsWith("12. "));
-        const closing = lines.indexOf(
-            'When nothing needs to change, reply with an empty "ops" list.',
-        );
-        assert.ok(closing > rule11 + 1);
-        assert.equal(
-            lines
-                .slice(rule11 + 2, closing)
-                .join("")
-                .trim(),
-            "",
-        );
-    });
-
-    it("differs from the base prompt only by the added rule", () => {
-        const expected = ORGANIZER_SYSTEM.split("\n").length + 1;
-
-        assert.equal(organizerSystem(true).split("\n").length, expected);
-        assert.equal(
-            organizerSystem(true).replace(`\n${INDEX_STOPGAP_RULE}`, ""),
-            ORGANIZER_SYSTEM,
-        );
+    it("tells the Organizer nothing about creating a Project Index", () => {
+        assert.doesNotMatch(organizerSystem(), /no Project Index/u);
     });
 });
 
 describe("renderOrganizerInput", () => {
-    it("fences index and wiki bodies between body markers", () => {
+    it("lists active L2 titles in the read-only project map without their bodies", () => {
         const items = [
-            item("idx", "index", { body: "Index line one\nIndex line two" }),
-            item("wk", "wiki", { body: "Wiki text" }),
+            item("idx", "index", { title: "Project Index", body: "Index line one" }),
+            item("wk", "wiki", { title: "Storage wiki", body: "Wiki text" }),
         ];
 
         const text = renderOrganizerInput(input(items), "n");
 
-        assert.match(text, /\n<<<body\nIndex line one\nIndex line two\nbody>>>\n/u);
-        assert.match(text, /\n<<<body\nWiki text\nbody>>>/u);
+        assert.match(
+            text,
+            /# Project map \(read-only\)[^\n]*\n[^\n]*\n- Project Index\n- Storage wiki/u,
+        );
+        assert.doesNotMatch(text, /Index line one|Wiki text|<<<body/u);
     });
 
     it("does not fence the body of other kinds", () => {
@@ -145,16 +70,8 @@ describe("renderOrganizerInput", () => {
         assert.doesNotMatch(text, /<<<body/u);
     });
 
-    it("adds the stopgap line after the open branches when the project has no index", () => {
+    it("adds no missing-index line when a project with five items has no index", () => {
         const text = renderOrganizerInput(input(activeSet(5), { openBranches: ["main"] }), "n");
-
-        const lines = text.split("\n");
-        const branches = lines.findIndex((line) => line.startsWith("Open Git branches:"));
-        assert.equal(lines[branches + 1], INDEX_STOPGAP_LINE);
-    });
-
-    it("leaves out the stopgap line when an index exists", () => {
-        const text = renderOrganizerInput(input([...activeSet(5), item("i", "index")]), "n");
 
         assert.doesNotMatch(text, /no Project Index/u);
     });
@@ -209,5 +126,35 @@ describe("renderOrganizerInput", () => {
         const text = renderOrganizerInput(input([], { results }), "n");
 
         assert.match(text, /# Current items\nNone\./u);
+    });
+});
+
+describe("parseOrganizerReply L2 kinds", () => {
+    for (const kind of ["wiki", "index"]) {
+        it(`drops a create op of kind ${kind} with a warning`, () => {
+            const warnings: string[] = [];
+            const reply = {
+                ops: [{ op: "create", kind, title: "Page", body: "A page body.", evidence: [] }],
+            };
+
+            const actual = parseOrganizerReply(reply, [], warnings);
+
+            assert.deepEqual(actual.ops, []);
+            assert.deepEqual(warnings, [`op 1: cannot create kind ${kind}`]);
+        });
+    }
+
+    it("keeps a create op of a durable kind", () => {
+        const warnings: string[] = [];
+        const reply = {
+            ops: [
+                { op: "create", kind: "decision", title: "Use X", body: "We use X.", evidence: [] },
+            ],
+        };
+
+        const actual = parseOrganizerReply(reply, [], warnings);
+
+        assert.equal(actual.ops.length, 1);
+        assert.deepEqual(warnings, []);
     });
 });

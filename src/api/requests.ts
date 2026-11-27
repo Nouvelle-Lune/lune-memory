@@ -237,10 +237,13 @@ export function searchArguments(request: SearchRequest): SearchOptions & { cwd?:
 
 export function parseDream(body: Body): Omit<DreamRequest, "signal"> {
     const projectId = optString(body, "projectId");
+    const synthesize = optBool(body, "synthesize");
+    if (synthesize && !projectId?.trim()) throw new RequestError("synthesize requires a projectId");
     const sessions = optStringList(body, "sessions");
     return {
         trigger: "manual",
         force: optBool(body, "force") ?? false,
+        ...(synthesize !== undefined ? { synthesize } : {}),
         ...(projectId !== undefined ? { projectId } : {}),
         ...(sessions ? { sessions } : {}),
     };

@@ -16,10 +16,13 @@ import {
     startRun,
     type RunRow,
 } from "../store/rows.ts";
+import { liveEvents } from "./evidence.ts";
+import { coveredL3Ids, hasL2Evidence, itemLinkIds, l2Referencers, reachesItem } from "./l2.ts";
 import { regenerateProjection } from "./projection.ts";
+import { isL2Kind } from "./view-items.ts";
 
 /** Run kinds that change items and that a revert can undo. */
-const REVERTIBLE_KINDS = new Set(["project", "global", "branches", "note"]);
+const REVERTIBLE_KINDS = new Set(["project", "global", "synthesis", "branches", "note"]);
 
 export interface RevertOptions {
     /**
@@ -85,6 +88,17 @@ export function revertRun(
             "SELECT item_id, before FROM item_history WHERE run_id = ? ORDER BY id DESC",
             runId,
         );
+        const targets = new Set(history.map((row) => text(row, "item_id")));
+        const direct = l2Referencers(store, [...targets]);
+        const upstream = l2Referencers(
+            store,
+            direct.filter(({ kind }) => kind === "wiki").map(({ id }) => id),
+        );
+        const grounded = new Set(
+            [...direct, ...upstream]
+                .filter((page) => !targets.has(page.id) && hasL2Evidence(store, page))
+                .map(({ id }) => id),
+        );
         const revertId = startRun(store, {
             kind: "revert",
             projectId: run.projectId,
@@ -105,6 +119,13 @@ export function revertRun(
             touched.add(itemId);
             recordHistory(store, revertId, itemId, current, restored);
         }
+        for (const id of grounded) {
+            const page = getItem(store, id);
+            if (page && !hasL2Evidence(store, page)) {
+                throw new MemoryOperationError(`Revert would remove the evidence of L2 page ${id}`);
+            }
+        }
+        if (run.kind === "synthesis") checkSynthesisRestore(store, touched, runId);
         store.run("DELETE FROM item_keys WHERE run_id = ?", runId);
         store.run("UPDATE branches SET handled_run = NULL WHERE handled_run = ?", runId);
         let reprocessed = 0;
@@ -117,6 +138,51 @@ export function revertRun(
         return { runId, revertRun: revertId, items: touched.size, reprocessed };
     });
     return withViews(result, store, paths, options.generations, now);
+}
+
+function checkSynthesisRestore(store: Store, touched: ReadonlySet<string>, runId: number): void {
+    const find = (id: string) => getItem(store, id);
+    const forgottenItems = new Set(
+        store
+            .all(
+                `SELECT DISTINCT h.item_id FROM item_history h JOIN runs r ON r.id = h.run_id
+                WHERE r.kind = 'forget' AND h.run_id > ?`,
+                runId,
+            )
+            .map((row) => text(row, "item_id")),
+    );
+    const forgottenSessions = new Set(
+        store
+            .all(
+                `SELECT DISTINCT j.value AS label FROM runs r, json_each(r.sessions) j
+                WHERE r.kind = 'forget' AND r.id > ?`,
+                runId,
+            )
+            .map((row) => text(row, "label")),
+    );
+    for (const id of touched) {
+        const item = find(id);
+        if (!item || item.status === "retired") continue;
+        const linked = itemLinkIds(item);
+        if (
+            item.sources.some(
+                (source) =>
+                    source.kind === "event" &&
+                    forgottenSessions.has(`${source.harness}:${source.sessionId}`),
+            ) ||
+            (isL2Kind(item.kind) &&
+                [...linked, ...coveredL3Ids(item, find)].some((target) =>
+                    forgottenItems.has(target),
+                ))
+        ) {
+            throw new MemoryOperationError(
+                `Revert would restore forgotten evidence for item ${id}`,
+            );
+        }
+        if (isL2Kind(item.kind) && reachesItem(linked, id, find)) {
+            throw new MemoryOperationError(`Revert would create a link cycle at L2 page ${id}`);
+        }
+    }
 }
 
 /**
@@ -255,15 +321,12 @@ export function forgetSession(
             sessionId,
         );
         const ids = new Set([...cited, ...written].map((row) => text(row, "item_id")));
-        let updated = 0;
-        let retired = 0;
-        for (const id of ids) {
-            const before = getItem(store, id);
-            if (!before) continue;
-            const sources = before.sources.filter((source) => !citesSession(source, label));
-            const dropped = sources.length !== before.sources.length;
-            const orphan = sources.length === 0 && before.status !== "retired";
-            if (!dropped && !orphan) continue;
+        const updated = new Set<string>();
+        const retired = new Set<string>();
+        const lost = new Set<string>();
+        const changedWikis = new Set<string>();
+        const save = (before: Item, sources: SourceRef[], orphan: boolean): void => {
+            if (before.kind === "wiki") changedWikis.add(before.id);
             const after: Item = {
                 ...before,
                 sources,
@@ -272,9 +335,45 @@ export function forgetSession(
                 updatedAt: at,
             };
             putItem(store, after);
-            recordHistory(store, runId, id, before, after);
-            if (orphan) retired++;
-            else updated++;
+            recordHistory(store, runId, before.id, before, after);
+            if (orphan) {
+                updated.delete(before.id);
+                retired.add(before.id);
+                lost.add(before.id);
+            } else updated.add(before.id);
+        };
+        for (const id of ids) {
+            const before = getItem(store, id);
+            if (!before) continue;
+            const sources = before.sources.filter((source) => !citesSession(source, label));
+            const dropped = sources.length !== before.sources.length;
+            const l2 = isL2Kind(before.kind);
+            const orphan =
+                before.status !== "retired" &&
+                (sources.length === 0 ||
+                    (dropped &&
+                        (l2
+                            ? !hasL2Evidence(store, { ...before, sources })
+                            : before.status !== "provisional" &&
+                              !liveEvents(store, sources, undefined, before.kind).length)));
+            if (!dropped && !orphan) continue;
+            save(before, sources, orphan);
+            if (dropped && !l2 && !liveEvents(store, sources).length) lost.add(id);
+        }
+        // Remove direct links first. If that retires a wiki, the index loses its link too.
+        for (const id of lost) {
+            for (const before of l2Referencers(store, [id])) {
+                const sources = before.sources.filter(
+                    (source) => source.kind !== "item" || source.itemId !== id,
+                );
+                save(before, sources, !hasL2Evidence(store, { ...before, sources }));
+            }
+        }
+        // A legacy wiki can retain direct events after losing all its transitive coverage.
+        for (const index of l2Referencers(store, [...changedWikis])) {
+            if (index.kind === "index" && !hasL2Evidence(store, index)) {
+                save(index, index.sources, true);
+            }
         }
         store.run(
             `INSERT INTO source_files(path, harness, size, mtime, fingerprint, session_id, status, error, checked_at)
@@ -299,7 +398,7 @@ export function forgetSession(
         store.run("DELETE FROM sessions WHERE harness = ? AND id = ?", harness, sessionId);
         finishRun(store, runId, { status: "ok", warnings: [`forgot ${label}`] });
         return {
-            result: { harness, sessionId, runId, updated, retired },
+            result: { harness, sessionId, runId, updated: updated.size, retired: retired.size },
             transcript: session.transcriptPath,
         };
     });

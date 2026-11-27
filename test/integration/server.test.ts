@@ -577,3 +577,70 @@ describe("organizer window in the memory state", () => {
         assert.equal(response.body.organizerWindow["p-two"].total, 4);
     });
 });
+
+describe("POST /api/dream with synthesize", () => {
+    it("returns 400 when synthesize has no projectId", async () => {
+        const response = await daemon.api("POST", "/api/dream", { synthesize: true });
+
+        assert.equal(response.status, 400);
+        assert.match(response.body.error, /synthesize requires a projectId/u);
+    });
+
+    it("returns 400 when the projectId is blank", async () => {
+        const response = await daemon.api("POST", "/api/dream", {
+            synthesize: true,
+            projectId: " ",
+        });
+
+        assert.equal(response.status, 400);
+    });
+});
+
+describe("GET /api/memory/state synthesis", () => {
+    function addProject(id: string): void {
+        daemon.service.store.run(
+            "INSERT INTO projects(id, name, root, merged_into, created_at) VALUES (?, ?, NULL, NULL, ?)",
+            id,
+            id,
+            "2030-01-01T00:00:00.000Z",
+        );
+    }
+
+    it("has a synthesis snapshot for every live project", async () => {
+        addProject("p-one");
+        addProject("p-two");
+
+        const response = await daemon.api("GET", "/api/memory/state");
+
+        assert.equal(response.status, 200);
+        assert.deepEqual(Object.keys(response.body.synthesis).sort(), ["p-one", "p-two"]);
+        const snapshot = response.body.synthesis["p-one"];
+        assert.deepEqual(
+            {
+                lastRun: snapshot.lastRun,
+                watermark: snapshot.watermark,
+                hasIndex: snapshot.hasIndex,
+                wikiPages: snapshot.wikiPages,
+                trigger: snapshot.trigger,
+                cooldownUntil: snapshot.cooldownUntil,
+            },
+            {
+                lastRun: null,
+                watermark: null,
+                hasIndex: false,
+                wikiPages: 0,
+                trigger: null,
+                cooldownUntil: null,
+            },
+        );
+    });
+
+    it("limits the synthesis snapshot to the requested project", async () => {
+        addProject("p-one");
+        addProject("p-two");
+
+        const response = await daemon.api("GET", "/api/memory/state?project=p-two");
+
+        assert.deepEqual(Object.keys(response.body.synthesis), ["p-two"]);
+    });
+});

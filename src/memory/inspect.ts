@@ -16,16 +16,7 @@ import type {
     Trust,
 } from "../core/types.ts";
 import { errorMessage, firstSentence, nowIso } from "../core/util.ts";
-import { projectGitRoots } from "../dreaming/branches.ts";
-import { isPending, snapshotSession } from "../dreaming/eligibility.ts";
-import { ABANDONED_KINDS } from "../dreaming/evidence.ts";
-import { globalWork } from "../dreaming/global.ts";
-import {
-    instructionViews,
-    readSnapshots,
-    sharedInstructionFiles,
-} from "../dreaming/instructions.ts";
-import { checkedOutBranches } from "../projects/git.ts";
+import { checkedOutBranches, projectGitRoots } from "../projects/git.ts";
 import {
     flag,
     jsonOr,
@@ -59,13 +50,20 @@ import {
     resolveWikiLink,
     type ItemReferenceRelation,
 } from "./links.ts";
+import { ABANDONED_KINDS } from "./evidence.ts";
+import { GLOBAL_RETRY_SINCE, globalFailures, pendingGlobalWork } from "./global-work.ts";
+import { instructionViews, readSnapshots, sharedInstructionFiles } from "./instructions.ts";
 import {
     selectOrganizerWindow,
     type OrganizerWindowCoverage,
     type OrganizerWindowItem,
 } from "./organizer-window.ts";
 import { currentGeneration, projectionStale } from "./projection.ts";
+import { isPending, snapshotSession } from "./session-snapshot.ts";
+import { readSynthesisFacts, synthesisSnapshot, type SynthesisSnapshot } from "./synthesis.ts";
 import { itemViewPath, SHOWN_STATUSES } from "./view-items.ts";
+
+export type { SynthesisSnapshot } from "./synthesis.ts";
 
 const ABANDONED_KINDS_JSON = JSON.stringify(ABANDONED_KINDS);
 
@@ -172,6 +170,7 @@ export interface MemoryStateSnapshot {
     };
     branches: BranchSnapshot[];
     organizerWindow: Record<string, OrganizerWindowCoverage>;
+    synthesis: Record<string, SynthesisSnapshot>;
     instructions: InstructionsSnapshot;
     globalPass: {
         activeGlobals: number;
@@ -262,6 +261,7 @@ function hasReviewCandidates(store: Store, session: SessionRow): boolean {
          LEFT JOIN events e ON e.harness = s.harness AND e.session_id = s.session_id AND e.key = s.event_key
          WHERE s.harness = ? AND s.session_id = ? AND s.ref_kind = 'event'
              AND i.origin = 'dreaming' AND i.status = 'active'
+             AND i.kind NOT IN ('index', 'wiki')
              AND (e.key IS NULL OR e.memory_derived != 0 OR e.instruction_derived != 0 OR
                   (e.active = 0 AND i.kind NOT IN (SELECT value FROM json_each(?))))
          UNION ALL
@@ -538,19 +538,15 @@ function inspectGlobalPass(
          FROM items i JOIN projects p ON p.id = i.project_id
          WHERE p.merged_into IS NULL AND i.scope = 'project' AND i.kind = 'preference' AND i.status = 'active'`,
     );
-    const failures = store.get(
-        `SELECT COUNT(*) AS n FROM runs WHERE kind = 'global' AND status = 'failed' AND id > (
-             SELECT COALESCE(MAX(id), 0) FROM runs WHERE kind = 'global' AND status IN ('ok', 'reverted')
-         )`,
-    );
-    const retry = store.getMeta("dreaming_global_retry_since");
+    const failures = globalFailures(store);
+    const retry = store.getMeta(GLOBAL_RETRY_SINCE);
     const retrySinceRun = retry?.trim() ? Number(retry) : NaN;
     return {
         activeGlobals: Number(row?.globals ?? 0),
         generalCandidates: Number(row?.candidates ?? 0),
         exceptions: Number(row?.exceptions ?? 0),
-        pendingWork: globalWork(store, [], { maxAttempts: config.maxAttempts }).model,
-        failedStreak: Number(failures?.n ?? 0),
+        pendingWork: pendingGlobalWork(store, { maxAttempts: config.maxAttempts }),
+        failedStreak: failures.count,
         retrySinceRun: Number.isSafeInteger(retrySinceRun) ? retrySinceRun : null,
     };
 }
@@ -591,7 +587,7 @@ function inspectOrganizerWindow(
         `SELECT p.id AS project_id, i.id, i.kind, i.title, i.status, i.branch, i.updated_at
          FROM projects p
          LEFT JOIN items i ON i.project_id = p.id AND i.scope = 'project'
-             AND i.status IN (SELECT value FROM json_each(?))
+             AND i.status IN (SELECT value FROM json_each(?)) AND i.kind NOT IN ('index', 'wiki')
          WHERE p.merged_into IS NULL AND (? IS NULL OR p.id = ?)`,
         JSON.stringify(SHOWN_STATUSES),
         projectId,
@@ -636,6 +632,11 @@ export function inspectMemoryState(
         pipeline: inspectPipeline(store, projectId, config.dreaming, now),
         branches: inspectBranches(store, projectId, live),
         organizerWindow: inspectOrganizerWindow(store, projectId),
+        synthesis: Object.fromEntries(
+            (projectId === null ? listProjects(store).map(({ id }) => id) : [projectId]).map(
+                (id) => [id, synthesisSnapshot(readSynthesisFacts(store, id, { live }), now)],
+            ),
+        ),
         instructions: inspectInstructions(store, projectId, live),
         globalPass: inspectGlobalPass(store, config.dreaming),
         projection: inspectProjection(store, paths, live),

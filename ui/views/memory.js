@@ -5,6 +5,7 @@
 // - Right sidebar embedded Local Graph (1-hop / 2-hop) backed by GraphCanvas + d3-force
 
 import { renderItemDetail } from "../components/item-detail.js";
+import { synthesizeButton } from "../components/synthesize.js";
 import { api, errorText, queryString, quietly } from "../core/api.js";
 import {
     badge,
@@ -26,6 +27,7 @@ import {
     ITEM_TRUSTS,
     L2_KINDS,
     L3_KINDS,
+    layerOfKind,
     memoryTabForKind,
     navigateTo,
     state,
@@ -82,20 +84,34 @@ export function refreshMemoryTheme() {
 
 export function syncMemoryFromParams(params) {
     const m = state.memory;
+    const prevScope = m.scope;
+    const prevProjectId = m.projectId;
     const scope = params.get("scope");
     if (scope === "project" || scope === "global") m.scope = scope;
     const project = params.get("project");
     if (project) {
-        // A different project gets its own default tab from its layer counts.
-        if (project !== m.projectId) m.tabChosen = false;
         m.scope = "project";
         m.projectId = project;
     } else if (m.scope === "project" && !m.projectId) {
         m.projectId = defaultProjectId();
     }
+    const targetChanged = m.scope !== prevScope || m.projectId !== prevProjectId;
     const rawTab = params.get("tab");
     const tab = rawTab === "l3" ? "items" : rawTab;
+    if (targetChanged) {
+        cancelMemorySearchDebounce();
+        resetMemoryDetail();
+        m.l1Branch = "";
+        m.offset = 0;
+        m.kinds.clear();
+        if (!tab) {
+            // A different project or scope picks its own default tab from its layer counts.
+            m.tabChosen = false;
+            if (m.scope === "project" && m.tab === "l1") m.tab = "wiki";
+        }
+    }
     if (tab === "l1" || tab === "wiki" || tab === "items") {
+        if (m.tab !== tab && !targetChanged) resetMemoryDetail();
         m.tab = tab;
         m.tabChosen = true;
     }
@@ -124,7 +140,12 @@ function currentLayerCounts() {
 
 function showsL2EmptyState() {
     const m = state.memory;
-    return m.scope === "project" && m.tab === "wiki" && currentLayerCounts()?.l2 === 0;
+    return (
+        m.scope === "project" &&
+        m.tab === "wiki" &&
+        currentLayerCounts()?.l2 === 0 &&
+        m.items.length === 0
+    );
 }
 
 export async function loadLayerCounts() {
@@ -614,14 +635,20 @@ function renderL1Tab() {
 
 function renderMemoryListContent() {
     const m = state.memory;
-    if (m.loadingList && m.items.length === 0) return loading();
+    if ((m.loadingList || (m.tab === "wiki" && m.layers.loading)) && m.items.length === 0)
+        return loading();
     if (m.listError) return h("div", { class: "notice danger" }, errorText(m.listError));
     if (m.items.length === 0) return empty(t("noItems"));
     return h(
         "div",
         { class: "memory-items-scroll" },
-        m.items.map((item) =>
-            h(
+        m.items.map((item) => {
+            const directEvidence = item.liveEvidence ?? item.eventSources ?? 0;
+            const transitiveL2 =
+                layerOfKind(item.kind) === "L2" &&
+                directEvidence === 0 &&
+                (item.itemSources ?? 0) > 0;
+            return h(
                 "button",
                 {
                     type: "button",
@@ -631,7 +658,7 @@ function renderMemoryListContent() {
                 h(
                     "div",
                     { class: "memory-item-top" },
-                    m.tab === "items" && m.includeL2 ? layerBadge(item.kind) : null,
+                    layerBadge(item.kind),
                     kindBadge(item.kind),
                     item.status !== "active" ? itemStatusBadge(item.status) : null,
                     item.branch ? badge(item.branch, "outline") : null,
@@ -643,11 +670,15 @@ function renderMemoryListContent() {
                     "div",
                     { class: "memory-item-foot muted small" },
                     enumLabel("trust", item.trust),
-                    ` · ${t("evidenceShort", { n: count(item.liveEvidence ?? item.eventSources ?? 0) })}`,
+                    ` · ${
+                        transitiveL2
+                            ? t("coversShort", { n: count(item.itemSources) })
+                            : t("evidenceShort", { n: count(directEvidence) })
+                    }`,
                     ` · ${quantity("linksShort", (item.outgoingLinks ?? item.itemSources ?? 0) + (item.backlinks ?? 0))}`,
                 ),
-            ),
-        ),
+            );
+        }),
     );
 }
 
@@ -737,6 +768,7 @@ function renderItemListPane() {
             id: "memory-search",
             class: "input",
             placeholder: t("searchItems"),
+            "aria-label": t("searchItems"),
             value: m.q,
             oninput: (event) => {
                 if (event.isComposing) return;
@@ -754,6 +786,7 @@ function renderItemListPane() {
                       "select",
                       {
                           class: "input",
+                          "aria-label": t("kindFilter"),
                           onchange: (event) => {
                               m.kinds.clear();
                               if (event.target.value) m.kinds.add(event.target.value);
@@ -775,6 +808,7 @@ function renderItemListPane() {
                 "select",
                 {
                     class: "input",
+                    "aria-label": t("trustFilter"),
                     onchange: (event) => {
                         m.trust = event.target.value;
                         m.offset = 0;
@@ -794,6 +828,7 @@ function renderItemListPane() {
                 "select",
                 {
                     class: "input",
+                    "aria-label": t("sortItems"),
                     onchange: (event) => {
                         m.sort = event.target.value;
                         m.offset = 0;
@@ -926,6 +961,9 @@ function openL3({ kind, itemId } = {}) {
     const m = state.memory;
     m.tab = "items";
     m.tabChosen = true;
+    m.q = "";
+    m.trust = "";
+    m.branch = "";
     m.kinds = kind ? new Set([kind]) : new Set();
     m.includeL2 = false;
     m.offset = 0;
@@ -998,15 +1036,20 @@ function renderL2EmptyState() {
                   })
                 : t("l2EmptyNoItems"),
         ),
-        l3 > 0
+        m.projectId || l3 > 0
             ? h(
                   "div",
                   { class: "l2-empty-actions" },
-                  h(
-                      "button",
-                      { type: "button", class: "btn small primary", onclick: () => openL3() },
-                      t("l2EmptyBrowse", { n: count(l3) }),
-                  ),
+                  m.projectId
+                      ? synthesizeButton("memory-synthesize", m.projectId, "btn small primary")
+                      : null,
+                  l3 > 0
+                      ? h(
+                            "button",
+                            { type: "button", class: "btn small", onclick: () => openL3() },
+                            t("l2EmptyBrowse", { n: count(l3) }),
+                        )
+                      : null,
               )
             : null,
     );
@@ -1113,12 +1156,14 @@ export function renderMemoryView() {
         {
             id: "memory-scope",
             class: "input select",
+            "aria-label": t("scopeFilter"),
             onchange: (event) => {
                 m.scope = event.target.value;
                 cancelMemorySearchDebounce();
                 resetMemoryDetail();
                 m.offset = 0;
                 if (m.scope === "global" && m.tab === "wiki") m.tab = "items";
+                else if (m.scope === "project") m.tabChosen = false;
                 renderHost();
                 quietly(loadMemoryWorkspace());
             },
@@ -1162,7 +1207,7 @@ export function renderMemoryView() {
     const counts = currentLayerCounts();
     const tabs = h(
         "div",
-        { class: "segmented" },
+        { class: "segmented", role: "tablist", "aria-label": t("memory") },
         [
             ["l1", t("tabL1")],
             ...(m.scope === "project"
@@ -1181,6 +1226,8 @@ export function renderMemoryView() {
                 "button",
                 {
                     type: "button",
+                    role: "tab",
+                    "aria-selected": String(m.tab === tabId),
                     class: `seg-btn${m.tab === tabId ? " active" : ""}`,
                     onclick: () => {
                         if (m.tab === tabId) return;

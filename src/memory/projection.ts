@@ -24,8 +24,7 @@ import {
 } from "../core/paths.ts";
 import type { Item, ItemKind, Project, SessionRow, SourceRef } from "../core/types.ts";
 import { errorMessage, firstSentence, nowIso, safeSegment, writeFileAtomic } from "../core/util.ts";
-import { projectGitRoots } from "../dreaming/branches.ts";
-import { checkedOutBranches } from "../projects/git.ts";
+import { checkedOutBranches, projectGitRoots } from "../projects/git.ts";
 import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
 import { fullL1View, l1Entries, type FullL1View, type L1Result } from "./l1.ts";
@@ -161,7 +160,10 @@ function renderItemPage(ctx: ScopeContext, item: Item): string {
     if (item.status === "source-missing") {
         lines.push("The sources of this item are gone. Check it before you rely on it.", "");
     }
-    lines.push(rewriteWikiLinks(item.body.trim(), ctx.titles), "");
+    lines.push(
+        rewriteWikiLinks(item.body.trim(), ctx.titles, item.kind === "wiki" ? ctx.byId : undefined),
+        "",
+    );
     if (item.sources.length) {
         lines.push("## Sources", "", ...item.sources.map((source) => sourceLine(ctx, source)), "");
     }
@@ -226,9 +228,14 @@ function renderProjectIndex(
     const index = active.filter((item) => item.kind === "index");
     lines.push("## Overview", "");
     if (index.length) {
-        for (const item of index) lines.push(rewriteWikiLinks(item.body.trim(), ctx.titles), "");
+        for (const item of index)
+            lines.push(rewriteWikiLinks(item.body.trim(), ctx.titles, ctx.byId), "");
     } else {
-        lines.push("No Project Index yet. The list below is generated from the stored items.", "");
+        lines.push(
+            "No Project Index yet. The list below is generated from the stored items.",
+            `Run \`lune-memory dream --project ${project.id} --synthesize\` to write one.`,
+            "",
+        );
     }
 
     const state = active.filter((item) => item.kind === "working_state");

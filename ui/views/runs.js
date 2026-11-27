@@ -77,23 +77,26 @@ function runRow(run) {
     const revert = canRevert
         ? h("button", { type: "button", class: "btn small ghost" }, t("revert"))
         : null;
-    revert?.addEventListener("click", () =>
+    revert?.addEventListener("click", () => {
+        const allowReprocess = run.kind !== "synthesis";
         dialog({
             title: t("revertTitle", { run: run.id }),
             text: t("revertHint"),
             confirm: t("revertRun"),
             danger: true,
             formatError: actionError,
-            fields: () =>
-                h(
-                    "label",
-                    { class: "check" },
-                    h("input", { type: "checkbox", name: "reprocess", checked: true }),
-                    t("reprocess"),
-                ),
+            fields: allowReprocess
+                ? () =>
+                      h(
+                          "label",
+                          { class: "check" },
+                          h("input", { type: "checkbox", name: "reprocess", checked: true }),
+                          t("reprocess"),
+                      )
+                : null,
             submit: async (form) => {
                 const result = await api("POST", `/api/runs/${run.id}/revert`, {
-                    reprocess: form.elements.reprocess.checked,
+                    reprocess: allowReprocess ? Boolean(form.elements.reprocess?.checked) : false,
                 });
                 toast(
                     () =>
@@ -107,8 +110,8 @@ function runRow(run) {
                 if (state.runViewer.runId === run.id) quietly(loadRunChanges(run.id));
                 return true;
             },
-        }),
-    );
+        });
+    });
 
     const projectLabel = run.kind === "global" ? t("allProjects") : projectName(run.projectId);
     const warningsText = run.warnings?.length ? run.warnings.join(" · ") : "";

@@ -8,8 +8,14 @@ import {
     type SourceRef,
 } from "../core/types.ts";
 import { errorMessage, newId, nowIso } from "../core/util.ts";
+import {
+    GLOBAL_RETRY_SINCE,
+    lastGlobalRun,
+    pendingGlobalWork,
+    type GlobalWorkOptions,
+} from "../memory/global-work.ts";
 import { contentHash } from "../memory/notes.ts";
-import { num, type Store } from "../store/db.ts";
+import type { Store } from "../store/db.ts";
 import {
     finishRun,
     getItem,
@@ -173,40 +179,6 @@ function emptyCounts(): GlobalCounts {
     return { promoted: 0, updated: 0, merged: 0, retired: 0, exceptions: 0, rejected: 0, notes: 0 };
 }
 
-/**
- * Processing boundary of the global pass. A stale operation retains the earlier boundary so
- * item-based work is retried even when its project preference needs no content update.
- * Reverted runs count as completed to avoid repeating them without new input (§10).
- */
-const GLOBAL_RETRY_SINCE = "dreaming_global_retry_since";
-
-/** Id of the latest completed global run, or 0. */
-function completedGlobalRun(store: Store): number {
-    const row = store.get(
-        "SELECT MAX(id) AS id FROM runs WHERE kind = 'global' AND status IN ('ok', 'reverted')",
-    );
-    return row && row.id !== null ? num(row, "id") : 0;
-}
-
-function lastGlobalRun(store: Store): number {
-    const completed = completedGlobalRun(store);
-    const retry = store.getMeta(GLOBAL_RETRY_SINCE);
-    return retry === null ? completed : Math.min(completed, Number(retry));
-}
-
-/** Failed global runs since the latest completed one, and the id of the latest of them. */
-function globalFailures(store: Store): { count: number; lastRun: number } {
-    const row = store.get(
-        `SELECT COUNT(*) AS count, MAX(id) AS last FROM runs
-        WHERE kind = 'global' AND status = 'failed' AND id > ?`,
-        completedGlobalRun(store),
-    );
-    return {
-        count: row ? num(row, "count") : 0,
-        lastRun: row && row.last !== null ? num(row, "last") : 0,
-    };
-}
-
 /** General preference candidates of sessions outside a project. */
 function generalCandidates(results: readonly AnalyzerResult[]) {
     return results
@@ -230,16 +202,7 @@ function userStatements(result: AnalyzerResult): [string, SnapshotEvent][] {
     );
 }
 
-export interface GlobalWorkOptions {
-    /**
-     * Failed global passes in a row after which the pass waits for new input (§10). New input is
-     * a project preference that changed after the last failure, or new results. Without a value
-     * the pass never stops retrying.
-     */
-    maxAttempts?: number;
-    /** A manual pass ignores the stop point. */
-    force?: boolean;
-}
+export type { GlobalWorkOptions } from "../memory/global-work.ts";
 
 /**
  * Decide what a global pass must do, with no model call. It calls the model only when a project
@@ -253,20 +216,8 @@ export function globalWork(
     results: readonly AnalyzerResult[],
     options: GlobalWorkOptions = {},
 ): GlobalWork {
-    const failures = globalFailures(store);
-    const stalled =
-        !options.force &&
-        options.maxAttempts !== undefined &&
-        failures.count >= options.maxAttempts;
-    const changed = store.get(
-        `SELECT 1 AS hit FROM items i JOIN projects p ON p.id = i.project_id
-        WHERE i.scope = 'project' AND i.kind = 'preference' AND p.merged_into IS NULL
-        AND i.updated_run > ? LIMIT 1`,
-        stalled ? failures.lastRun : lastGlobalRun(store),
-    );
     const model =
-        !!changed ||
-        (!stalled && store.getMeta(GLOBAL_RETRY_SINCE) !== null) ||
+        pendingGlobalWork(store, options) ||
         generalCandidates(results).length > 0 ||
         (results.some((result) => userStatements(result).length > 0) && hasGlobals(store));
     return { model, commit: model || results.length > 0 };

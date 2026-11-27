@@ -55,7 +55,7 @@ function filler(count: number, from = 1000): OrganizerWindowItem[] {
 }
 
 describe("selectOrganizerWindow bucket order", () => {
-    it("lists working_state, then index and wiki (newest first), then closed-branch items, then open items, then related, then the rest", () => {
+    it("lists working_state, then closed-branch items, then open items, then related, then the rest, and leaves out index and wiki", () => {
         const items = [
             entry("rest", "decision", "Unrelated", { age: 0 }),
             entry("related", "decision", "Database schema", { age: 1 }),
@@ -72,15 +72,7 @@ describe("selectOrganizerWindow bucket order", () => {
             results: [result("main", [candidate("Database design")])],
         });
 
-        assert.deepEqual(ids(window.items), [
-            "state",
-            "index",
-            "wiki",
-            "closed",
-            "open",
-            "related",
-            "rest",
-        ]);
+        assert.deepEqual(ids(window.items), ["state", "closed", "open", "related", "rest"]);
     });
 
     it("keeps only active and provisional items of a closed branch in the closed bucket", () => {
@@ -250,7 +242,7 @@ describe("selectOrganizerWindow caps", () => {
         });
 
         assert.equal(new Set(ids(window.items)).size, window.items.length);
-        assert.equal(window.shown, 3);
+        assert.equal(window.shown, 2);
     });
 });
 

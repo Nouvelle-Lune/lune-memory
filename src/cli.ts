@@ -53,6 +53,7 @@ const BOOLEAN_FLAGS = new Set([
     "json",
     "all",
     "force",
+    "synthesize",
     "reprocess",
     "merged",
     "print",
@@ -119,7 +120,8 @@ Memory
          [--since time] [--until time] [--limit n] [--context n] [--cwd dir]
   location [--cwd dir]
   import [harness...]
-  dream [--force] [--project id|_unassigned] [harness:id...]
+  dream [--force] [--project id|_unassigned] [--synthesize] [harness:id...]
+                                     --synthesize requires a project id
   status
   runs [--limit n]
   sessions [--limit n] [--project id|_unassigned]
@@ -587,9 +589,14 @@ async function dreamCommand(ctx: Context): Promise<number> {
     // No --project means every project, and no label means every session. `_unassigned` means
     // the sessions outside any project.
     const project = ctx.args.value("project");
+    const synthesize = ctx.args.has("synthesize");
+    if (synthesize && (!project?.trim() || project === UNASSIGNED)) {
+        throw new UsageError("--synthesize requires --project <id>");
+    }
     const filters = {
         ...(project === undefined ? {} : { projectId: project === UNASSIGNED ? null : project }),
         ...(sessions.length ? { sessions } : {}),
+        ...(synthesize ? { synthesize: true } : {}),
     };
     const force = ctx.args.has("force");
     const result = await admin<PassSummary>(
@@ -610,6 +617,19 @@ async function dreamCommand(ctx: Context): Promise<number> {
             ctx.out(
                 `- ${project.projectId}: ${project.status} (run ${project.runId}) ${project.summary}`,
             );
+        }
+        for (const entry of result.synthesis) {
+            const run = entry.runId === null ? "" : `, run ${entry.runId}`;
+            const counts = entry.counts;
+            const detail = counts
+                ? `merged ${counts.merged}, wiki created ${counts.wikiCreated}, updated ${counts.wikiUpdated}, retired ${counts.wikiRetired}, index written ${counts.indexWritten ? "yes" : "no"}, rejected ${counts.rejected}`
+                : (entry.error ?? entry.summary);
+            const summary = counts && entry.summary ? `. ${entry.summary}` : "";
+            ctx.out(
+                `- ${entry.projectId}: synthesis ${entry.status} (${entry.trigger}${run}) ${detail}${summary}`,
+            );
+            for (const warning of entry.warnings)
+                ctx.err(`Warning: ${entry.projectId}: ${warning}`);
         }
         if (result.global) ctx.out(`- global: ${result.global.status} ${result.global.summary}`);
         for (const warning of result.warnings) ctx.err(`Warning: ${warning}`);
