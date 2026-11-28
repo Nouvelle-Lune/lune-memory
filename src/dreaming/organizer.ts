@@ -9,10 +9,10 @@ import {
 } from "../memory/organizer-window.ts";
 import { isL2Kind } from "../memory/view-items.ts";
 import {
-    asRecords,
     backgroundSource,
     eventHeader,
     itemLine,
+    replyRecords,
     type AnalyzerResult,
 } from "./analyzer.ts";
 import type { ClosedBranch } from "./branches.ts";
@@ -145,7 +145,7 @@ Operations:
 Rules:
 ${ORGANIZER_L3_ONLY_PATCH.rule1}
 2. Trust. Use "user" for what the user states or clearly accepts, "tool" for what tool output shows, and "inference" for conclusions and claims of the assistant. The backend lowers a trust that the evidence does not support. It rejects a preference whose evidence has no user statement or user answer.
-3. Scope and duplicates. Verify each candidate's kind, title and body against the cited events, reading a proposal with the user's response to it. Keep the action, timing, scope and conditions supported by the evidence. Revise the candidate to fit the evidence or omit it. Use a preference for a practice the user establishes for future work. Summarize completed one-time arrangements and retain a task-specific decision when its reason or outcome matters later. Update or merge equivalent items. Use a candidate's "updates" ID when changing that item.
+3. Scope and duplicates. Verify each candidate's kind, title and body against the cited events, reading a proposal with the user's response to it. Keep the action, timing, scope and conditions supported by the evidence. Revise the candidate to fit the evidence or omit it. Use a preference for a practice the user establishes for future work. A source establishes what happened. Create a durable item only when a future task benefits from remembering it, including a user requirement established once or the reason behind a decision. Leave completed run details and implementation inventories in the transcript. Put actionable temporary context in the branch working state. Use an empty ops array when there is nothing to change. Update or merge equivalent items. Use a candidate's "updates" ID when changing that item.
 4. Uncertainty. When results conflict and the evidence does not show which one is right, keep both views and say that the item is not verified. Do not pick a side.
 5. Working State. Use event order and verified outcomes to establish the current state. An event pending analysis may describe work from before an outcome already recorded. Keep the later verified outcome until the evidence shows a correction or subsequent change. When work is done, update the working_state item and retire the completed open_item items.
 6. Closed branches. A closed branch was merged or deleted. Move its durable content, such as decisions and lessons, into project items with "from". The backend retires its remaining working_state and open_item items after your changes.
@@ -389,8 +389,9 @@ export function parseOrganizerReply(
     results: AnalyzerResult[],
     warnings: string[],
 ): { summary: string; ops: OrganizerOp[] } {
+    const records = replyRecords(reply, "ops", warnings, true);
     const ops: OrganizerOp[] = [];
-    asRecords(reply.ops).forEach((raw, index) => {
+    records.forEach((raw, index) => {
         const where = `op ${index + 1}`;
         switch (raw.op) {
             case "create": {
@@ -475,6 +476,9 @@ export function parseOrganizerReply(
                 warnings.push(`${where}: unknown op ${String(raw.op)}`);
         }
     });
+    if (records.length && !ops.length) {
+        throw new Error("Model reply ops has no valid entries");
+    }
     return { summary: cleanBody(reply.summary, 1000), ops };
 }
 

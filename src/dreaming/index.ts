@@ -190,7 +190,19 @@ interface ProjectWork {
 }
 
 function needsOrganizer(work: ProjectWork): boolean {
-    return work.results.length > 0 || work.hasClosedItems;
+    return (
+        work.hasClosedItems ||
+        work.results.some(
+            (result) =>
+                result.candidates.length > 0 ||
+                result.noteReviews.length > 0 ||
+                result.conflicts.length > 0 ||
+                result.unsupported.length > 0 ||
+                result.snapshot.notes.length > 0 ||
+                result.snapshot.review.size > 0 ||
+                result.snapshot.reviewOverflow,
+        )
+    );
 }
 
 /** True when the project run calls the model, for the Organizer or for the instruction check. */

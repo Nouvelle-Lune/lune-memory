@@ -10,6 +10,7 @@ import {
     analyzerReply,
     createDreamEnv,
     createOp,
+    decisionCandidate,
     NOW,
     oversizedBody,
     runCount,
@@ -704,7 +705,7 @@ test("an update with only inherited user evidence cannot widen a preference", as
         events: [{ role: "user", text: "Keep answering in English here." }],
     });
     env.route({
-        analyzer: analyzerReply([]),
+        analyzer: analyzerReply([decisionCandidate("Keep answering in English")]),
         organizer: {
             summary: "widen from old sources",
             ops: [

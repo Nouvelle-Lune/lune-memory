@@ -44,8 +44,9 @@ pipeline state. Without a model, import and search work, but no Dreaming pass ru
   note in its index. If the preview omits any eligible entry, L1 also links to the complete list.
 - **Search every earlier session.** `transcript_search` finds events in all imported sessions
   with full-text search, with filters for project, harness, session and time.
-- **Keep notes during the work.** The agent writes notes, decisions and lessons with `note_write`.
-  The next Dreaming pass reviews them against the session evidence.
+- **Keep notes during the work.** Use `note_write` for a requirement, correction or decision
+  that should guide another session. Dreaming checks the note against the original evidence.
+  Routine work remains available through transcript search.
 - **Dream in the background.** After a session is idle for 6 hours, an Analyzer reads its new
   events and an Organizer updates the project memory. Every change cites its evidence and every
   pass can be reverted.
@@ -75,15 +76,20 @@ that each change rebuilds. Earlier generations stay for restore.
 
 ## Dreaming
 
-A pass has three steps:
+Dreaming uses the following stages when there is work for them.
 
 1. **Eligibility.** Sessions with unprocessed events that were idle for `idleHours` take part, up
-   to `maxSessionsPerPass`. On the first run, sessions older than `historyDays` go to L4 only.
+   to `maxSessionsPerPass`. When first discovered, a session older than `historyDays` goes to
+   L4 only. Later additions are eligible for analysis.
 2. **Analyzer.** One model call for each session extracts decisions, lessons, preferences, the
    working state and open items, each with the events that support it.
-3. **Organizer and global pass.** One model call for each project merges the results into the
-   project items and the wiki. A last call keeps the global preferences that apply in every
-   project.
+3. **Organizer and global pass.** The Organizer reconciles useful findings with project notes
+   and branch state. An explicitly empty analysis can finish without an Organizer call. The
+   global pass handles preferences that apply across projects.
+4. **Project Index and Wiki.** The synthesis pass can build a topic page when combining sources
+   from several sessions helps answer a project question. The index links the pages in reading
+   order. L1 can show the first links that fit alongside preferences and current work. A project
+   can have an index and no topic pages.
 
 The Analyzer and the Organizer also see the instruction files that every session of the project
 loads, such as `AGENTS.md`, `CLAUDE.md` and `~/.claude/CLAUDE.md`, and do not record what these

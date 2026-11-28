@@ -107,11 +107,16 @@ export async function loadSessionEvents() {
 }
 
 function sessionStateBadge(session) {
-    if (session.lastError && !session.processed) {
+    if (session.lastError) {
         return h(
             "span",
             { title: session.lastError },
-            badge(t("sessionFailed", { attempts: count(session.attempts) }), "danger"),
+            badge(
+                session.attempts
+                    ? t("sessionFailed", { attempts: count(session.attempts) })
+                    : t("status.failed"),
+                "danger",
+            ),
         );
     }
     return session.processed ? badge(t("done"), "success") : badge(t("waiting"), "neutral");
@@ -183,6 +188,7 @@ function sessionRow(session) {
                 { class: "cell-sub" },
                 h("code", { title: session.id }, shortId(session.id)),
                 session.branch ? [" · ", session.branch] : null,
+                session.initialArchiveOnly ? [" · ", t("initialArchiveOnly")] : null,
             ),
         ),
         h("td", {}, projectName(session.projectId)),
@@ -353,6 +359,7 @@ function renderEventStream() {
             session.branch ? badge(t("branchBadge", { name: session.branch }), "outline") : null,
             badge(t("revBadge", { n: count(session.revision) }), "outline"),
             badge(quantity("eventsCount", total), "outline"),
+            session.initialArchiveOnly ? badge(t("initialArchiveOnly"), "outline") : null,
         ),
         session.lastError ? h("div", { class: "notice danger" }, session.lastError) : null,
     );

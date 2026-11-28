@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 
 /** Schema version of `memory.db`. Increment it and add a step to `MIGRATIONS` for a change. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -263,15 +263,39 @@ CREATE TABLE instruction_files (
 );
 `;
 
+const INITIAL_ARCHIVE_ONLY_KEY_PREFIX = "initial_archive_only:";
+
+/** Record whether the first import applied the history limit; existing sessions remain unknown. */
+const SCHEMA_V5 = `
+ALTER TABLE sessions ADD COLUMN initial_archive_only INTEGER;
+INSERT OR IGNORE INTO meta(key, value)
+SELECT '${INITIAL_ARCHIVE_ONLY_KEY_PREFIX}' || source.harness || ':' || source.session_id, 'unknown'
+FROM source_files source
+WHERE source.status = 'ok' AND source.session_id IS NOT NULL
+    AND NOT EXISTS (
+        SELECT 1 FROM sessions s WHERE s.harness = source.harness AND s.id = source.session_id
+    )
+    AND (source.harness, source.session_id) NOT IN (
+        SELECT forgotten.harness, forgotten.session_id FROM source_files forgotten
+        WHERE forgotten.status = 'forgotten' AND forgotten.session_id IS NOT NULL
+    );
+`;
+
 const MIGRATIONS: Record<number, string> = {
     1: SCHEMA_V1,
     2: SCHEMA_V2,
     3: SCHEMA_V3,
     4: SCHEMA_V4,
+    5: SCHEMA_V5,
 };
 
 /** Steps of a migration that need more than SQL. Each runs after the SQL of its version. */
 const MIGRATION_STEPS: Record<number, (db: DatabaseSync) => void> = { 3: rekeyCodexSessions };
+
+/** Preserve the first-import fact while a session row is absent. */
+export function initialArchiveOnlyKey(harness: string, sessionId: string): string {
+    return `${INITIAL_ARCHIVE_ONLY_KEY_PREFIX}${harness}:${sessionId}`;
+}
 
 /**
  * Version 3 also changes the Codex record key from the first 8 hex characters of a SHA-256 to
@@ -289,10 +313,14 @@ function rekeyCodexSessions(db: DatabaseSync): void {
         "DELETE FROM source_files WHERE harness = 'codex' AND session_id = ? AND status != 'forgotten'",
     );
     const deleteSession = db.prepare("DELETE FROM sessions WHERE harness = 'codex' AND id = ?");
+    const rememberArchive = db.prepare(
+        "INSERT INTO meta(key, value) VALUES (?, 'unknown') ON CONFLICT(key) DO NOTHING",
+    );
     const deleted: string[] = [];
     for (const row of sessions.all()) {
         const { id, source_path: path } = row;
         if (typeof id !== "string" || typeof path !== "string" || !existsSync(path)) continue;
+        rememberArchive.run(initialArchiveOnlyKey("codex", id));
         deleteFiles.run(id);
         deleteSession.run(id);
         deleted.push(id);

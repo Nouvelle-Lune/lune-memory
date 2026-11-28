@@ -128,7 +128,7 @@ describe("L1 Project map presence and scope isolation", () => {
         assert.ok(!ownResult.text.includes("Other Secret Wiki"));
     });
 
-    it("renders Project map with only the first sentence when active index exists without wikis", () => {
+    it("keeps the root Project Index entry when the active index links no wiki page", () => {
         add({
             kind: "index",
             title: "Project Index",
@@ -143,7 +143,7 @@ describe("L1 Project map presence and scope isolation", () => {
         assert.equal(projectMapWikiLines(section).length, 0);
     });
 
-    it("renders Project map with wiki lines when active wikis exist without an index", () => {
+    it("omits Project map when active wikis exist but no active Project Index", () => {
         const wiki = add({
             id: "i-wiki-only",
             kind: "wiki",
@@ -152,12 +152,9 @@ describe("L1 Project map presence and scope isolation", () => {
         });
 
         const result = buildL1(store, paths, { projectId, branch: "main" });
-        const section = extractProjectMapSection(result.text);
-        const wikiLines = projectMapWikiLines(section);
 
-        assert.equal(wikiLines.length, 1);
-        assert.ok(wikiLines[0]!.includes("Storage Subsystem"));
-        assert.ok(wikiLines[0]!.includes(`wiki/${itemFileName(wiki)}.md`));
+        assert.ok(!result.text.includes("## Project map"));
+        assert.ok(!result.text.includes(wiki.title));
     });
 });
 
@@ -234,130 +231,111 @@ describe("L1 Project map placement and preview compatibility", () => {
     });
 });
 
-describe("L1 Project map wiki ranking and limit", () => {
-    it("ranks top 8 active wikis by covered active L3 count DESC then title ASC and uses relative paths", () => {
-        const activeL3 = Array.from({ length: 20 }, (_, i) =>
-            add({
-                id: `i-l3-${i}`,
-                kind: "fact",
-                title: `Fact ${i}`,
-                body: `Fact ${i}.`,
-            }),
+describe("L1 Project map wiki links", () => {
+    function wiki(title: string, overrides: Partial<Item> = {}): Item {
+        return add({ kind: "wiki", title, body: `${title} body.`, ...overrides });
+    }
+
+    function indexWithLinks(lines: string[]): Item {
+        return add({
+            id: "i-index",
+            kind: "index",
+            title: "Project Index",
+            body: ["Project overview sentence.", "", ...lines].join("\n"),
+        });
+    }
+
+    it("lists active wiki pages in the order of their links in the active Project Index", () => {
+        const facts = Array.from({ length: 5 }, (_, i) =>
+            add({ id: `i-f-${i}`, kind: "fact", title: `Fact ${i}`, body: `Fact ${i}.` }),
         );
-        const retiredL3 = add({
-            id: "i-l3-retired",
-            kind: "fact",
-            title: "Retired Fact",
-            body: "Retired.",
-            status: "retired",
-        });
+        const sources = (count: number) =>
+            facts.slice(0, count).map((item) => ({ kind: "item" as const, itemId: item.id }));
+        const alpha = wiki("Alpha Topic", { sources: sources(1) });
+        const zulu = wiki("Zulu Topic", { sources: sources(5) });
+        const beta = wiki("Beta Topic", { sources: sources(3) });
+        indexWithLinks([
+            `[[${alpha.title}]] covers the first area.`,
+            `[[${zulu.title}]] covers the largest area.`,
+            `[[${beta.title}]] covers the rest.`,
+            `Repeat: [[${alpha.title}]].`,
+        ]);
 
-        const sliceSources = (count: number) =>
-            activeL3.slice(0, count).map((item) => ({ kind: "item" as const, itemId: item.id }));
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+        const wikiLines = projectMapWikiLines(extractProjectMapSection(result.text));
 
-        // 10 active wikis with counts: 9, 5, 5, 4, 3, 2, 2, 1, 0, 0
-        const w9 = add({
-            id: "w-9",
-            kind: "wiki",
-            title: "Zulu Nine",
-            body: "9.",
-            sources: sliceSources(9),
-        });
-        const w5b = add({
-            id: "w-5b",
-            kind: "wiki",
-            title: "Bravo Five",
-            body: "5b.",
-            sources: sliceSources(5),
-        });
-        const w5a = add({
-            id: "w-5a",
-            kind: "wiki",
-            title: "Alpha Five",
-            body: "5a.",
-            sources: sliceSources(5),
-        });
-        const w4 = add({
-            id: "w-4",
-            kind: "wiki",
-            title: "Beta Four",
-            body: "4.",
-            sources: sliceSources(4),
-        });
-        const w3 = add({
-            id: "w-3",
-            kind: "wiki",
-            title: "Alpha Three",
-            body: "3.",
-            sources: [
-                ...sliceSources(3),
-                { kind: "item", itemId: retiredL3.id },
-                { kind: "item", itemId: w9.id },
-                { kind: "event", harness: "pi", sessionId: "s-1", eventKey: "e-1" },
-            ],
-        });
-        const w2b = add({
-            id: "w-2b",
-            kind: "wiki",
-            title: "Delta Two",
-            body: "2b.",
-            sources: sliceSources(2),
-        });
-        const w2a = add({
-            id: "w-2a",
-            kind: "wiki",
-            title: "Charlie Two",
-            body: "2a.",
-            sources: sliceSources(2),
-        });
-        const w1 = add({
-            id: "w-1",
-            kind: "wiki",
-            title: "Echo One",
-            body: "1.",
-            sources: sliceSources(1),
-        });
-        const w0a = add({ id: "w-0a", kind: "wiki", title: "Golf Zero", body: "0a." });
-        const w0b = add({ id: "w-0b", kind: "wiki", title: "Hotel Zero", body: "0b." });
+        const expected = [alpha, zulu, beta].map(
+            (item) => `- [${item.title}](<wiki/${itemFileName(item)}.md>)`,
+        );
+        assert.deepEqual(wikiLines, expected);
+    });
 
-        // High-coverage retired and provisional wikis must be excluded.
-        add({
-            id: "w-ret",
-            kind: "wiki",
-            title: "Retired Top",
-            body: "Retired.",
-            status: "retired",
-            sources: sliceSources(20),
+    it("links only active wiki pages and ignores links to other kinds", () => {
+        const active = wiki("Active Topic");
+        const retired = wiki("Retired Topic", { status: "retired" });
+        const provisional = wiki("Draft Topic", { status: "provisional" });
+        const missing = wiki("Missing Topic", { status: "source-missing" });
+        const decision = add({
+            id: "i-decision",
+            kind: "decision",
+            title: "Chosen Store",
+            body: "Store.",
         });
-        add({
-            id: "w-prov",
-            kind: "wiki",
-            title: "Provisional Top",
-            body: "Provisional.",
-            status: "provisional",
-            sources: sliceSources(15),
-        });
+        indexWithLinks([
+            `[[${retired.title}]]`,
+            `[[${provisional.title}]]`,
+            `[[${missing.title}]]`,
+            `[[${decision.title}]]`,
+            `[[${active.title}]]`,
+        ]);
 
         const result = buildL1(store, paths, { projectId, branch: "main" });
         const section = extractProjectMapSection(result.text);
         const wikiLines = projectMapWikiLines(section);
 
-        const expectedOrder = [w9, w5a, w5b, w4, w3, w2a, w2b, w1];
-        assert.equal(wikiLines.length, 8);
-        for (let i = 0; i < expectedOrder.length; i++) {
-            const wiki = expectedOrder[i]!;
-            const line = wikiLines[i]!;
-            assert.ok(line.includes(wiki.title), `line ${i} missing title ${wiki.title}: ${line}`);
-            assert.ok(
-                line.includes(`wiki/${itemFileName(wiki)}.md`),
-                `line ${i} missing relative path for ${wiki.id}: ${line}`,
-            );
-            assert.ok(!line.includes(paths.views), `line ${i} leaked absolute path: ${line}`);
+        assert.deepEqual(wikiLines, [`- [${active.title}](<wiki/${itemFileName(active)}.md>)`]);
+        for (const excluded of [retired.title, provisional.title, missing.title, decision.title]) {
+            assert.ok(!section.includes(excluded), `excluded link appeared: ${excluded}`);
         }
+    });
 
-        for (const excluded of [w0a.title, w0b.title, "Retired Top", "Provisional Top"]) {
-            assert.ok(!section.includes(excluded), `excluded wiki appeared: ${excluded}`);
-        }
+    it("ignores wiki links inside inline code, fenced blocks and indented code", () => {
+        const real = wiki("Real Topic");
+        const inline = wiki("Inline Topic");
+        const fenced = wiki("Fenced Topic");
+        const indented = wiki("Indented Topic");
+        indexWithLinks([
+            `Inline \`[[${inline.title}]]\` stays prose.`,
+            "```markdown",
+            `[[${fenced.title}]]`,
+            "```",
+            `    [[${indented.title}]]`,
+            `[[${real.title}]]`,
+        ]);
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+        const section = extractProjectMapSection(result.text);
+        const wikiLines = projectMapWikiLines(section);
+
+        assert.deepEqual(wikiLines, [`- [${real.title}](<wiki/${itemFileName(real)}.md>)`]);
+        assert.ok(!section.includes(inline.title));
+        assert.ok(!section.includes(fenced.title));
+        assert.ok(!section.includes(indented.title));
+    });
+
+    it("keeps the first eight linked wiki pages in index order", () => {
+        const wikis = Array.from({ length: 10 }, (_, i) => wiki(`Topic ${i}`));
+        indexWithLinks([...wikis].reverse().map((item) => `[[${item.title}]]`));
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+        const wikiLines = projectMapWikiLines(extractProjectMapSection(result.text));
+
+        const expected = wikis
+            .slice()
+            .reverse()
+            .slice(0, 8)
+            .map((item) => `- [${item.title}](<wiki/${itemFileName(item)}.md>)`);
+        assert.deepEqual(wikiLines, expected);
     });
 });
 
@@ -440,6 +418,12 @@ describe("L1 Project map startup link resolution", () => {
             title: "Anchor Topic",
             body: "Anchor topic body.",
         });
+        add({
+            id: "i-anchor-index",
+            kind: "index",
+            title: "Project Index",
+            body: `Project overview. [[${wiki.title}]]`,
+        });
         regenerateProjection(store, paths, { generations: 3 });
 
         const anchor = projectViewPaths(paths, projectId).index;
@@ -484,37 +468,28 @@ describe("L1 Project map startup link resolution", () => {
 });
 
 describe("L1 Project map section line and byte bounds", () => {
-    function seedRankedWikis(titles: string[]): Item[] {
-        const facts = Array.from({ length: titles.length }, (_, i) =>
+    function seedIndexWithWikis(titles: string[], summary: string): Item[] {
+        const wikis = titles.map((title, index) =>
             add({
-                id: `i-f-${i}`,
-                kind: "fact",
-                title: `F${i}`,
-                body: `F${i}.`,
-            }),
-        );
-        return titles.map((title, index) => {
-            const count = titles.length - index;
-            return add({
                 id: `i-w-${index}`,
                 kind: "wiki",
                 title,
                 body: `Body ${index}.`,
-                sources: facts
-                    .slice(0, count)
-                    .map((item) => ({ kind: "item" as const, itemId: item.id })),
-            });
+            }),
+        );
+        add({
+            id: "i-index",
+            kind: "index",
+            title: "Project Index",
+            body: [summary, "", ...wikis.map((item) => `[[${item.title}]]`)].join("\n"),
         });
+        return wikis;
     }
 
     it("caps ASCII wiki lines at 1536 UTF-8 bytes and 12 lines by dropping trailing lines whole", () => {
-        add({
-            kind: "index",
-            title: "Project Index",
-            body: "Index summary sentence for ASCII byte cap test.",
-        });
-        const wikis = seedRankedWikis(
+        const wikis = seedIndexWithWikis(
             Array.from({ length: 8 }, (_, i) => `Topic ${i} ${"x".repeat(220)}`),
+            "Index summary sentence for ASCII byte cap test.",
         );
 
         const result = buildL1(store, paths, { projectId, branch: "main" });
@@ -542,14 +517,10 @@ describe("L1 Project map section line and byte bounds", () => {
     });
 
     it("caps multibyte CJK wiki titles using UTF-8 bytes rather than character length", () => {
-        add({
-            kind: "index",
-            title: "Project Index",
-            body: "中文索引摘要句子。",
-        });
         // 80 Han chars = 240 UTF-8 bytes per title; 8 lines exceed 1536 UTF-8 bytes while staying under 1536 chars.
-        const wikis = seedRankedWikis(
+        const wikis = seedIndexWithWikis(
             Array.from({ length: 8 }, (_, i) => `主题${i}${"汉".repeat(80)}`),
+            "中文索引摘要句子。",
         );
 
         const result = buildL1(store, paths, { projectId, branch: "main" });
@@ -570,12 +541,10 @@ describe("L1 Project map section line and byte bounds", () => {
     });
 
     it("respects the 12-line limit even with a multi-line index body and 8 wikis", () => {
-        add({
-            kind: "index",
-            title: "Project Index",
-            body: "Line one\nline two\nline three.\n\nSecond paragraph.",
-        });
-        seedRankedWikis(Array.from({ length: 8 }, (_, i) => `Short Wiki ${i}`));
+        seedIndexWithWikis(
+            Array.from({ length: 8 }, (_, i) => `Short Wiki ${i}`),
+            "Line one\nline two\nline three.\n\nSecond paragraph.",
+        );
 
         const result = buildL1(store, paths, { projectId, branch: "main" });
         const section = extractProjectMapSection(result.text);
@@ -588,7 +557,7 @@ describe("L1 Project map section line and byte bounds", () => {
 });
 
 describe("L1 overall budget and drop priority with Project map", () => {
-    it("counts Project map against L1_MAX_BYTES and drops trailing memory items before Project map", () => {
+    it("drops the Project map before a memory entry that fits without it", () => {
         for (let i = 0; i < 4; i++) {
             add({
                 id: `i-pref-${i}`,
@@ -598,29 +567,41 @@ describe("L1 overall budget and drop priority with Project map", () => {
                 updatedAt: at(10 + i),
             });
         }
-        const padPrefix = "OldestPad";
         const pad = add({
             id: "i-pad",
             kind: "preference",
-            title: padPrefix,
+            title: "OldestPad",
             body: "Pad.",
             updatedAt: at(1),
         });
         const base = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
-        const targetGap = 150;
+        // Leave room for the notice that links an over-budget complete view, but less than the
+        // smallest Project map section.
+        const targetGap = 250;
         const extra = L1_MAX_BYTES - base.bytes - targetGap;
         assert.ok(extra > 0);
-        putItem(store, { ...pad, title: padPrefix + "b".repeat(extra) });
+        putItem(store, { ...pad, title: `OldestPad${"b".repeat(extra)}` });
 
-        const withoutL2 = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
-        assert.equal(withoutL2.overBudget, false);
-        assert.equal(withoutL2.bytes, L1_MAX_BYTES - targetGap);
+        const withoutMap = buildL1(
+            store,
+            paths,
+            { projectId, branch: "main" },
+            { sessionId: "s1" },
+        );
+        assert.equal(withoutMap.overBudget, false);
+        assert.equal(withoutMap.bytes, L1_MAX_BYTES - targetGap);
 
         add({
             id: "i-index",
             kind: "index",
             title: "Project Index",
-            body: `Project map summary ${"m".repeat(220)}.`,
+            body: [
+                `${"m".repeat(320)}.`,
+                "",
+                "[[Core Architecture]]",
+                "[[Storage Engine]]",
+                "[[Query Planner]]",
+            ].join("\n"),
         });
         add({
             id: "i-wiki",
@@ -628,25 +609,83 @@ describe("L1 overall budget and drop priority with Project map", () => {
             title: "Core Architecture",
             body: "Core architecture.",
         });
+        add({
+            id: "i-wiki-2",
+            kind: "wiki",
+            title: "Storage Engine",
+            body: "Storage engine.",
+        });
+        add({
+            id: "i-wiki-3",
+            kind: "wiki",
+            title: "Query Planner",
+            body: "Query planner.",
+        });
 
-        const withL2 = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+        const withMap = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
 
-        assert.equal(withL2.overBudget, true);
-        assert.ok(withL2.fullView, "expected fullView on overflow");
-        assert.ok(withL2.fullView.text.includes("## Project map"));
-        assert.ok(withL2.fullView.text.includes(padPrefix));
-        assert.ok(withL2.bytes <= L1_MAX_BYTES);
-        assert.ok(withL2.lines <= L1_MAX_LINES);
-        assert.ok(withL2.text.includes("## Project map"), "Project map must remain intact");
-        assert.ok(!withL2.text.includes(padPrefix), "trailing memory item must be dropped first");
+        assert.equal(withMap.overBudget, true);
+        assert.ok(withMap.fullView, "expected fullView on overflow");
+        assert.ok(withMap.fullView.text.includes("## Project map"));
+        assert.ok(!withMap.text.includes("## Project map"), "the optional map must yield first");
+        for (const title of ["Pref 3", "Pref 2", "Pref 1", "Pref 0", "OldestPad"]) {
+            assert.ok(withMap.text.includes(title), `injectable entry ${title} was dropped`);
+        }
+        // The root entry that resolves the relative map links stays present.
+        assert.ok(withMap.text.includes(projectViewPaths(paths, projectId).index));
+        assert.ok(withMap.bytes <= L1_MAX_BYTES);
+        assert.ok(withMap.lines <= L1_MAX_LINES);
     });
 
-    it("drops large memory items first while keeping Project map intact", () => {
+    it("drops the Project map when the map alone exceeds the remaining budget", () => {
+        add({
+            id: "i-keep",
+            kind: "preference",
+            title: "KeepRule",
+            body: "Keep this.",
+            updatedAt: at(10),
+        });
+        const short = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s" });
+        const targetGap = 250;
+        const sessionId = "s".repeat(L1_MAX_BYTES - targetGap - short.bytes + 1);
+
+        const withoutMap = buildL1(store, paths, { projectId, branch: "main" }, { sessionId });
+        assert.equal(withoutMap.overBudget, false);
+        assert.equal(withoutMap.bytes, L1_MAX_BYTES - targetGap);
+
+        const wikis = Array.from({ length: 8 }, (_, i) =>
+            add({
+                id: `i-w-${i}`,
+                kind: "wiki",
+                title: `Topic ${i} ${"t".repeat(60)}`,
+                body: `Topic ${i}.`,
+            }),
+        );
         add({
             id: "i-index",
             kind: "index",
             title: "Project Index",
-            body: "Summary sentence.",
+            body: [`${"w".repeat(320)}.`, "", ...wikis.map((item) => `[[${item.title}]]`)].join(
+                "\n",
+            ),
+        });
+
+        const result = buildL1(store, paths, { projectId, branch: "main" }, { sessionId });
+
+        assert.equal(result.overBudget, true);
+        assert.ok(result.text.includes("KeepRule"), "the injectable entry must stay");
+        assert.ok(!result.text.includes("## Project map"), "the optional map must yield first");
+        assert.ok(result.fullView?.text.includes("## Project map"));
+        assert.ok(result.bytes <= L1_MAX_BYTES);
+        assert.ok(result.lines <= L1_MAX_LINES);
+    });
+
+    it("drops an oversized memory entry and stays within the budget", () => {
+        add({
+            id: "i-index",
+            kind: "index",
+            title: "Project Index",
+            body: "Summary sentence. [[Important Topic]]",
         });
         add({
             id: "i-wiki",
@@ -674,47 +713,8 @@ describe("L1 overall budget and drop priority with Project map", () => {
         assert.equal(result.overBudget, true);
         assert.ok(result.bytes <= L1_MAX_BYTES);
         assert.ok(result.lines <= L1_MAX_LINES);
-        assert.ok(result.text.includes("## Project map"));
-        assert.ok(result.text.includes("Important Topic"));
-        assert.ok(result.text.includes("KeepRule"));
-        assert.ok(!result.text.includes("HugeRule"));
-    });
-
-    it("drops Project map after Memory items when header alone leaves insufficient budget", () => {
-        add({
-            id: "i-index",
-            kind: "index",
-            title: "Project Index",
-            body: `Detailed architecture summary ${"a".repeat(250)}.`,
-        });
-        for (let i = 0; i < 6; i++) {
-            add({
-                id: `i-wiki-${i}`,
-                kind: "wiki",
-                title: `Wiki Module ${i} ${"m".repeat(120)}`,
-                body: `Module ${i}.`,
-            });
-        }
-        add({
-            id: "i-pref",
-            kind: "preference",
-            title: "DropMePref",
-            body: "Pref.",
-        });
-
-        // Header guidance alone stays under 25 KiB (~24.6 KB), while adding Project map (~1.2 KB) exceeds 25 KiB.
-        const longSessionId = "s".repeat(24_100);
-        const result = buildL1(
-            store,
-            paths,
-            { projectId, branch: "main" },
-            { sessionId: longSessionId },
-        );
-
-        assert.equal(result.overBudget, true);
-        assert.ok(result.bytes <= L1_MAX_BYTES);
-        assert.ok(result.lines <= L1_MAX_LINES);
-        assert.ok(!result.text.includes("DropMePref"));
-        assert.ok(!result.text.includes("## Project map"));
+        assert.ok(result.text.includes("KeepRule"), "the small entry must stay");
+        assert.ok(!result.text.includes("HugeRule"), "the oversized entry must be dropped");
+        assert.ok(result.text.includes(projectViewPaths(paths, projectId).index));
     });
 });

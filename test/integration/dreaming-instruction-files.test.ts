@@ -108,7 +108,10 @@ function inputsOf(env: DreamEnv, role: "analyzer" | "organizer" | "global"): str
 test("the Analyzer and Organizer inputs show the shared instruction files indented under their path", async (t) => {
     const { env } = setup(t, { "CLAUDE.md": lines("# Rules", FIRST, "", SECOND) });
     addNewSession(env, "s1", "claude");
-    env.route({ analyzer: analyzerReply([]), organizer: { summary: "", ops: [] } });
+    env.route({
+        analyzer: analyzerReply([decisionCandidate("Use SQLite")]),
+        organizer: { summary: "", ops: [] },
+    });
 
     await env.pass();
 
@@ -137,7 +140,10 @@ test("pi and claude sessions share no file when the root holds AGENTS.md and CLA
     });
     addNewSession(env, "sp", "pi");
     addNewSession(env, "sc", "claude");
-    env.route({ analyzer: analyzerReply([]), organizer: { summary: "", ops: [] } });
+    env.route({
+        analyzer: analyzerReply([decisionCandidate("Use SQLite")]),
+        organizer: { summary: "", ops: [] },
+    });
 
     await env.pass();
 
@@ -150,7 +156,10 @@ test("pi and claude sessions share a CLAUDE.md that is the only file at the root
     const { env } = setup(t, { "CLAUDE.md": lines("Shared rule.") });
     addNewSession(env, "sp", "pi");
     addNewSession(env, "sc", "claude");
-    env.route({ analyzer: analyzerReply([]), organizer: { summary: "", ops: [] } });
+    env.route({
+        analyzer: analyzerReply([decisionCandidate("Use SQLite")]),
+        organizer: { summary: "", ops: [] },
+    });
 
     await env.pass();
 

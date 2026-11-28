@@ -32,7 +32,7 @@ const INTERNAL_ERROR = -32603;
 
 const INSTRUCTIONS = [
     "Lune Memory keeps the memory of earlier work across Pi, Claude Code and Codex sessions.",
-    "Use note_write to save a durable fact, decision or lesson.",
+    "Search original conversations with transcript_search. Use note_write when a requirement, decision or lesson will matter in a later session.",
     "The memory files are a read-only view. Use memory_location to find them.",
 ].join(" ");
 
@@ -184,8 +184,8 @@ export const MCP_TOOLS = [
         name: "note_write",
         title: "Write a memory note",
         description:
-            "Save a durable fact, decision, lesson or open item for later sessions. The note is saved as provisional. " +
-            "Write what holds and why, not a log of this session.",
+            "Record a user requirement, decision, reusable finding or open task while its scope and reasons are clear. " +
+            "The note is provisional until Dreaming reviews its evidence. Session history is already searchable.",
         inputSchema: {
             type: "object",
             properties: {

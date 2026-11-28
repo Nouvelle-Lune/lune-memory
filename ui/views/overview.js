@@ -93,11 +93,13 @@ export function renderOverview() {
         const result = await api("POST", "/api/import", {});
         toast(
             () =>
-                t("importDone", {
+                t(result.errors ? "importWithErrors" : "importDone", {
                     imported: count(result.imported),
                     unchanged: count(result.unchanged),
+                    skipped: count(result.skipped),
+                    errors: count(result.errors),
                 }),
-            "success",
+            result.errors ? "danger" : "success",
         );
         await reloadStatus();
     });

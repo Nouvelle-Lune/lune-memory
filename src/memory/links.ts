@@ -12,10 +12,12 @@ export interface ParsedWikiLink {
     end: number;
 }
 
-export interface ScopeLinkLookup {
-    byTitle: Map<string, Item>;
-    byTarget: Map<string, Item>;
-    byId: Map<string, Item>;
+export type LinkItem = Pick<Item, "id" | "title" | "kind" | "scope" | "status">;
+
+export interface ScopeLinkLookup<T extends LinkItem = Item> {
+    byTitle: Map<string, T>;
+    byTarget: Map<string, T>;
+    byId: Map<string, T>;
 }
 
 export function extractWikiLinks(body: string): ParsedWikiLink[] {
@@ -31,6 +33,51 @@ export function extractWikiLinks(body: string): ParsedWikiLink[] {
             end: start + raw.length,
         };
     });
+}
+
+function visibleWikiLinkContext(body: string): {
+    links: ParsedWikiLink[];
+    closingFence: string | null;
+} {
+    const state: { fence?: { character: string; length: number } } = {};
+    const prose = body
+        .split("\n")
+        .map((line) => {
+            const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+            if (state.fence) {
+                if (
+                    marker &&
+                    marker[1]![0] === state.fence.character &&
+                    marker[1]!.length >= state.fence.length &&
+                    /^\s*$/u.test(marker[2]!)
+                )
+                    state.fence = undefined;
+                return " ".repeat(line.length);
+            }
+            if (marker && (marker[1]![0] !== "`" || !marker[2]!.includes("`"))) {
+                state.fence = { character: marker[1]![0]!, length: marker[1]!.length };
+                return " ".repeat(line.length);
+            }
+            return /^(?: {4}|\t)/u.test(line) ? " ".repeat(line.length) : line;
+        })
+        .join("\n")
+        .replace(/(?<![`\\])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu, (span) => " ".repeat(span.length));
+    const links = extractWikiLinks(prose).filter((link) => {
+        const before = prose.slice(0, link.start).match(/\\+$/u)?.[0].length ?? 0;
+        return before % 2 === 0;
+    });
+    return {
+        links,
+        closingFence: state.fence ? state.fence.character.repeat(state.fence.length) : null,
+    };
+}
+
+export function extractVisibleWikiLinks(body: string): ParsedWikiLink[] {
+    return visibleWikiLinkContext(body).links;
+}
+
+export function closingWikiNavigationFence(body: string): string | null {
+    return visibleWikiLinkContext(body).closingFence;
 }
 
 export function wikiLinkLabels(body: string): string {
@@ -51,18 +98,18 @@ export function markdownLink(label: string, path: string): string {
     return `[${markdownTitle(label)}](<${target}>)`;
 }
 
-export function itemLinkTarget(item: Item): string {
+export function itemLinkTarget(item: LinkItem): string {
     const folder = itemFolder(item);
     return folder ? `${folder}/${itemFileName(item)}` : "index";
 }
 
-export function buildScopeLinkLookup(
-    items: readonly Item[],
+export function buildScopeLinkLookup<T extends LinkItem>(
+    items: readonly T[],
     options: { includeRetired?: boolean } = {},
-): ScopeLinkLookup {
-    const byTitle = new Map<string, Item>();
-    const byTarget = new Map<string, Item>();
-    const byId = new Map<string, Item>();
+): ScopeLinkLookup<T> {
+    const byTitle = new Map<string, T>();
+    const byTarget = new Map<string, T>();
+    const byId = new Map<string, T>();
     const shown = items.filter(isShown);
     const ordered = options.includeRetired
         ? [...shown, ...items.filter((item) => item.status === "retired")]
@@ -85,11 +132,11 @@ function normalizedTitle(title: string): string {
         .replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }
 
-export function resolveWikiLink(
+export function resolveWikiLink<T extends LinkItem>(
     target: string,
-    lookup: ScopeLinkLookup,
+    lookup: ScopeLinkLookup<T>,
     options: { nearTitles?: boolean } = {},
-): Item | null {
+): T | null {
     const trimmed = target.trim();
     const exact =
         lookup.byTitle.get(trimmed.toLowerCase()) ??
@@ -98,7 +145,7 @@ export function resolveWikiLink(
     if (exact || !options.nearTitles) return exact ?? null;
     const normalized = normalizedTitle(trimmed);
     if (!normalized) return null;
-    let found: Item | null = null;
+    let found: T | null = null;
     for (const [title, item] of lookup.byTitle) {
         if (normalizedTitle(title) !== normalized) continue;
         if (found && found.id !== item.id) return null;

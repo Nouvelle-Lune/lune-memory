@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { createMemoryEnv, createRepo, type MemoryEnv } from "../harness/memory.ts";
+import { jsonl, piHeader, piMessage, writeText } from "../harness/ingest.ts";
+import { createMemoryEnv, createRepo, seedSession, type MemoryEnv } from "../harness/memory.ts";
+
+const DAY = 24 * 60 * 60 * 1000;
 
 let env: MemoryEnv;
 
@@ -61,5 +65,34 @@ describe("service search scope and session listing", () => {
 
         assert.deepEqual(unassigned, ["loose"]);
         assert.deepEqual(all, ["in-project", "loose"]);
+    });
+
+    it("exposes the first-import fact of a session in the listing and with its events", () => {
+        const repo = createRepo(env.folder("history"));
+        const at = new Date(Date.now() - 100 * DAY).toISOString();
+        writeText(
+            join(env.piRoot, "history", "archived.jsonl"),
+            jsonl([
+                piHeader("archived", repo, at),
+                piMessage("a0", null, "user", "archived topic", at),
+            ]),
+        );
+        session("recent", repo);
+        seedSession(env.store, { id: "legacy", events: [{ text: "legacy topic" }] });
+        env.importNow();
+
+        const listed = env.service.sessions();
+        const actual = ["archived", "recent", "legacy"].map((id) => {
+            const summary = listed.find((entry) => entry.id === id);
+            assert.ok(summary, `missing session ${id} in the listing`);
+            const detail = env.service.sessionEvents("pi", id);
+            return [id, summary.initialArchiveOnly, detail.session.initialArchiveOnly];
+        });
+
+        assert.deepEqual(actual, [
+            ["archived", true, true],
+            ["recent", false, false],
+            ["legacy", null, null],
+        ]);
     });
 });

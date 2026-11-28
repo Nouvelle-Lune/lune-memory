@@ -68,7 +68,7 @@ each scheduled import, and `regenerate` writes them at once.
 | `dreaming.maxAttempts`        | `3`                    | Failed passes for one session revision or failed global passes in a row before Dreaming waits for a change, 1 to 100 |
 | `dreaming.concurrency`        | `3`                    | Analyzer calls at the same time, 1 to 16                                                                             |
 | `dreaming.scanMinutes`        | `10`                   | Minutes between scheduled scans, at least 1                                                                          |
-| `dreaming.historyDays`        | `30`                   | On the first run, older sessions go to L4 only                                                                       |
+| `dreaming.historyDays`        | `30`                   | On first import of each session, older history goes to L4 only                                                       |
 | `dreaming.maxRetries`         | `2`                    | Provider retries for one model call, 0 to 10                                                                         |
 
 A `~` at the start of a harness root expands to the home folder. A change to `importSeconds` or
@@ -337,7 +337,10 @@ A file that did not change is not imported again.
 
 ## Session summary (L1)
 
-L1 starts with links to the project index and Global Memory. It lists up to 10 active items,
+L1 starts with links to the project index and Global Memory. When an active Project Index
+exists, the project map shows its opening sentence and up to eight active wiki pages in the
+order they are linked in the index. The preview trims this map first when space is tight.
+L1 lists up to 10 active items,
 with global preferences first, then current-project preferences, then working states. Within
 each category, entries are sorted by `updated_at` from newest to oldest. L1 includes working
 states of branches checked out in live worktrees and project-wide working states when the
@@ -418,19 +421,26 @@ A session takes part in a pass when it has unprocessed events and no change for 
    and up to 80 other project titles to help it recognize duplicates. A user can state a
    preference or adopt a suggestion. The Analyzer is asked to cite both the suggestion and its
    acceptance and preserve their scope.
-3. Runs the Organizer for each project. It sees up to 300 items, the Analyzer results and the
-   shared instruction files, and returns item changes and wiki pages. The backend checks each
+3. Runs the Organizer for projects with findings or review work. An explicit empty result can
+   advance the session cursor without calling the Organizer. A malformed reply leaves the
+   affected input available to retry. The Organizer sees up to 300 items, the Analyzer results
+   and shared instruction files, and returns changes to notes and branch state. The backend checks each
    change and its evidence. When an instruction file changed, an
    [instruction check](#instruction-files) follows.
 4. Runs the global pass. It keeps up to 400 preferences that apply in every project.
-5. Writes a new Markdown generation when at least one project or the global pass committed.
+5. Runs project synthesis when due. The planner selects questions that benefit from several
+   sessions of evidence. The project can retain standalone notes without creating a wiki page.
+6. Writes a new Markdown generation after a project, global, or synthesis pass commits.
 
 Each project commits its changes in its own transaction, with its own run. The global pass
 commits after the projects, in a separate run. When one of them fails, the others stay
 committed and the pass ends `partial`. Each change records the run, so `revert <run>` restores
 the items of the run. A restored item stays in the project that it is in now, so a revert after
 a `split` does not move it back. A failed session gets another attempt in the next pass, up to
-`maxAttempts` for each revision.
+`maxAttempts` for each revision. Use `dream --force <harness>:<session-id>` to retry a stopped
+revision. The session list and event detail expose `initialArchiveOnly` for the first import:
+`true` when the history window sent it straight to L4, `false` when ordinary processing applied,
+and `null` for records predating this field. Later imports preserve that history.
 
 The import goes on during a pass. A pass commits an event as processed only when its hash is the
 hash that the model saw, so an event that changed during the pass stays unprocessed for the next

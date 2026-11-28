@@ -4,6 +4,7 @@ import { TRUST_RANK, type Item } from "../core/types.ts";
 import { errorMessage, firstSentence, mapLimit, newId, nowIso } from "../core/util.ts";
 import type { InstructionFile } from "../memory/instructions.ts";
 import { coveredL3Ids, itemLinkIds, MIN_L2_COVERED_ITEMS } from "../memory/l2.ts";
+import { closingWikiNavigationFence, extractVisibleWikiLinks } from "../memory/links.ts";
 import { titleTokens } from "../memory/organizer-window.ts";
 import {
     buildPageLinkLookup,
@@ -1060,9 +1061,12 @@ function completeIndexNavigation(
     const links = [...new Set([...draft.op.links, ...wikiIds])];
     const lookup = buildPageLinkLookup([...state.items.values()], state.aliases, links);
     const visible = new Set(
-        resolvePageLinks(draft.op.body, lookup, links).flatMap(({ targetItem }) =>
-            targetItem ? [targetItem.id] : [],
-        ),
+        resolvePageLinks(
+            draft.op.body,
+            lookup,
+            links,
+            extractVisibleWikiLinks(draft.op.body),
+        ).flatMap(({ targetItem }) => (targetItem ? [targetItem.id] : [])),
     );
     const additions: string[] = [];
     for (const id of wikiIds) {
@@ -1085,16 +1089,22 @@ function completeIndexNavigation(
         }
         additions.push(`- ${text}`);
     }
+    const navigation = additions.length ? `### Wiki pages\n\n${additions.join("\n")}` : "";
+    const fence = navigation ? closingWikiNavigationFence(draft.op.body) : null;
+    const body = navigation
+        ? `${draft.op.body}\n\n${fence ? `${fence}\n\n` : ""}${navigation}`
+        : draft.op.body;
+    const visibleIds = new Set(
+        resolvePageLinks(body, lookup, links, extractVisibleWikiLinks(body)).flatMap(
+            ({ targetItem }) => (targetItem ? [targetItem.id] : []),
+        ),
+    );
+    if (!wikiIds.every((id) => visibleIds.has(id)))
+        return { reason: "cannot append visible wiki navigation" };
     return {
         draft: {
             ...draft,
-            op: {
-                ...draft.op,
-                links,
-                body: additions.length
-                    ? `${draft.op.body}\n\n### Wiki pages\n\n${additions.join("\n")}`
-                    : draft.op.body,
-            },
+            op: { ...draft.op, links, body },
         },
     };
 }

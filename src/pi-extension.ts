@@ -29,7 +29,7 @@ const TOOL_LABELS: Record<McpToolName, string> = {
 
 const TOOL_SNIPPETS: Record<McpToolName, string> = {
     transcript_search: "Search the transcripts of earlier sessions.",
-    note_write: "Save a durable fact, decision or lesson to memory.",
+    note_write: "Record a requirement, decision or lesson that will matter in later work.",
     note_update: "Change a note that this session wrote.",
     note_retract: "Withdraw a note that this session wrote.",
     memory_location: "Show where the memory files are.",

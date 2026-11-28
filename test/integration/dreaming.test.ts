@@ -4,7 +4,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { DreamingBusyError, takeDreamLock, type DreamEvent } from "../../src/dreaming/index.ts";
-import { getSession, listRuns } from "../../src/store/rows.ts";
+import { transcriptSearch } from "../../src/memory/search.ts";
+import { getItem, getSession, listRuns } from "../../src/store/rows.ts";
 import {
     analyzerReply,
     count,
@@ -191,6 +192,187 @@ test("invalid JSON from the Analyzer fails that session and commits nothing for 
     // A failed pass regenerates no projection.
     assert.equal(summary.projection, null);
     assert.equal(existsSync(env.paths.views), false);
+});
+
+test("an Analyzer reply without an explicit candidates array fails the session and keeps its cursor", async (t) => {
+    const env = createDreamEnv(t);
+    seedDecision(env);
+    env.route({
+        analyzer: { summary: "Read the session.", noteReviews: [], conflicts: [], unsupported: [] },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "failed");
+    assert.deepEqual(summary.failedSessions, ["claude:s1"]);
+    assert.equal(dreamingItems(env, "p1").length, 0);
+    assert.equal(runCount(env, "project", "failed"), 1);
+    const session = getSession(env.store, "claude", "s1");
+    assert.equal(session?.processedRevision, null);
+    assert.equal(session?.attempts, 1);
+    assert.match(session?.lastError ?? "", /Analyzer: .*candidates/u);
+    assert.equal(
+        count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+        0,
+    );
+    // The raw transcript stays searchable even though the analysis failed.
+    const hits = transcriptSearch(env.store, { query: "SQLite" }).hits;
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0]?.sessionId, "s1");
+    assert.match(hits[0]?.excerpt ?? "", /SQLite/u);
+});
+
+test("an Analyzer reply whose candidates is not an array fails the session", async (t) => {
+    const env = createDreamEnv(t);
+    seedDecision(env);
+    env.route({ analyzer: { summary: "Read the session.", candidates: { decision: true } } });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "failed");
+    assert.deepEqual(summary.failedSessions, ["claude:s1"]);
+    assert.equal(dreamingItems(env, "p1").length, 0);
+    assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, null);
+    assert.equal(
+        count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+        0,
+    );
+    assert.equal(transcriptSearch(env.store, { query: "SQLite" }).hits.length, 1);
+});
+
+test("an Analyzer reply whose candidates are all invalid fails the session and keeps its cursor", async (t) => {
+    const env = createDreamEnv(t);
+    seedDecision(env);
+    env.route({
+        analyzer: analyzerReply([{ ...decisionCandidate(TITLE), kind: "mystery" }]),
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "failed");
+    assert.deepEqual(summary.failedSessions, ["claude:s1"]);
+    const session = getSession(env.store, "claude", "s1");
+    assert.match(session?.lastError ?? "", /candidates has no valid entries/u);
+    assert.equal(session?.processedRevision, null);
+    assert.equal(session?.attempts, 1);
+    assert.equal(
+        count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+        0,
+    );
+    assert.equal(dreamingItems(env, "p1").length, 0);
+    assert.equal(transcriptSearch(env.store, { query: "SQLite" }).hits.length, 1);
+});
+
+test("an explicit empty Analyzer result commits the cursor without calling the Organizer", async (t) => {
+    const env = createDreamEnv(t);
+    seedDecision(env);
+    // No organizer handler: the pass must not call the Organizer for empty results.
+    env.route({
+        analyzer: {
+            summary: "The session only repeated known context.",
+            candidates: [],
+            noteReviews: [],
+            conflicts: [],
+            unsupported: [],
+        },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "ok");
+    assert.equal(summary.called, true);
+    assert.deepEqual(env.calledRoles(), ["analyzer"]);
+    assert.equal(summary.projects.length, 1);
+    assert.equal(summary.projects[0]?.status, "ok");
+    assert.equal(summary.projects[0]?.counts?.created, 0);
+    assert.equal(dreamingItems(env, "p1").length, 0);
+    assert.equal(runCount(env, "project", "ok"), 1);
+    assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, 1);
+    assert.equal(count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NULL"), 0);
+    // The analyzed text remains available to L4 search.
+    assert.equal(transcriptSearch(env.store, { query: "SQLite" }).hits.length, 1);
+});
+
+test("a pending note review still calls the Organizer", async (t) => {
+    const env = createDreamEnv(t);
+    seedDecision(env);
+    env.addItem({
+        id: "n1",
+        kind: "note",
+        title: "Cache clears at startup",
+        body: "The cache is cleared at startup.",
+        projectId: "p1",
+        status: "provisional",
+        origin: "agent_note",
+        trust: "inference",
+        writerHarness: "claude",
+        writerSession: "s1",
+    });
+    env.route({
+        analyzer: {
+            summary: "Reviewed the pending note.",
+            candidates: [],
+            noteReviews: [
+                {
+                    noteId: "n1",
+                    action: "keep",
+                    title: null,
+                    body: null,
+                    evidence: ["e1"],
+                    reason: "Supported by the session.",
+                },
+            ],
+            conflicts: [],
+        },
+        organizer: { summary: "Nothing to organize.", ops: [] },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "ok");
+    assert.deepEqual(env.calledRoles(), ["analyzer", "organizer"]);
+    assert.equal(getItem(env.store, "n1")?.status, "active");
+    assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, 1);
+});
+
+test("an Organizer reply without an explicit ops array fails the project and keeps the cursor", async (t) => {
+    const env = createDreamEnv(t);
+    seedDecision(env);
+    env.route({
+        analyzer: analyzerReply([decisionCandidate(TITLE)]),
+        organizer: { summary: "Nothing to change." },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "failed");
+    assert.equal(summary.projects[0]?.status, "failed");
+    assert.match(summary.projects[0]?.error ?? "", /Organizer: .*ops/u);
+    assert.equal(dreamingItems(env, "p1").length, 0);
+    assert.equal(runCount(env, "project", "failed"), 1);
+    assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, null);
+    assert.equal(
+        count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+        0,
+    );
+    assert.equal(transcriptSearch(env.store, { query: "SQLite" }).hits.length, 1);
+});
+
+test("keeps a valid Organizer op when a sibling op is invalid", async (t) => {
+    const env = createDreamEnv(t);
+    seedDecision(env);
+    env.route({
+        analyzer: analyzerReply([decisionCandidate(TITLE)]),
+        organizer: { summary: "Mixed.", ops: [{ op: "explode" }, createOp(TITLE, ["s1.c1"])] },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.projects[0]?.status, "ok");
+    assert.equal(summary.projects[0]?.counts?.created, 1);
+    assert.match((summary.projects[0]?.warnings ?? []).join("\n"), /unknown op explode/u);
+    assert.equal(dreamingItems(env, "p1").length, 1);
+    assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, 1);
 });
 
 test("a failing session does not block the other sessions of its project", async (t) => {

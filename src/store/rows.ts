@@ -71,6 +71,7 @@ export function sessionOwnershipKey(session: Pick<SessionRow, "harness" | "id">)
 }
 
 export function sessionFromRow(row: Row): SessionRow {
+    const initialArchiveOnly = numOrNull(row, "initial_archive_only");
     return {
         harness: text(row, "harness") as Harness,
         id: text(row, "id"),
@@ -93,6 +94,7 @@ export function sessionFromRow(row: Row): SessionRow {
         attempts: num(row, "attempts"),
         attemptRevision: numOrNull(row, "attempt_revision"),
         processedRevision: numOrNull(row, "processed_revision"),
+        initialArchiveOnly: initialArchiveOnly === null ? null : initialArchiveOnly !== 0,
         reviewRevision: numOrNull(row, "review_revision"),
         warnings: jsonOr<string[]>(row, "warnings", []),
         filtered: jsonOr<Record<string, number>>(row, "filtered", {}),
@@ -110,8 +112,8 @@ export function putSession(store: Store, s: SessionRow): void {
         `INSERT INTO sessions (harness, id, source_path, source_size, source_mtime, fingerprint,
             revision, cwd, branch, project_id, title, started_at, updated_at, changed_at,
             imported_at, transcript_path, status, last_error, attempts, attempt_revision,
-            processed_revision, warnings, filtered, redactions)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            processed_revision, initial_archive_only, warnings, filtered, redactions)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(harness, id) DO UPDATE SET
             source_path = excluded.source_path, source_size = excluded.source_size,
             source_mtime = excluded.source_mtime, fingerprint = excluded.fingerprint,
@@ -145,6 +147,7 @@ export function putSession(store: Store, s: SessionRow): void {
         s.attempts,
         s.attemptRevision,
         s.processedRevision,
+        s.initialArchiveOnly == null ? null : bit(s.initialArchiveOnly),
         JSON.stringify(s.warnings),
         JSON.stringify(s.filtered),
         s.redactions,

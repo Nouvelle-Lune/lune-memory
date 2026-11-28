@@ -276,6 +276,7 @@ export function seedSession(
         attempts: 0,
         attemptRevision: null,
         processedRevision: input.processed ? 1 : null,
+        initialArchiveOnly: null,
         warnings: [],
         filtered: {},
         redactions: 0,

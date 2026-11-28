@@ -8,7 +8,7 @@ import type { MemoryPaths } from "../core/paths.ts";
 import { HARNESSES, type EventRole, type Harness, type SessionRow } from "../core/types.ts";
 import { errorMessage, nowIso, sha256 } from "../core/util.ts";
 import type { ProjectResolver } from "../projects/resolver.ts";
-import { bit, text, textOrNull, type Store } from "../store/db.ts";
+import { bit, initialArchiveOnlyKey, text, textOrNull, type Store } from "../store/db.ts";
 import { getSession, liveProjectId, putSession } from "../store/rows.ts";
 import { safeErrorText, storedContent } from "./redact.ts";
 import { removeTranscript, writeSessionTranscript } from "./transcripts.ts";
@@ -428,12 +428,27 @@ export class Importer {
             attempts: existing?.attempts ?? 0,
             attemptRevision: existing?.attemptRevision ?? null,
             processedRevision,
+            initialArchiveOnly: existing ? existing.initialArchiveOnly : markProcessed,
             warnings: evidence.warnings.slice(0, 100),
             filtered: evidence.filtered,
             redactions,
         };
 
         this.store.tx(() => {
+            const archiveKey = initialArchiveOnlyKey(session.harness, session.id);
+            // Retention can remove the session after the earlier read and before this transaction.
+            const current = this.store.get(
+                "SELECT 1 AS n FROM sessions WHERE harness = ? AND id = ?",
+                session.harness,
+                session.id,
+            );
+            const remembered = current ? null : this.store.getMeta(archiveKey);
+            if (remembered !== null) {
+                if (remembered === "unknown") session.initialArchiveOnly = null;
+                else if (remembered === "1") session.initialArchiveOnly = true;
+                else if (remembered === "0") session.initialArchiveOnly = false;
+                else throw new Error("Invalid first-import archive fact");
+            }
             const previous = changed && existing ? this.eventKeys(session) : [];
             putSession(this.store, session);
             for (const event of events) {
@@ -497,6 +512,7 @@ export class Importer {
                 );
             }
             this.recordFile(ref, fileHash, session.id, "ok", null);
+            if (remembered !== null) this.store.run("DELETE FROM meta WHERE key = ?", archiveKey);
         });
 
         try {
@@ -600,11 +616,20 @@ export class Importer {
             cutoff,
         );
         for (const row of rows) {
-            this.store.run(
-                "DELETE FROM sessions WHERE harness = ? AND id = ?",
-                text(row, "harness"),
-                text(row, "id"),
-            );
+            const harness = text(row, "harness") as Harness;
+            const id = text(row, "id");
+            this.store.tx(() => {
+                const session = getSession(this.store, harness, id);
+                if (!session) return;
+                const value =
+                    session.initialArchiveOnly === null
+                        ? "unknown"
+                        : session.initialArchiveOnly
+                          ? "1"
+                          : "0";
+                this.store.setMeta(initialArchiveOnlyKey(harness, id), value);
+                this.store.run("DELETE FROM sessions WHERE harness = ? AND id = ?", harness, id);
+            });
             const transcript = textOrNull(row, "transcript_path");
             if (transcript) removeTranscript(transcript);
         }

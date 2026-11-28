@@ -137,6 +137,11 @@ function dropV4Schema(raw: DatabaseSync): void {
     raw.exec("DROP TABLE instruction_files");
 }
 
+/** Remove what version 5 adds: the first-import fact of a session. */
+function dropV5Schema(raw: DatabaseSync): void {
+    raw.exec("ALTER TABLE sessions DROP COLUMN initial_archive_only");
+}
+
 describe("schema v2 migration", () => {
     let dir: string;
     beforeEach(() => {
@@ -144,7 +149,7 @@ describe("schema v2 migration", () => {
     });
     afterEach(() => removeDir(dir));
 
-    /** Make a database in the shape of version 1: no columns that versions 2 to 4 add. */
+    /** Make a database in the shape of version 1: no columns that versions 2 to 5 add. */
     function makeV1(path: string): void {
         const first = Store.open(path);
         first.run(
@@ -162,6 +167,7 @@ describe("schema v2 migration", () => {
         raw.exec("ALTER TABLE events DROP COLUMN reset_revision");
         raw.exec("ALTER TABLE sessions DROP COLUMN review_revision");
         dropV4Schema(raw);
+        dropV5Schema(raw);
         raw.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
         raw.close();
     }
@@ -232,7 +238,7 @@ describe("schema v3 migration", () => {
         untrusted, active, hash, processed_hash, processed_chars)
         VALUES (?, ?, ?, 0, 'user', ?, 0, 0, 1, 'h', 'h', ?)`;
 
-    /** Make a version 1 database: seed it at the current schema, then drop what versions 2 to 4 add. */
+    /** Make a version 1 database: seed it at the current schema, then drop what versions 2 to 5 add. */
     function makeV1(path: string, seed: (store: Store) => void): void {
         const first = Store.open(path);
         seed(first);
@@ -242,6 +248,7 @@ describe("schema v3 migration", () => {
         raw.exec("ALTER TABLE events DROP COLUMN reset_revision");
         raw.exec("ALTER TABLE sessions DROP COLUMN review_revision");
         dropV4Schema(raw);
+        dropV5Schema(raw);
         raw.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
         raw.close();
     }
@@ -514,6 +521,7 @@ describe("schema v4 migration", () => {
         first.close();
         const raw = new DatabaseSync(path);
         dropV4Schema(raw);
+        dropV5Schema(raw);
         raw.exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'");
         raw.close();
     }

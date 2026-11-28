@@ -205,7 +205,7 @@ test("an existing item source that changes during the Analyzer rejects the opera
                 );
                 env.store.run("UPDATE sessions SET revision = 2 WHERE id = 'old'");
             }
-            return analyzerReply([]);
+            return analyzerReply([decisionCandidate("Use SQLite")]);
         },
         organizer: (_user, index) => ({
             summary: "wiki",
@@ -246,7 +246,7 @@ test("an absent item source that returns with new text before the commit rejects
     });
     env.addSession({ id: "s1", projectId: "p1", events: [{ text: "Hello from s1." }] });
     env.route({
-        analyzer: analyzerReply([]),
+        analyzer: analyzerReply([decisionCandidate("Use SQLite")]),
         organizer: () => {
             // The vanished source comes back under the same key with other text.
             env.store.run(
@@ -265,6 +265,7 @@ test("an absent item source that returns with new text before the commit rejects
     const summary = await env.pass({ force: true, sessions: ["claude:s1"] });
 
     assert.equal(summary.projects[0]?.counts?.created ?? 0, 0);
+    assert.match(summary.projects[0]?.warnings.join("\n") ?? "", /Rejected create/u);
     assert.equal(
         listItems(env.store, { scope: "project", projectId: "p1", kind: ["fact"] }).length,
         0,
@@ -296,7 +297,7 @@ test("an item whose lost source awaits review cannot support a new item", async 
         events: [{ text: "Hello from another session." }],
     });
     env.route({
-        analyzer: analyzerReply([]),
+        analyzer: analyzerReply([decisionCandidate("Use SQLite")]),
         organizer: {
             summary: "wiki",
             ops: [factFrom("SQLite guide", "We chose SQLite.", "decision")],
@@ -306,6 +307,7 @@ test("an item whose lost source awaits review cannot support a new item", async 
     const summary = await env.pass({ force: true, sessions: ["claude:s1"] });
 
     assert.equal(summary.projects[0]?.counts?.created ?? 0, 0);
+    assert.match(summary.projects[0]?.warnings.join("\n") ?? "", /Rejected create/u);
     assert.equal(
         listItems(env.store, { scope: "project", projectId: "p1", kind: ["fact"] }).length,
         0,

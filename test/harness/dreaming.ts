@@ -267,6 +267,7 @@ export function createDreamEnv(
                 attempts: input.attempts ?? 0,
                 attemptRevision: input.attemptRevision ?? null,
                 processedRevision: input.processedRevision ?? null,
+                initialArchiveOnly: null,
                 warnings: [],
                 filtered: {},
                 redactions: 0,

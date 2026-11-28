@@ -136,6 +136,7 @@ export interface SessionSummary {
     changedAt: string;
     revision: number;
     processed: boolean;
+    initialArchiveOnly: boolean | null;
     attempts: number;
     lastError: string | null;
 }
@@ -681,6 +682,7 @@ export class MemoryService {
             changedAt: session.changedAt,
             revision: session.revision,
             processed: session.processedRevision === session.revision,
+            initialArchiveOnly: session.initialArchiveOnly,
             attempts: session.attempts,
             lastError: session.lastError,
         }));

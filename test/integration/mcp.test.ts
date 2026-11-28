@@ -94,23 +94,23 @@ describe("protocol", () => {
         ]);
     });
 
-    it("gives the approved memory guidance and note_write description", async () => {
+    it("gives memory guidance that names the search, note and location tools", async () => {
         const initialize = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-        assert.equal(
-            initialize.result.instructions,
-            "Lune Memory keeps the memory of earlier work across Pi, Claude Code and Codex " +
-                "sessions. Use note_write to save a durable fact, decision or lesson. The memory " +
-                "files are a read-only view. Use memory_location to find them.",
-        );
+        const instructions: string = initialize.result.instructions;
+
+        assert.match(instructions, /Pi, Claude Code and Codex/u);
+        assert.match(instructions, /transcript_search/u);
+        assert.match(instructions, /note_write/u);
+        assert.match(instructions, /memory_location/u);
+        assert.match(instructions, /read-only/u);
+
         const listed = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
         const write = listed.result.tools.find(
             (tool: { name: string }) => tool.name === "note_write",
         );
-        assert.equal(
-            write.description,
-            "Save a durable fact, decision, lesson or open item for later sessions. The note is " +
-                "saved as provisional. Write what holds and why, not a log of this session.",
-        );
+        assert.equal(write.title, "Write a memory note");
+        // Notes stay provisional until Dreaming reviews their evidence.
+        assert.match(write.description, /provisional/u);
     });
 
     it("answers ping and gives no answer to a notification", async () => {

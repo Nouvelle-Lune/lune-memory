@@ -18,8 +18,15 @@ import {
 import type { ProjectResolver } from "../projects/resolver.ts";
 import type { Store } from "../store/db.ts";
 import { getProject, listItems, liveProjectId } from "../store/rows.ts";
-import { projectWikiCoverage } from "./l2.ts";
-import { itemLinkTarget, markdownLink, markdownTitle, wikiLinkLabels } from "./links.ts";
+import {
+    extractVisibleWikiLinks,
+    itemLinkTarget,
+    markdownLink,
+    markdownTitle,
+    wikiLinkLabels,
+    type LinkItem,
+} from "./links.ts";
+import { buildPageLinkLookup, resolvePageLinks } from "./page-links.ts";
 import { itemIndexAlias, itemViewPath } from "./view-items.ts";
 
 export const L1_MAX_LINES = 200;
@@ -125,26 +132,34 @@ export function projectOverviewSummary(body: string): string {
 
 export function renderProjectMap(
     items: readonly Item[],
-    wikiCoverage: ReadonlyMap<string, readonly string[]>,
+    linkItems: readonly LinkItem[] = items,
 ): string[] {
     const index = items.find((item) => item.kind === "index" && item.status === "active");
-    const wiki = items.filter((item) => item.kind === "wiki" && item.status === "active");
-    if (!index && !wiki.length) return [];
+    if (!index) return [];
 
     const lines = ["## Project map"];
-    const summary = index ? projectOverviewSummary(index.body) : "";
+    const summary = projectOverviewSummary(index.body);
     if (summary) lines.push("", summary);
 
-    const coverage = (item: Item) => wikiCoverage.get(item.id)?.length ?? 0;
-    const pages = wiki
-        .sort(
-            (a, b) =>
-                coverage(b) - coverage(a) ||
-                a.title.localeCompare(b.title) ||
-                a.id.localeCompare(b.id),
-        )
-        .slice(0, PROJECT_MAP_WIKI_LIMIT)
-        .map((item) => `- ${markdownLink(item.title, `${itemLinkTarget(item)}.md`)}`);
+    const sourceIds = index.sources.flatMap((source) =>
+        source.kind === "item" ? [source.itemId] : [],
+    );
+    const lookup = buildPageLinkLookup(linkItems, [], sourceIds);
+    const seen = new Set<string>();
+    const pages: string[] = [];
+    for (const link of resolvePageLinks(
+        index.body,
+        lookup,
+        sourceIds,
+        extractVisibleWikiLinks(index.body),
+    )) {
+        const item = link.targetItem;
+        if (!item || item.kind !== "wiki" || item.status !== "active" || seen.has(item.id))
+            continue;
+        seen.add(item.id);
+        pages.push(`- ${markdownLink(item.title, `${itemLinkTarget(item)}.md`)}`);
+        if (pages.length === PROJECT_MAP_WIKI_LIMIT) break;
+    }
     while (pages.length) {
         const section = [...lines, "", ...pages];
         if (
@@ -263,8 +278,8 @@ function guidance(
         );
     lines.push(
         markdownLink("Global memory and project directory", globalViewPaths(paths).index),
-        "If you need details from a past session, you can use `transcript_search` to look them up.",
-        "Save a durable fact, decision or lesson with the `note_write` tool.",
+        "Search original sessions with `transcript_search` whenever their details or context would help.",
+        "Record useful facts, decisions, or lessons as they arise with the `note_write` tool.",
     );
     if (sessionId) {
         lines.push(
@@ -330,15 +345,31 @@ function loadL1(
         ? listItems(store, {
               scope: "project",
               projectId,
-              kind: ["preference", "working_state", "index", "wiki"],
+              kind: ["preference", "working_state", "index"],
               status: ["active"],
           })
         : [];
+    // Link lookup only reads these fields; avoid loading unrelated bodies and sources at startup.
+    const linkItems =
+        projectId && projectItems.some((item) => item.kind === "index")
+            ? store
+                  .all(
+                      "SELECT id, title, kind, scope, status FROM items WHERE scope = 'project' AND project_id = ? AND status = 'active' ORDER BY created_at, id",
+                      projectId,
+                  )
+                  .map(
+                      (row): LinkItem => ({
+                          id: String(row.id),
+                          title: String(row.title),
+                          kind: row.kind as ItemKind,
+                          scope: "project",
+                          status: "active",
+                      }),
+                  )
+            : [];
     return {
         entries: l1Entries(globals, projectItems, liveBranches, projectWide),
-        projectMap: projectId
-            ? renderProjectMap(projectItems, projectWikiCoverage(store, projectId))
-            : [],
+        projectMap: projectId ? renderProjectMap(projectItems, linkItems) : [],
     };
 }
 
@@ -351,8 +382,8 @@ function fitL1(
     sessionId?: string | null,
 ): { preview: L1Result; fullView: FullL1View | undefined; includedEntries: number } {
     const preview = entryBlocks(previewEntries(entries));
-    const header = [...guidance(paths, projectId, sessionId), ...projectMapBlock(projectMap)];
-    const overBudget = !fits(renderL1([...header, ...preview]));
+    const header = guidance(paths, projectId, sessionId);
+    const overBudget = !fits(renderL1([...header, ...projectMapBlock(projectMap), ...preview]));
     const fullView =
         overBudget || entries.length > RECENT_LIMIT
             ? fullL1View(paths, projectId, branch === null, entries, projectMap)
@@ -361,10 +392,25 @@ function fitL1(
         ? `The full startup memory is at ${markdownLink("this location", fullView.path)}.`
         : "";
 
-    const blocks = [...header, ...preview.slice(0, RECENT_LIMIT)];
+    const map = [...projectMap];
+    const selected = preview.slice(0, RECENT_LIMIT);
+    let blocks = [...header, ...projectMapBlock(map), ...selected];
     let text = renderL1(blocks, notice);
-    while (!fits(text) && blocks.length) {
-        blocks.pop();
+    while (!fits(text) && map.length) {
+        map.pop();
+        while (map.length && !map[map.length - 1]) map.pop();
+        if (map.length === 1) map.pop();
+        blocks = [...header, ...projectMapBlock(map), ...selected];
+        text = renderL1(blocks, notice);
+    }
+    while (!fits(text) && selected.length) {
+        selected.pop();
+        blocks = [...header, ...projectMapBlock(map), ...selected];
+        text = renderL1(blocks, notice);
+    }
+    while (!fits(text) && header.length) {
+        header.pop();
+        blocks = [...header, ...projectMapBlock(map), ...selected];
         text = renderL1(blocks, notice);
     }
     if (!fits(text)) throw new Error("The full startup memory path exceeds the startup budget");
@@ -378,7 +424,7 @@ function fitL1(
             branch,
         },
         fullView,
-        includedEntries: Math.max(0, blocks.length - header.length),
+        includedEntries: selected.length,
     };
 }
 

@@ -116,6 +116,8 @@ export interface SessionRow {
     attempts: number;
     attemptRevision: number | null;
     processedRevision: number | null;
+    /** Whether the history limit sent the first import to L4 only; null when unknown. */
+    initialArchiveOnly: boolean | null;
     /**
      * Latest revision whose import removed events of the session. Items that cite the
      * session wait for review until a pass of this revision or a later one clears it. Only the

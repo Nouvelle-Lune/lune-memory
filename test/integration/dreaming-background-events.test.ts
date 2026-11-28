@@ -99,7 +99,11 @@ test("a candidate that cites only instruction events is dropped, and nothing is 
         ],
     });
     env.route({
-        analyzer: analyzerReply([candidate("decision", "Run tests before commits", ["e2"])]),
+        // A sibling candidate with citable evidence keeps the reply otherwise valid.
+        analyzer: analyzerReply([
+            candidate("decision", "Run tests before commits", ["e2"]),
+            candidate("decision", "Read the instructions first", ["e1"]),
+        ]),
         organizer: { summary: "", ops: [] },
     });
 

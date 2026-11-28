@@ -129,28 +129,90 @@ describe("renderOrganizerInput", () => {
     });
 });
 
+function createDecision(title = "Use X"): Record<string, unknown> {
+    return { op: "create", kind: "decision", title, body: `${title}.`, evidence: [] };
+}
+
+describe("parseOrganizerReply ops shape", () => {
+    it("requires an explicit ops array", () => {
+        assert.throws(
+            () => parseOrganizerReply({ summary: "Nothing to change." }, [], []),
+            /Model reply ops must be an array/u,
+        );
+    });
+
+    for (const value of [null, "none", 1, {}]) {
+        it(`rejects ops of type ${value === null ? "null" : typeof value}`, () => {
+            assert.throws(
+                () => parseOrganizerReply({ summary: "", ops: value }, [], []),
+                /Model reply ops must be an array/u,
+            );
+        });
+    }
+
+    it("accepts an explicit empty ops array", () => {
+        const warnings: string[] = [];
+
+        const actual = parseOrganizerReply(
+            { summary: "Nothing to change.", ops: [] },
+            [],
+            warnings,
+        );
+
+        assert.deepEqual(actual, { summary: "Nothing to change.", ops: [] });
+        assert.deepEqual(warnings, []);
+    });
+
+    it("keeps a valid op when a sibling op is rejected", () => {
+        const warnings: string[] = [];
+
+        const actual = parseOrganizerReply(
+            { summary: "Mixed.", ops: [{ op: "explode" }, createDecision()] },
+            [],
+            warnings,
+        );
+
+        assert.equal(actual.ops.length, 1);
+        assert.equal(actual.ops[0]?.op, "create");
+        assert.deepEqual(warnings, ["op 1: unknown op explode"]);
+    });
+});
+
 describe("parseOrganizerReply L2 kinds", () => {
     for (const kind of ["wiki", "index"]) {
-        it(`drops a create op of kind ${kind} with a warning`, () => {
+        it(`rejects a reply whose only op creates a ${kind} page`, () => {
             const warnings: string[] = [];
             const reply = {
                 ops: [{ op: "create", kind, title: "Page", body: "A page body.", evidence: [] }],
             };
 
-            const actual = parseOrganizerReply(reply, [], warnings);
-
-            assert.deepEqual(actual.ops, []);
+            assert.throws(
+                () => parseOrganizerReply(reply, [], warnings),
+                /Model reply ops has no valid entries/u,
+            );
             assert.deepEqual(warnings, [`op 1: cannot create kind ${kind}`]);
         });
     }
 
-    it("keeps a create op of a durable kind", () => {
+    it("drops a forbidden L2 op and keeps a valid create sibling", () => {
         const warnings: string[] = [];
         const reply = {
             ops: [
-                { op: "create", kind: "decision", title: "Use X", body: "We use X.", evidence: [] },
+                { op: "create", kind: "wiki", title: "Page", body: "A page body.", evidence: [] },
+                createDecision("Use X"),
             ],
         };
+
+        const actual = parseOrganizerReply(reply, [], warnings);
+
+        assert.equal(actual.ops.length, 1);
+        assert.equal(actual.ops[0]?.op, "create");
+        assert.deepEqual(warnings, ["op 1: cannot create kind wiki"]);
+    });
+
+    it("keeps a create op of a durable kind", () => {
+        const warnings: string[] = [];
+        const reply = { ops: [createDecision()] };
 
         const actual = parseOrganizerReply(reply, [], warnings);
 

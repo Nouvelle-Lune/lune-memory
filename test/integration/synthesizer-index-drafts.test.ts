@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 
+import { extractVisibleWikiLinks } from "../../src/memory/links.ts";
 import { buildPageLinkLookup, resolvePageLinks } from "../../src/memory/page-links.ts";
 import { listItems } from "../../src/store/rows.ts";
 import { createDreamEnv, type DreamEnv } from "../harness/dreaming.ts";
@@ -155,6 +156,69 @@ describe("synthesizeProject: index navigation completion", () => {
         const storageLinks = resolved.filter((link) => link.targetItem?.id === "w2");
         assert.equal(storageLinks.length, 1);
         // A wiki that the writer already mentioned is not added a second time.
+        assert.equal(index.body.split("[[Decisions").length - 1, 1);
+    });
+
+    it("appends readable navigation after an unclosed code example that mentions a wiki", async (t) => {
+        const env = setup(t);
+        const ids = addGroundedItems(env, 6);
+        const wikiItems = ids.slice(0, 5);
+        const uncoveredId = ids[5]!;
+        addPage(env, "wiki", "w1", wikiItems, { title: "Decisions" });
+        addPage(env, "wiki", "w2", wikiItems, { title: "Storage" });
+        addPage(env, "wiki", "w3", wikiItems, { title: "Testing" });
+        const writerBody = [
+            "Start with [[Decisions]].",
+            "",
+            "Inline `[[Storage]]` is a code sample.",
+            "",
+            "```markdown",
+            "[[Testing]]",
+        ].join("\n");
+
+        const model = scriptedModel({
+            planner: () => planReply([]),
+            index: () => ({
+                body: writerBody,
+                links: ["w1", "w2", "w3", uncoveredId],
+                summary: "Index.",
+            }),
+        });
+
+        const { result } = await runSynthesis(env, model);
+
+        assert.equal(result.status, "ok");
+        assert.equal(result.counts?.indexWritten, true);
+        const [row] = indexRows(env);
+        assert.ok(row);
+        const index = itemOf(env, row.id);
+
+        // The complete writer body, including the unclosed fence, stays the prefix.
+        assert.equal(index.body.slice(0, writerBody.length), writerBody);
+        assert.ok(
+            index.body.indexOf("### Wiki pages") > writerBody.length,
+            "navigation must follow the draft body",
+        );
+
+        const actualLinks = linksOf(index);
+        const items = listItems(env.store, {
+            scope: "project",
+            projectId: PROJECT,
+            status: ["active"],
+        });
+        const resolved = resolvePageLinks(
+            index.body,
+            buildPageLinkLookup(items, [], actualLinks),
+            actualLinks,
+            extractVisibleWikiLinks(index.body),
+        );
+        const appendedLinks = (id: string) =>
+            resolved.filter((link) => link.targetItem?.id === id && link.start > writerBody.length);
+        // Navigation appended after the unclosed fence is readable, not part of the sample.
+        assert.equal(appendedLinks("w2").length, 1);
+        assert.equal(appendedLinks("w3").length, 1);
+        // A wiki the writer already linked outside code is not added a second time.
+        assert.equal(resolved.filter((link) => link.targetItem?.id === "w1").length, 1);
         assert.equal(index.body.split("[[Decisions").length - 1, 1);
     });
 });

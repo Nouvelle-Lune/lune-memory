@@ -658,7 +658,7 @@ function writeScope(
     writeFileAtomic(join(root, "index.md"), index, FILE_MODE);
     files++;
     if (project && notesIndex === null) rmSync(notesIndexPath, { force: true });
-    const projectMap = project ? renderProjectMap(items, wikiCoverage) : [];
+    const projectMap = project ? renderProjectMap(items) : [];
     const branches =
         project && items.some((item) => item.kind === "working_state" && item.branch !== null)
             ? checkedOutBranches(projectGitRoots(store, project.id))
