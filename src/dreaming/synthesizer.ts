@@ -24,7 +24,7 @@ import { openBranches } from "./branches.ts";
 import {
     checkL2Grounding,
     commitSynthesis,
-    normalizeOrganizerBody,
+    normalizeMarkdownBody,
     previewSynthesisMerges,
     SynthesisCommitError,
     synthesisPageItem,
@@ -49,7 +49,6 @@ import {
     INDEX_WRITER_SYSTEM,
     PLANNER_SYSTEM,
     ROW_ASSIGNMENT_PLANNER_SYSTEM,
-    WIKI_SHORTEN_SYSTEM,
     WIKI_WRITER_SYSTEM,
     type PlannerCluster,
     type PlannerDuplicateGroup,
@@ -81,8 +80,6 @@ export const MAX_BACKFILL_WIKI_OPS = 12;
 export const MAX_WIKI_PAGES_PER_PROJECT = 25;
 export const MIN_WIKI_CLUSTER_ITEMS = 5;
 export const MIN_WIKI_CLUSTER_SESSIONS = 2;
-export const MAX_INDEX_BODY_CHARS = 4_000;
-export const MAX_WIKI_BODY_CHARS = 6_000;
 const CATALOG_EXCERPT_CHARS = 80;
 const CATALOG_CLUSTER_LIMIT = 80;
 const MIN_ROW_ASSIGNMENT_ITEMS = 300;
@@ -151,19 +148,17 @@ export interface ConsolidateInput {
     groups: readonly (readonly SynthesisCatalogItem[])[];
 }
 
-export interface WikiWriterInput extends ProjectPromptInput {
+interface WikiEvidence {
+    item: Item;
+    sessionTags: string[];
+}
+
+export interface WikiWriterInput {
+    projectName: string;
     cluster: PlannerCluster;
     existing: Item | null;
     siblingTitles: readonly string[];
-    items: readonly Item[];
-}
-
-export interface WikiShortenInput {
-    projectName: string;
-    mode: "create" | "update";
-    draft: { title: string; body: string; links: readonly string[]; summary: string };
-    items: readonly Pick<Item, "id" | "title">[];
-    siblingTitles: readonly string[];
+    items: readonly WikiEvidence[];
 }
 
 export interface IndexWriterInput extends ProjectPromptInput {
@@ -365,6 +360,20 @@ export function renderConsolidateInput(input: ConsolidateInput, nonce = promptNo
     ].join("\n");
 }
 
+function wikiEvidence(catalog: ReadonlyMap<string, SynthesisCatalogItem>): WikiEvidence[] {
+    const tags = new Map<string, string>();
+    return Array.from(catalog.values(), ({ item, sessions }) => ({
+        item,
+        sessionTags: Array.from(sessions, (session) => {
+            const existing = tags.get(session);
+            if (existing) return existing;
+            const tag = `s${tags.size + 1}`;
+            tags.set(session, tag);
+            return tag;
+        }),
+    }));
+}
+
 export function renderWikiWriterInput(input: WikiWriterInput, nonce = promptNonce()): string {
     const lines = [
         "# Cluster",
@@ -374,7 +383,6 @@ export function renderWikiWriterInput(input: WikiWriterInput, nonce = promptNonc
         `Planned title: ${input.cluster.title}`,
         `Planner reason: ${input.cluster.reason}`,
         markerNotice(nonce),
-        ...instructionSection(input.instructions, nonce),
         "",
         "# Sibling wiki pages (for [[Exact Title]] cross-references)",
         listed(
@@ -388,54 +396,20 @@ export function renderWikiWriterInput(input: WikiWriterInput, nonce = promptNonc
             "# Existing wiki page body",
             outsideText(bodyBlock(input.existing.body), nonce),
         );
-    lines.push(
-        "",
-        `# Cluster L3 items (${input.items.length} items)`,
-        listed(
-            input.items.map(
-                (item) =>
-                    `- [${item.id}] ${item.kind}, branch ${item.branch ?? "none"}, trust ${item.trust}, ${item.status}, updated ${item.updatedAt.slice(0, 10)}: ${item.title}\n${bodyBlock(item.body)}`,
-            ),
-            nonce,
-        ),
-    );
+    lines.push("", `# Cluster L3 items (${input.items.length} items)`);
+    const direct: string[] = [];
+    const inferred: string[] = [];
+    for (const { item, sessionTags } of input.items) {
+        const group =
+            item.trust === "inference" || item.status === "source-missing" ? inferred : direct;
+        group.push(
+            `- [${item.id}] ${item.kind}, branch ${item.branch ?? "none"}, trust ${item.trust}, ${item.status}, sessions ${sessionTags.join(", ")}, updated ${item.updatedAt.slice(0, 10)}: ${item.title}\n${bodyBlock(item.body)}`,
+        );
+    }
+    if (direct.length) lines.push("## Direct evidence", listed(direct, nonce));
+    if (inferred.length)
+        lines.push("## Inferred or source-missing evidence", listed(inferred, nonce));
     return lines.join("\n");
-}
-
-export function renderWikiShortenInput(input: WikiShortenInput, nonce = promptNonce()): string {
-    const { draft } = input;
-    const length = draft.body.trim().length;
-    return [
-        "# Wiki draft",
-        `Project: ${input.projectName}`,
-        `Mode: ${input.mode}`,
-        `Maximum body length: ${MAX_WIKI_BODY_CHARS} characters`,
-        `Current body length: ${length} characters (over limit by ${length - MAX_WIKI_BODY_CHARS})`,
-        markerNotice(nonce),
-        "",
-        outsideText(
-            [
-                `Title: ${draft.title}`,
-                bodyBlock(draft.body),
-                `Links: ${JSON.stringify(draft.links)}`,
-                `Summary: ${draft.summary}`,
-            ].join("\n"),
-            nonce,
-        ),
-        "",
-        "# Cluster L3 items cited in the draft",
-        outsideText(input.items.map(({ id, title }) => `- [${id}] ${title}`).join("\n"), nonce),
-        ...(input.siblingTitles.length
-            ? [
-                  "",
-                  "# Sibling wiki pages",
-                  listed(
-                      input.siblingTitles.map((title) => `- ${title}`),
-                      nonce,
-                  ),
-              ]
-            : []),
-    ].join("\n");
 }
 
 export function renderIndexWriterInput(input: IndexWriterInput, nonce = promptNonce()): string {
@@ -464,7 +438,7 @@ export function renderIndexWriterInput(input: IndexWriterInput, nonce = promptNo
         listed(
             input.uncovered.map(
                 (item) =>
-                    `- [${item.id}] ${item.kind}, trust ${item.trust}: ${item.title} — ${excerpt(item.body, CATALOG_EXCERPT_CHARS)}`,
+                    `- [${item.id}] ${item.title} — ${item.kind}, trust ${item.trust}: ${excerpt(item.body, CATALOG_EXCERPT_CHARS)}`,
             ),
             nonce,
         ),
@@ -531,8 +505,9 @@ function assignPlannerRows(
     diagnostics: Diagnostics,
 ): void {
     if (!Array.isArray(value)) {
-        rejected(diagnostics, "Planner row assignments: expected an array of row and topic pairs");
-        return;
+        const message = "Planner row assignments: expected an array of row and topic pairs";
+        rejected(diagnostics, message);
+        throw new Error(message);
     }
     const assignments = new Map<number, PlannedCluster | 0 | null>();
     const duplicates = new Set<number>();
@@ -874,11 +849,6 @@ interface PageLinkState {
 
 type DraftResult<T extends PageDraft> = { draft: T } | { reason: string };
 
-function bodyLengthReason(length: number, max: number, afterShorten = false): string {
-    const retry = afterShorten ? " after one shorten retry" : "";
-    return `body has ${length.toLocaleString("en-US")} characters${retry}; the limit is ${max.toLocaleString("en-US")}`;
-}
-
 function draftLinks(value: unknown, allowed: (id: string) => boolean) {
     const parsed = modelItemIds(value);
     if (!parsed) return null;
@@ -903,20 +873,10 @@ function wikiCoverageReason(links: readonly string[], work: WikiWork): string | 
         : null;
 }
 
-function wikiDraft(
-    reply: Record<string, unknown>,
-    work: WikiWork,
-    afterShorten = false,
-): DraftResult<WikiDraft> {
+function wikiDraft(reply: Record<string, unknown>, work: WikiWork): DraftResult<WikiDraft> {
     const title = cleanTitle(reply.title);
-    const rawBody = replyBody(reply.body);
-    const length = rawBody.trim().length;
-    if (length > MAX_WIKI_BODY_CHARS)
-        return { reason: bodyLengthReason(length, MAX_WIKI_BODY_CHARS, afterShorten) };
-    const body = normalizeOrganizerBody(rawBody, Number.POSITIVE_INFINITY);
+    const body = normalizeMarkdownBody(replyBody(reply.body));
     if (!title || !body) return { reason: "empty title or body" };
-    if (body.length > MAX_WIKI_BODY_CHARS)
-        return { reason: bodyLengthReason(body.length, MAX_WIKI_BODY_CHARS, afterShorten) };
     const checked = draftLinks(reply.links, (id) => work.catalog.has(id));
     if (!checked) return { reason: "links must be an array of item IDs" };
     const { links, dropped } = checked;
@@ -1019,12 +979,9 @@ function repairWikiDrafts(
             items.set(op.id, pending.get(op.id)!);
             pending.delete(op.id);
             if (previous && previous.title !== op.title) aliases.set(previous.title, op.id);
-            const body = repaired.op.body;
-            const reason = !body.trim()
+            const reason = !repaired.op.body.trim()
                 ? "empty title or body"
-                : body.length > MAX_WIKI_BODY_CHARS
-                  ? bodyLengthReason(body.length, MAX_WIKI_BODY_CHARS)
-                  : wikiCoverageReason(repaired.op.links, work);
+                : wikiCoverageReason(repaired.op.links, work);
             return { draft, repaired, reason };
         });
         return { items, aliases, pages };
@@ -1041,7 +998,7 @@ function repairWikiDrafts(
         }
         let removed = failures;
         if (failures.length > 1) {
-            // A long sibling title can push an otherwise valid body past the cap.
+            // Sibling titles can make otherwise resolvable evidence links ambiguous.
             removed = failures.flatMap(({ draft }) => {
                 const [page] = preview([draft]).pages;
                 return page?.reason ? [page] : [];
@@ -1064,14 +1021,8 @@ function indexDraft(
     allowed: ReadonlySet<string>,
     state: PageLinkState,
 ): DraftResult<PageDraft> {
-    const rawBody = replyBody(reply.body);
-    const length = rawBody.trim().length;
-    if (length > MAX_INDEX_BODY_CHARS)
-        return { reason: bodyLengthReason(length, MAX_INDEX_BODY_CHARS) };
-    const body = normalizeOrganizerBody(rawBody, Number.POSITIVE_INFINITY);
+    const body = normalizeMarkdownBody(replyBody(reply.body));
     if (!body) return { reason: "empty body" };
-    if (body.length > MAX_INDEX_BODY_CHARS)
-        return { reason: bodyLengthReason(body.length, MAX_INDEX_BODY_CHARS) };
     const checked = draftLinks(reply.links, (id) => allowed.has(id));
     if (!checked) return { reason: "links must be an array of item IDs" };
     const { links, dropped } = checked;
@@ -1092,8 +1043,6 @@ function indexDraft(
         (target) => allowed.has(target.id),
     );
     if (!draft.op.body.trim()) return { reason: "empty body" };
-    if (draft.op.body.length > MAX_INDEX_BODY_CHARS)
-        return { reason: bodyLengthReason(draft.op.body.length, MAX_INDEX_BODY_CHARS) };
     if (!draft.op.links.length) {
         const badLink = dropped.length
             ? `link ${dropped[0]} is not a wiki page or uncovered item in the index input; `
@@ -1101,6 +1050,53 @@ function indexDraft(
         return { reason: `${badLink}needs at least 1 wiki page or uncovered item` };
     }
     return { draft };
+}
+
+function completeIndexNavigation(
+    draft: PageDraft,
+    wikiIds: readonly string[],
+    state: PageLinkState,
+): DraftResult<PageDraft> {
+    const links = [...new Set([...draft.op.links, ...wikiIds])];
+    const lookup = buildPageLinkLookup([...state.items.values()], state.aliases, links);
+    const visible = new Set(
+        resolvePageLinks(draft.op.body, lookup, links).flatMap(({ targetItem }) =>
+            targetItem ? [targetItem.id] : [],
+        ),
+    );
+    const additions: string[] = [];
+    for (const id of wikiIds) {
+        if (visible.has(id)) continue;
+        const wiki = state.items.get(id)!;
+        const alias = /[[\]|\r\n]/u.test(wiki.title)
+            ? wiki.title.replace(/[[\]|\r\n]+/gu, " ").trim() || "Wiki"
+            : null;
+        const text = pageLinkText(
+            { raw: "", target: id, anchor: null, alias, start: 0, end: 0 },
+            wiki,
+            lookup,
+        );
+        if (
+            !text ||
+            /[\r\n]/u.test(text) ||
+            resolvePageLinks(text, lookup, links)[0]?.targetItem?.id !== id
+        ) {
+            return { reason: "cannot resolve wiki navigation" };
+        }
+        additions.push(`- ${text}`);
+    }
+    return {
+        draft: {
+            ...draft,
+            op: {
+                ...draft.op,
+                links,
+                body: additions.length
+                    ? `${draft.op.body}\n\n### Wiki pages\n\n${additions.join("\n")}`
+                    : draft.op.body,
+            },
+        },
+    };
 }
 
 export async function synthesizeProject(
@@ -1283,7 +1279,7 @@ export async function synthesizeProject(
             ),
         );
         let completed = 0;
-        let wikiTotal = work.length;
+        const wikiTotal = work.length;
         if (wikiTotal) progress("wiki", completed, wikiTotal);
         const outcomes = await mapLimit(
             work,
@@ -1299,77 +1295,26 @@ export async function synthesizeProject(
                             .map((other) => other.cluster.title),
                     ]),
                 ];
-                const items = [...entry.catalog.values()].map(({ item }) => item);
+                const evidence = wikiEvidence(entry.catalog);
                 let reply: Record<string, unknown>;
-                let length: number;
                 try {
                     reply = await ask(
                         WIKI_WRITER_SYSTEM,
                         renderWikiWriterInput({
-                            ...prompt,
+                            projectName: project.name,
                             cluster: entry.cluster,
                             existing: entry.existing,
                             siblingTitles,
-                            items,
+                            items: evidence,
                         }),
                     );
-                    length = replyBody(reply.body).trim().length;
-                    if (length > MAX_WIKI_BODY_CHARS) wikiTotal++;
                 } catch (error) {
                     input.signal?.throwIfAborted();
                     return { error };
                 } finally {
                     progress("wiki", ++completed, wikiTotal);
                 }
-                if (length <= MAX_WIKI_BODY_CHARS) return wikiDraft(reply, entry);
-
-                const body = replyBody(reply.body);
-                const links =
-                    modelItemIds(reply.links)?.ids.filter((id) => entry.catalog.has(id)) ?? [];
-                const lookup = buildPageLinkLookup(items, aliases, links);
-                const siblingKeys = new Set(
-                    siblingTitles.map((title) => title.trim().toLowerCase()),
-                );
-                // The retry only sees titles, so it can only reuse citations from the draft.
-                const cited = new Set([
-                    ...links,
-                    ...resolvePageLinks(body, lookup, links).flatMap(({ target, targetItem }) =>
-                        targetItem && !siblingKeys.has(target.trim().toLowerCase())
-                            ? [targetItem.id]
-                            : [],
-                    ),
-                ]);
-                const shortenCatalog = new Map([...entry.catalog].filter(([id]) => cited.has(id)));
-                let shortened: Record<string, unknown>;
-                try {
-                    shortened = await ask(
-                        WIKI_SHORTEN_SYSTEM,
-                        renderWikiShortenInput({
-                            projectName: project.name,
-                            mode: entry.existing ? "update" : "create",
-                            draft: {
-                                title: typeof reply.title === "string" ? reply.title : "",
-                                body,
-                                links: [...cited],
-                                summary: typeof reply.summary === "string" ? reply.summary : "",
-                            },
-                            items: items.filter(({ id }) => cited.has(id)),
-                            siblingTitles,
-                        }),
-                    );
-                } catch (error) {
-                    input.signal?.throwIfAborted();
-                    return {
-                        reason: `${bodyLengthReason(length, MAX_WIKI_BODY_CHARS)}; shorten retry failed: ${errorMessage(error)}`,
-                    };
-                } finally {
-                    progress("wiki", ++completed, wikiTotal);
-                }
-                return wikiDraft(
-                    { ...shortened, title: reply.title },
-                    { ...entry, catalog: shortenCatalog },
-                    true,
-                );
+                return wikiDraft(reply, entry);
             },
         );
         const accepted: WikiDraft[] = [];
@@ -1438,32 +1383,41 @@ export async function synthesizeProject(
             ],
         }));
         progress("index", 0, 1);
-        const reply = await ask(
-            INDEX_WRITER_SYSTEM,
-            renderIndexWriterInput({
-                ...prompt,
-                openBranches: openBranches(store, projectId),
-                durableCount: catalog.size,
-                outline,
-                wikis: finalWikiLines,
-                uncovered,
-            }),
-        );
-        const indexResult = indexDraft(
-            reply,
-            index,
-            new Set([
-                ...finalWikiLines.map((wiki) => wiki.id),
-                ...uncovered.map((item) => item.id),
-            ]),
-            repaired,
-        );
+        const indexInput = renderIndexWriterInput({
+            ...prompt,
+            openBranches: openBranches(store, projectId),
+            durableCount: catalog.size,
+            outline,
+            wikis: finalWikiLines,
+            uncovered,
+        });
+        const allowed = new Set([
+            ...finalWikiLines.map((wiki) => wiki.id),
+            ...uncovered.map((item) => item.id),
+        ]);
+        const reply = await ask(INDEX_WRITER_SYSTEM, indexInput);
+        const indexResult = indexDraft(reply, index, allowed, repaired);
         let indexOp: SynthesisPageOp | null = null;
         if ("reason" in indexResult) rejected(diagnostics, `index: ${indexResult.reason}`);
         else {
-            indexOp = indexResult.draft.op;
-            warnAboutRepairs(indexResult.draft, diagnostics);
-            result.summary = cleanBody(reply.summary, SUMMARY_CHARS) || result.summary;
+            const draft = indexResult.draft;
+            const grounded =
+                drafts.some(({ op }) => draft.op.links.includes(op.id)) ||
+                checkL2Grounding(store, { projectId, kind: "index", links: draft.op.links }).ok;
+            const completed =
+                grounded && finalWikiLines.length
+                    ? completeIndexNavigation(
+                          draft,
+                          finalWikiLines.map(({ id }) => id),
+                          repaired,
+                      )
+                    : indexResult;
+            if ("reason" in completed) rejected(diagnostics, `index: ${completed.reason}`);
+            else {
+                indexOp = completed.draft.op;
+                warnAboutRepairs(completed.draft, diagnostics);
+                result.summary = cleanBody(reply.summary, SUMMARY_CHARS) || result.summary;
+            }
         }
         progress("index", 1, 1);
         progress("commit", 0, 1);
@@ -1475,6 +1429,9 @@ export async function synthesizeProject(
             wikis: drafts.map(({ op }) => op),
             index: indexOp,
             instructions: facts.instructions,
+            pendingPageIds: facts.instructionsChanged
+                ? new Set([...facts.dirtyPageIds, ...wikis.keys()])
+                : facts.dirtyPageIds,
             summary: result.summary,
             warnings: diagnostics.warnings,
             rejected: diagnostics.rejected,
@@ -1484,8 +1441,6 @@ export async function synthesizeProject(
                 minWikiItems: MIN_WIKI_CLUSTER_ITEMS,
                 minWikiSessions: MIN_WIKI_CLUSTER_SESSIONS,
                 maxWikiPages: MAX_WIKI_PAGES_PER_PROJECT,
-                maxIndexChars: MAX_INDEX_BODY_CHARS,
-                maxWikiChars: MAX_WIKI_BODY_CHARS,
             },
         });
         result.status = "ok";

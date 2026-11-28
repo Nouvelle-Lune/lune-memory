@@ -203,6 +203,12 @@ export function readSynthesisFacts(
         return item?.scope === "project" && item.projectId === projectId ? item : null;
     };
     const covered = new Set<string>();
+    // A successful partial run advances the project watermark even if some pages still need work.
+    const pending = new Set<string>(
+        watermark === null
+            ? []
+            : JSON.parse(store.getMeta(`synthesis_pending:${watermark}`) ?? "[]"),
+    );
     const dirtyPageIds = new Set<string>();
     for (const page of pages) {
         const current = coveredL3Ids(page, find);
@@ -220,6 +226,7 @@ export function readSynthesisFacts(
         ]);
         const dirty = [...targets].filter((id) => changed.has(id)).length;
         if (
+            pending.has(page.id) ||
             forgotten.has(page.id) ||
             (page.kind === "index" && itemLinkIds(page).some((id) => forgotten.has(id))) ||
             dirty >= DIRTY_PAGE_ITEMS ||

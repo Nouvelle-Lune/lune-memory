@@ -425,7 +425,7 @@ function renderBranchesCard(branches) {
 
 /** The cooldown counts from the last attempt; a past time means no wait. */
 function synthesisCooldownUntil(entry) {
-    const at = entry.cooldownUntil ? Date.parse(entry.cooldownUntil) : NaN;
+    const at = entry?.cooldownUntil ? Date.parse(entry.cooldownUntil) : NaN;
     return Number.isFinite(at) && at > Date.now() ? entry.cooldownUntil : null;
 }
 
@@ -538,23 +538,35 @@ function renderProjectSynthesis(entry, window, projectId) {
     );
 }
 
+function synthesisPriority(entry) {
+    if (entry?.trigger) return 2;
+    if (synthesisCooldownUntil(entry)) return 1;
+    return 0;
+}
+
 function renderAllSynthesis(synthesis, windows) {
     const ids = [...new Set([...Object.keys(synthesis), ...Object.keys(windows)])];
-    const due = ids.filter((id) => synthesis[id]?.trigger).length;
+    const entries = ids.map((id) => synthesis[id]).filter(Boolean);
+    const due = entries.filter((entry) => entry.trigger).length;
+    const waiting = entries.filter(
+        (entry) => !entry.trigger && synthesisCooldownUntil(entry),
+    ).length;
     const rows = ids
         .map((id) => ({ id, name: projectName(id), entry: synthesis[id], window: windows[id] }))
         .sort(
             (a, b) =>
-                Number(Boolean(b.entry?.trigger)) - Number(Boolean(a.entry?.trigger)) ||
+                synthesisPriority(b.entry) - synthesisPriority(a.entry) ||
                 a.name.localeCompare(b.name),
         );
     return card(
         t("stateSynthesis"),
         due > 0
             ? badge(String(due), "warning")
-            : ids.length > 0
-              ? badge(t("synthesisUpToDate"), "success")
-              : null,
+            : waiting > 0
+              ? badge(t("synthesisCoolingDown"), "neutral")
+              : entries.length > 0
+                ? badge(t("synthesisUpToDate"), "success")
+                : null,
         rows.length === 0
             ? empty(t("stateSynthesisEmpty"))
             : h(

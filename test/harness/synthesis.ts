@@ -13,7 +13,6 @@ import {
     INDEX_WRITER_SYSTEM,
     PLANNER_SYSTEM,
     ROW_ASSIGNMENT_PLANNER_SYSTEM,
-    WIKI_SHORTEN_SYSTEM,
     WIKI_WRITER_SYSTEM,
 } from "../../src/dreaming/synthesizer-prompts.ts";
 import { pinItemSources } from "../../src/memory/evidence.ts";
@@ -26,8 +25,6 @@ export const LIMITS = {
     minWikiItems: 3,
     minWikiSessions: 1,
     maxWikiPages: 25,
-    maxIndexChars: 4_000,
-    maxWikiChars: 6_000,
 };
 
 export function eventRef(sessionId: string, key = `${sessionId}-k1`): SourceRef {
@@ -301,7 +298,7 @@ export function linksOf(item: Item): string[] {
 // ---------------------------------------------------------------------------------------------
 // Scripted model for `synthesizeProject`
 
-export type SynthesisRole = "planner" | "consolidate" | "wiki" | "shorten" | "index";
+export type SynthesisRole = "planner" | "consolidate" | "wiki" | "index";
 
 /** A reply object becomes JSON text; a string is sent as it is. A thrown error fails the call. */
 export type RoleHandler = (user: string, index: number) => unknown | Promise<unknown>;
@@ -322,7 +319,6 @@ const ROLE_SYSTEMS: ReadonlyArray<readonly [SynthesisRole, string]> = [
     ["planner", ROW_ASSIGNMENT_PLANNER_SYSTEM],
     ["consolidate", CONSOLIDATE_SYSTEM],
     ["wiki", WIKI_WRITER_SYSTEM],
-    ["shorten", WIKI_SHORTEN_SYSTEM],
     ["index", INDEX_WRITER_SYSTEM],
 ];
 

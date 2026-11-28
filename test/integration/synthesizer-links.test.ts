@@ -253,9 +253,10 @@ describe("synthesizeProject: recheck after repair", () => {
         addPage(env, "wiki", "w0", ids, { title: "Overview" });
         addPage(env, "wiki", "w9", ids, { title: "Overview" });
     }
-    const OVERSIZED = `[[Overview]] ${"a".repeat(5_987)}`;
+    const TAIL_MARKER = "PAGE_ENDS_HERE_AFTER_REPAIR";
+    const LONG_BODY = `[[Overview]] ${"a".repeat(5_987)}${TAIL_MARKER}`;
 
-    it("removes a draft that a repair pushes over the limit and keeps its siblings", async (t) => {
+    it("keeps every long draft whose repaired links grow its body past the previous 6,000-character boundary", async (t) => {
         const env = setup(t);
         const ids = addGroundedItems(env, 6);
         twinOverviews(env, ids);
@@ -267,8 +268,8 @@ describe("synthesizeProject: recheck after repair", () => {
                     { title: "Gamma", itemIds: ids },
                 ]),
             wiki: pages({
-                Alpha: { body: OVERSIZED, links: ids },
-                Beta: { body: "Beta, before [[Alpha]].", links: ids },
+                Alpha: { body: LONG_BODY, links: ids },
+                Beta: { body: LONG_BODY, links: ids },
                 Gamma: { body: "Gamma wiki.", links: ids },
             }),
             index: linkEverything,
@@ -277,48 +278,14 @@ describe("synthesizeProject: recheck after repair", () => {
         const { result } = await runSynthesis(env, model);
 
         assert.equal(result.status, "ok");
-        const rejected = matching(result.warnings, "Rejected wiki");
-        assert.equal(rejected.length, 1);
-        assert.match(
-            rejected[0]!,
-            /^Rejected wiki Alpha: body has [\d,]+ characters; the limit is 6,000$/u,
-        );
-        const titles = activeWikis(env)
-            .map((wiki) => wiki.title)
-            .sort();
-        assert.deepEqual(titles, ["Beta", "Gamma", "Overview", "Overview"]);
-        assert.equal(wikiTitled(env, "Beta").body, "Beta, before Alpha.");
-    });
+        assert.deepEqual(matching(result.warnings, "Rejected wiki"), []);
+        assert.equal(model.called("wiki").length, 3);
 
-    it("removes every draft that fails alone and keeps the one that passes", async (t) => {
-        const env = setup(t);
-        const ids = addGroundedItems(env, 6);
-        twinOverviews(env, ids);
-        const model = scriptedModel({
-            planner: () =>
-                planReply([
-                    { title: "Alpha", itemIds: ids },
-                    { title: "Beta", itemIds: ids },
-                    { title: "Gamma", itemIds: ids },
-                ]),
-            wiki: pages({
-                Alpha: { body: OVERSIZED, links: ids },
-                Beta: { body: OVERSIZED, links: ids },
-                Gamma: { body: "Gamma wiki.", links: ids },
-            }),
-            index: linkEverything,
-        });
-
-        const { result } = await runSynthesis(env, model);
-
-        assert.equal(result.status, "ok");
-        assert.equal(matching(result.warnings, "Rejected wiki").length, 2);
-        assert.deepEqual(
-            activeWikis(env)
-                .map((wiki) => wiki.title)
-                .sort(),
-            ["Gamma", "Overview", "Overview"],
-        );
+        const expectedBody = LONG_BODY.replace("[[Overview]]", "[[wiki/overview-w0|Overview]]");
+        assert.ok(expectedBody.length > 6_000);
+        assert.equal(wikiTitled(env, "Alpha").body, expectedBody);
+        assert.equal(wikiTitled(env, "Beta").body, expectedBody);
+        assert.equal(wikiTitled(env, "Gamma").body, "Gamma wiki.");
     });
 });
 
