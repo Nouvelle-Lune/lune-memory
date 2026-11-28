@@ -177,7 +177,7 @@ function staleMessage(changed: readonly string[]): string {
     return `evidence changed during the pass: ${changed.join(", ")}`;
 }
 
-export function normalizeOrganizerBody(body: string, max = DEFAULT_BODY_CHARS): string {
+export function normalizeMarkdownBody(body: string): string {
     const lines = body
         .replace(/^\s*\n/u, "")
         .trimEnd()
@@ -199,8 +199,11 @@ export function normalizeOrganizerBody(body: string, max = DEFAULT_BODY_CHARS): 
         .map((line) => line.slice(indent))
         .join("\n")
         .replace(/^\s*\n/u, "")
-        .trimEnd()
-        .slice(0, max);
+        .trimEnd();
+}
+
+function normalizeOrganizerBody(body: string, max = DEFAULT_BODY_CHARS): string {
+    return normalizeMarkdownBody(body).slice(0, max);
 }
 
 function timestamp(value: string | null | undefined): number | undefined {
@@ -398,8 +401,6 @@ interface SynthesisPageLimits {
     minWikiItems: number;
     minWikiSessions: number;
     maxWikiPages: number;
-    maxIndexChars: number;
-    maxWikiChars: number;
 }
 
 export function synthesisPageItem(
@@ -1085,10 +1086,8 @@ class ProjectCommit {
                     `a new wiki needs ${limits.minWikiItems} covered L3 items from ${limits.minWikiSessions} sessions`,
                 );
             }
-            const max = op.kind === "index" ? limits.maxIndexChars : limits.maxWikiChars;
-            const body = pageBody(op, normalizeOrganizerBody(op.body, max + 1), lookup);
+            const body = pageBody(op, normalizeMarkdownBody(op.body), lookup);
             if (!body) reject("a page needs a body");
-            if (body.length > max) reject(`the body exceeds ${max} characters`);
             const after: Item = {
                 ...(before ?? synthesisPageItem(op, this.projectId, this.runId, this.at)),
                 title: op.title,

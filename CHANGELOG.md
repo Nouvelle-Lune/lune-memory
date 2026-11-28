@@ -59,8 +59,9 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Graph preset label and table wrapping.** Shorten the Chinese all-active graph preset label to avoid two-line clipping inside compact preset buttons, add vertical padding on `.btn.small`, and prevent `overflow-wrap: anywhere` inside Runs and Branches tables from crushing columns or stretching rows vertically on long names and error messages.
 - **Organizer coverage.** The Organizer gives priority to branch state and items related to the current sessions. Runs warn when part of the project is outside the window, and `GET /api/memory/state` shows current coverage per project.
 - **Memory body formatting and Working State evidence.** Organizer writes remove echoed body fences and common indentation. Working State updates retain up to 50 recent event sources.
-- **Partial wiki refreshes.** A successful index write keeps unfinished wiki pages eligible for the next synthesis after the cooldown. Reverting the run restores the previous set of pending pages. An oversized Project Index gets one shorter draft using the same source material.
-- **Wiki evidence.** Wiki writers receive the cited notes with their trust and anonymous session labels. Shortening keeps that evidence available, and the writer no longer receives project instruction files.
+- **Partial wiki refreshes.** A successful index write keeps unfinished wiki pages eligible for the next synthesis after the cooldown. Reverting the run restores the previous set of pending pages.
+- **Wiki evidence.** Wiki writers receive notes with their trust level and anonymous session labels so they can distinguish direct evidence from inference and one-time actions.
+- **Complete synthesis pages.** Creating or refreshing a Wiki page or Project Index preserves the full grounded body, including citations at the end of a long page.
 - **Memory navigation and synthesis status.** Switching tabs or projects clears the previous item list while the new list loads. The State overview shows when projects are waiting for the synthesis cooldown.
 
 [Unreleased]: https://github.com/Nouvelle-Lune/lune-pi/commits/dev/packages/lune-memory

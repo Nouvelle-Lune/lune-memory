@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 
 import type { Harness, Item, SourceRef } from "../../src/core/types.ts";
-import { MAX_WIKI_BODY_CHARS } from "../../src/dreaming/synthesizer.ts";
 import { createDreamEnv, type DreamEnv } from "../harness/dreaming.ts";
 import {
     addGroundedItems,
@@ -79,8 +78,8 @@ function addSessionWithEvent(
     return { kind: "event", harness, sessionId, eventKey };
 }
 
-describe("synthesizeProject: wiki writer and shortener inputs", () => {
-    it("isolates update/create writer and shortener inputs from instruction files, non-cluster notes, and sibling bodies", async (t) => {
+describe("synthesizeProject: wiki writer inputs", () => {
+    it("isolates update/create writer inputs from instruction files, non-cluster notes, and sibling bodies", async (t) => {
         const instructionCanary = "CANARY_INSTRUCTION_RULE_777";
         const env = setupWithInstructions(t, `# Rules\n${instructionCanary}\n`);
         const clusterIds = addGroundedItems(env, 5, { prefix: "c" });
@@ -113,8 +112,7 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
         });
 
         const newTitle = "New Companion Topic";
-        const oversizedBody = `${"Detail sentence. ".repeat(400)}End.`;
-        assert.ok(oversizedBody.length > MAX_WIKI_BODY_CHARS);
+        const updatedBody = "UPDATED_PRIMARY_WIKI_BODY_CANARY_DEF";
 
         const model = scriptedModel({
             planner: () =>
@@ -127,9 +125,9 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
                 if (title === plannedUpdateTitle) {
                     return {
                         title,
-                        body: oversizedBody,
+                        body: updatedBody,
                         links: clusterIds,
-                        summary: "Updated oversized draft.",
+                        summary: "Updated primary topic draft.",
                     };
                 }
                 return {
@@ -139,12 +137,6 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
                     summary: "New companion.",
                 };
             },
-            shorten: () => ({
-                title: plannedUpdateTitle,
-                body: "Shortened primary topic body.",
-                links: clusterIds,
-                summary: "Shortened.",
-            }),
             index: linkEverything,
         });
 
@@ -193,15 +185,6 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
         assert.ok(!createPrompt.includes(outsideTitle));
         assert.ok(!createPrompt.includes(outsideBody));
         assert.ok(!createPrompt.includes("[outside1]"));
-
-        // Shortener sees sibling titles and excludes shared instructions.
-        const shortenCalls = model.called("shorten");
-        assert.equal(shortenCalls.length, 1);
-        const shortenPrompt = shortenCalls[0]!.user;
-        assert.ok(!shortenPrompt.includes(instructionCanary));
-        assert.ok(!shortenPrompt.includes("CLAUDE.md"));
-        assert.ok(shortenPrompt.includes(siblingTitle));
-        assert.ok(shortenPrompt.includes(newTitle));
     });
 
     it("maps live session identities to consistent opaque labels without exposing raw session IDs or event keys", async (t) => {
@@ -245,15 +228,9 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
             planner: () => planReply([{ title: "Session Labels", itemIds: ids }]),
             wiki: () => ({
                 title: "Session Labels",
-                body: "a".repeat(MAX_WIKI_BODY_CHARS + 100),
+                body: "Session labels summary.",
                 links: ids,
-                summary: "Oversized.",
-            }),
-            shorten: () => ({
-                title: "Session Labels",
-                body: "Shortened body.",
-                links: ids,
-                summary: "Short.",
+                summary: "Session labels.",
             }),
             index: linkEverything,
         });
@@ -262,7 +239,6 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
         assert.equal(result.status, "ok");
 
         const writerPrompt = model.called("wiki")[0]!.user;
-        const shortenPrompt = model.called("shorten")[0]!.user;
         const forbiddenRawTokens = [
             rawAlphaId,
             rawBetaId,
@@ -273,39 +249,37 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
             rawDeadKey,
         ];
 
-        for (const prompt of [writerPrompt, shortenPrompt]) {
-            for (const rawToken of forbiddenRawTokens) {
-                assert.equal(
-                    prompt.includes(rawToken),
-                    false,
-                    `Prompt must not contain raw token ${rawToken}`,
-                );
-            }
-
-            const n1Labels = sessionLabelsFromBullet(bulletLineFor(prompt, "n1"));
-            const n2Labels = sessionLabelsFromBullet(bulletLineFor(prompt, "n2"));
-            const n3Labels = sessionLabelsFromBullet(bulletLineFor(prompt, "n3"));
-            const n4Labels = sessionLabelsFromBullet(bulletLineFor(prompt, "n4"));
-            const n5Labels = sessionLabelsFromBullet(bulletLineFor(prompt, "n5"));
-
-            assert.equal(n1Labels.length, 1);
-            assert.deepEqual(n2Labels, n1Labels);
-
-            assert.equal(n3Labels.length, 1);
-            assert.notEqual(n3Labels[0], n1Labels[0]);
-
-            assert.equal(n5Labels.length, 1);
-            assert.notEqual(n5Labels[0], n1Labels[0]);
-            assert.notEqual(n5Labels[0], n3Labels[0]);
-
-            assert.equal(n4Labels.length, 2);
-            const actualN4Set = new Set(n4Labels);
-            const expectedN4Set = new Set([n1Labels[0]!, n3Labels[0]!]);
-            assert.deepEqual(actualN4Set, expectedN4Set);
+        for (const rawToken of forbiddenRawTokens) {
+            assert.equal(
+                writerPrompt.includes(rawToken),
+                false,
+                `Prompt must not contain raw token ${rawToken}`,
+            );
         }
+
+        const n1Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n1"));
+        const n2Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n2"));
+        const n3Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n3"));
+        const n4Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n4"));
+        const n5Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n5"));
+
+        assert.equal(n1Labels.length, 1);
+        assert.deepEqual(n2Labels, n1Labels);
+
+        assert.equal(n3Labels.length, 1);
+        assert.notEqual(n3Labels[0], n1Labels[0]);
+
+        assert.equal(n5Labels.length, 1);
+        assert.notEqual(n5Labels[0], n1Labels[0]);
+        assert.notEqual(n5Labels[0], n3Labels[0]);
+
+        assert.equal(n4Labels.length, 2);
+        const actualN4Set = new Set(n4Labels);
+        const expectedN4Set = new Set([n1Labels[0]!, n3Labels[0]!]);
+        assert.deepEqual(actualN4Set, expectedN4Set);
     });
 
-    it("preserves exact trust labels and separates direct from inference evidence in writer and shortener prompts", async (t) => {
+    it("preserves exact trust labels and separates direct from inference evidence in the writer prompt", async (t) => {
         const env = setup(t);
         const sessA = addSessionWithEvent(env, "claude", "sess-trust-a", "evt-trust-a");
         const sessB = addSessionWithEvent(env, "claude", "sess-trust-b", "evt-trust-b");
@@ -334,15 +308,9 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
             planner: () => planReply([{ title: "Trust Mix", itemIds: ids }]),
             wiki: () => ({
                 title: "Trust Mix",
-                body: "b".repeat(MAX_WIKI_BODY_CHARS + 100),
+                body: "Trust mix summary.",
                 links: ids,
-                summary: "Oversized.",
-            }),
-            shorten: () => ({
-                title: "Trust Mix",
-                body: "Shortened trust body.",
-                links: ids,
-                summary: "Short.",
+                summary: "Trust mix.",
             }),
             index: linkEverything,
         });
@@ -351,15 +319,12 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
         assert.equal(result.status, "ok");
 
         const writerPrompt = model.called("wiki")[0]!.user;
-        const shortenPrompt = model.called("shorten")[0]!.user;
 
-        for (const prompt of [writerPrompt, shortenPrompt]) {
-            const actualTrusts = Object.fromEntries(
-                specs.map((spec) => [spec.id, trustFromBullet(bulletLineFor(prompt, spec.id))]),
-            );
-            const expectedTrusts = Object.fromEntries(specs.map((spec) => [spec.id, spec.trust]));
-            assert.deepEqual(actualTrusts, expectedTrusts);
-        }
+        const actualTrusts = Object.fromEntries(
+            specs.map((spec) => [spec.id, trustFromBullet(bulletLineFor(writerPrompt, spec.id))]),
+        );
+        const expectedTrusts = Object.fromEntries(specs.map((spec) => [spec.id, spec.trust]));
+        assert.deepEqual(actualTrusts, expectedTrusts);
 
         // Direct items (t1, t3, t5) and inference items (t2, t4) appear in disjoint contiguous ranges.
         const directPositions = ["t1", "t3", "t5"].map((id) => writerPrompt.indexOf(`- [${id}] `));
@@ -371,65 +336,5 @@ describe("synthesizeProject: wiki writer and shortener inputs", () => {
         const inferenceBeforeDirect =
             Math.max(...inferencePositions) < Math.min(...directPositions);
         assert.ok(directBeforeInference || inferenceBeforeDirect);
-    });
-
-    it("includes a bounded short excerpt of each cited note in the shortener input", async (t) => {
-        const env = setup(t);
-        const sessA = addSessionWithEvent(env, "claude", "sess-ex-a", "evt-ex-a");
-        const sessB = addSessionWithEvent(env, "claude", "sess-ex-b", "evt-ex-b");
-
-        const e1Phrase = "Short e1 distinctive phrase: prefer WAL mode.";
-        const e2Leading = "Leading e2 distinctive phrase: keep cache bounded.";
-        const e2TailMarker = "FAR_TAIL_SHOULD_BE_OMITTED_MARKER";
-        const e2Body = `${e2Leading} ${"filler ".repeat(55)}${e2TailMarker}`;
-        assert.ok(e2Body.length > 350);
-
-        env.addItem({
-            id: "e1",
-            kind: "decision",
-            projectId: PROJECT,
-            title: "Decision e1",
-            body: e1Phrase,
-            sources: [sessA],
-        });
-        env.addItem({
-            id: "e2",
-            kind: "decision",
-            projectId: PROJECT,
-            title: "Decision e2",
-            body: e2Body,
-            sources: [sessB],
-        });
-        const restIds = addGroundedItems(env, 3, { prefix: "r" });
-        const allIds = ["e1", "e2", ...restIds];
-
-        const model = scriptedModel({
-            planner: () => planReply([{ title: "Excerpts", itemIds: allIds }]),
-            wiki: () => ({
-                title: "Excerpts",
-                body: `Overview without note phrasing.\n${"z".repeat(MAX_WIKI_BODY_CHARS + 50)}`,
-                links: allIds,
-                summary: "Oversized.",
-            }),
-            shorten: () => ({
-                title: "Excerpts",
-                body: "Shortened summary.",
-                links: allIds,
-                summary: "Short.",
-            }),
-            index: linkEverything,
-        });
-
-        const { result } = await runSynthesis(env, model);
-        assert.equal(result.status, "ok");
-
-        const shortenPrompt = model.called("shorten")[0]!.user;
-        const e1Line = bulletLineFor(shortenPrompt, "e1");
-        const e2Line = bulletLineFor(shortenPrompt, "e2");
-
-        assert.ok(e1Line.includes(e1Phrase));
-        assert.ok(e2Line.includes(e2Leading));
-        assert.equal(e2Line.includes(e2TailMarker), false);
-        assert.ok(e2Line.length < e2Body.length / 2);
     });
 });

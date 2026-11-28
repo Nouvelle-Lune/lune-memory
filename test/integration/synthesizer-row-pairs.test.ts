@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { readSynthesisFacts } from "../../src/dreaming/synthesizer.ts";
 import {
     PLANNER_SYSTEM,
     ROW_ASSIGNMENT_PLANNER_SYSTEM,
@@ -64,6 +65,12 @@ function rowAssignments(
 
 function warningsMatching(warnings: readonly string[], pattern: RegExp): string[] {
     return warnings.filter((warning) => pattern.test(warning));
+}
+
+function indexItemIds(env: DreamEnv): string[] {
+    return (env.store.all("SELECT id FROM items WHERE kind = 'index'") as { id: string }[]).map(
+        (row) => row.id,
+    );
 }
 
 describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
@@ -294,6 +301,7 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
         const { result } = await runSynthesis(env, model, { trigger: "backfill" });
 
         assert.equal(result.status, "ok");
+        assert.equal(result.counts?.indexWritten, true);
         const expected = validRows.map((row) => grounded[row - 1]!).sort();
         assert.deepEqual(listedIds(model.called("wiki")[0]!.user).sort(), expected);
         assert.deepEqual(linksOf(wikiTitled(env, "Clean Cluster")).sort(), expected);
@@ -307,7 +315,7 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
         );
     });
 
-    it("rejects non-array assignments with diagnostics and creates no wiki page", async (t) => {
+    it("fails the pass without writing the index or advancing the watermark when assignments is not an array", async (t) => {
         const env = setup(t);
         addBulkCatalog(env, 300);
 
@@ -325,9 +333,21 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
 
         const { result } = await runSynthesis(env, model, { trigger: "backfill" });
 
+        assert.equal(result.status, "failed");
+        assert.equal(
+            result.error,
+            "Planner row assignments: expected an array of row and topic pairs",
+        );
+        assert.equal(result.counts, null);
         assert.equal(model.called("wiki").length, 0);
+        assert.equal(model.called("index").length, 0);
         assert.equal(activeWikis(env).length, 0);
+        assert.deepEqual(indexItemIds(env), []);
         assert.ok(result.warnings.some((warning) => /Rejected.*row assignments/iu.test(warning)));
+
+        const facts = readSynthesisFacts(env.store, PROJECT);
+        assert.equal(facts.watermark, null);
+        assert.equal(facts.lastRun?.status, "failed");
     });
 });
 
