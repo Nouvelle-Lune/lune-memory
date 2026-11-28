@@ -27,7 +27,14 @@ import { errorMessage, firstSentence, nowIso, safeSegment, writeFileAtomic } fro
 import { checkedOutBranches, projectGitRoots } from "../projects/git.ts";
 import type { Store } from "../store/db.ts";
 import { getEvent, getProject, getSession, listItems, listProjects } from "../store/rows.ts";
-import { fullL1View, l1Entries, renderProjectMap, type FullL1View, type L1Result } from "./l1.ts";
+import {
+    fullL1View,
+    l1Entries,
+    projectOverviewSummary,
+    renderProjectMap,
+    type FullL1View,
+    type L1Result,
+} from "./l1.ts";
 import { projectWikiCoverage } from "./l2.ts";
 import {
     buildScopeLinkLookup,
@@ -487,7 +494,7 @@ function renderProjectIndex(
         renderedOverview &&
         Buffer.byteLength(lines.join("\n"), "utf8") >= COMPACT_INDEX_BYTES
     ) {
-        const preview = firstSentence(wikiLinkLabels(index.body), 300);
+        const preview = projectOverviewSummary(index.body);
         const replacement = `${preview}\n\n[[overview|Full overview]]`;
         if (Buffer.byteLength(replacement, "utf8") < Buffer.byteLength(renderedOverview, "utf8")) {
             lines[overviewPosition] = replacement;

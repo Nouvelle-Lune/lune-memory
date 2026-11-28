@@ -225,7 +225,10 @@ describe("buildL1", () => {
         assert.equal(withoutProjectGuide, expected);
         assert.deepEqual(
             [result.lines, result.bytes],
-            [actual.split("\n").length - 1, Buffer.byteLength(actual)],
+            [
+                expected.split("\n").length,
+                Buffer.byteLength(expected) + Buffer.byteLength(guidanceLines[0]!) + 1,
+            ],
         );
         // The preview points at the scope indexes; an entry names no page and no item id.
         for (const line of memoryBullets(actual)) {

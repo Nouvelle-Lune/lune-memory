@@ -103,7 +103,7 @@ function oneLine(text: string): string {
     return text.replace(/\s+/gu, " ").trim();
 }
 
-function projectMapSummary(body: string): string {
+export function projectOverviewSummary(body: string): string {
     const sentence = firstSentence(wikiLinkLabels(body), Number.POSITIVE_INFINITY);
     if (sentence.length <= PROJECT_MAP_SUMMARY_MAX_CHARS) return sentence;
 
@@ -116,7 +116,7 @@ function projectMapSummary(body: string): string {
     if (end === 0) {
         for (const { index, segment } of projectMapGraphemes.segment(sentence)) {
             const next = index + segment.length;
-            if (next > PROJECT_MAP_SUMMARY_MAX_CHARS) break;
+            if (next >= PROJECT_MAP_SUMMARY_MAX_CHARS) break;
             end = next;
         }
     }
@@ -132,7 +132,7 @@ export function renderProjectMap(
     if (!index && !wiki.length) return [];
 
     const lines = ["## Project map"];
-    const summary = index ? projectMapSummary(index.body) : "";
+    const summary = index ? projectOverviewSummary(index.body) : "";
     if (summary) lines.push("", summary);
 
     const coverage = (item: Item) => wikiCoverage.get(item.id)?.length ?? 0;
