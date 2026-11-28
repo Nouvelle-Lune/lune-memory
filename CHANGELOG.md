@@ -63,7 +63,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Memory body formatting and Working State evidence.** Organizer writes remove echoed body fences and common indentation. Working State updates retain up to 50 recent event sources.
 - **Partial wiki refreshes.** A successful index write keeps unfinished wiki pages eligible for the next synthesis after the cooldown. Reverting the run restores the previous set of pending pages.
 - **Wiki evidence.** Wiki writers receive notes with their trust level and anonymous session labels so they can distinguish direct evidence from inference and one-time actions.
-- **Complete synthesis pages.** Creating or refreshing a Wiki page or Project Index preserves the full grounded body, including citations at the end of a long page.
+- **Complete synthesis pages.** Creating or refreshing a Wiki page or Project Index preserves the full grounded body, including citations at the end of a long page. Index writers also link directly to notes that have no topic page.
 - **Memory navigation and synthesis status.** Switching tabs or projects clears the previous item list while the new list loads. The State overview shows when projects are waiting for the synthesis cooldown.
 
 [Unreleased]: https://github.com/Nouvelle-Lune/lune-pi/commits/dev/packages/lune-memory
