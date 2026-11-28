@@ -263,6 +263,45 @@ test("an Analyzer reply whose candidates are all invalid fails the session and k
     assert.equal(transcriptSearch(env.store, { query: "SQLite" }).hits.length, 1);
 });
 
+const optionalAnalyzerLists = [
+    { key: "noteReviews", invalid: {} },
+    { key: "conflicts", invalid: {} },
+    { key: "unsupported", invalid: {} },
+] as const;
+
+for (const { key, invalid } of optionalAnalyzerLists) {
+    test(`an Analyzer reply whose ${key} entries are all invalid keeps the cursor for a retry`, async (t) => {
+        const env = createDreamEnv(t);
+        seedDecision(env);
+        env.route({ analyzer: { summary: "Malformed.", candidates: [], [key]: [invalid] } });
+
+        const first = await env.pass();
+
+        assert.equal(first.status, "failed");
+        assert.deepEqual(first.failedSessions, ["claude:s1"]);
+        const failed = getSession(env.store, "claude", "s1");
+        assert.match(failed?.lastError ?? "", new RegExp(key, "u"));
+        assert.match(failed?.lastError ?? "", /no valid entries/u);
+        assert.equal(failed?.processedRevision, null);
+        assert.equal(failed?.attempts, 1);
+        assert.equal(
+            count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+            0,
+        );
+        assert.equal(dreamingItems(env, "p1").length, 0);
+
+        // The same events stay available, so a later pass can retry and commit.
+        env.route({ analyzer: analyzerReply([]) });
+        const second = await env.pass();
+
+        assert.equal(second.status, "ok");
+        assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, 1);
+        const analyzed = env.calls.filter((call) => call.role === "analyzer");
+        assert.equal(analyzed.length, 2);
+        assert.match(analyzed[1]?.user ?? "", /We decided to use SQLite/u);
+    });
+}
+
 test("an explicit empty Analyzer result commits the cursor without calling the Organizer", async (t) => {
     const env = createDreamEnv(t);
     seedDecision(env);

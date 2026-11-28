@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import type { EventRow, SessionRow } from "../../src/core/types.ts";
 import { labelEvents, parseAnalyzerReply } from "../../src/dreaming/analyzer.ts";
 import type { SessionSnapshot } from "../../src/memory/session-snapshot.ts";
+import { makeItem } from "../harness/memory.ts";
 
 const AT = "2026-01-01T00:00:00.000Z";
 
@@ -94,6 +95,17 @@ function parse(reply: Record<string, unknown>): {
     return { result: parseAnalyzerReply(reply, snapshot, labels, warnings), warnings };
 }
 
+function parseWith(
+    reply: Record<string, unknown>,
+    overrides: Partial<SessionSnapshot>,
+): { result: ReturnType<typeof parseAnalyzerReply>; warnings: string[] } {
+    const warnings: string[] = [];
+    return {
+        result: parseAnalyzerReply(reply, { ...snapshot, ...overrides }, labels, warnings),
+        warnings,
+    };
+}
+
 describe("parseAnalyzerReply candidates shape", () => {
     it("requires an explicit candidates array", () => {
         assert.throws(
@@ -148,5 +160,97 @@ describe("parseAnalyzerReply candidates shape", () => {
         assert.deepEqual(result.conflicts, []);
         assert.deepEqual(result.unsupported, []);
         assert.deepEqual(warnings, []);
+    });
+});
+
+describe("parseAnalyzerReply optional collections", () => {
+    const note = makeItem({ id: "n1", kind: "note", title: "Pending note", body: "Pending." });
+    const lost = makeItem({ id: "i-lost", title: "Lost evidence" });
+    const cases: Array<{
+        key: "noteReviews" | "conflicts" | "unsupported";
+        valid: Record<string, unknown>;
+        invalid: Record<string, unknown>;
+        warning: RegExp;
+        overrides: Partial<SessionSnapshot>;
+        count: (result: ReturnType<typeof parseAnalyzerReply>) => number;
+    }> = [
+        {
+            key: "noteReviews",
+            valid: {
+                noteId: "n1",
+                action: "keep",
+                title: null,
+                body: null,
+                evidence: [],
+                reason: "Still accurate.",
+            },
+            invalid: { noteId: "n2", action: "keep" },
+            warning: /unknown note/u,
+            overrides: { notes: [note] },
+            count: (result) => result.noteReviews.length,
+        },
+        {
+            key: "conflicts",
+            valid: { text: "The two events disagree.", evidence: ["e1"] },
+            invalid: { text: "   " },
+            warning: /conflict/u,
+            overrides: {},
+            count: (result) => result.conflicts.length,
+        },
+        {
+            key: "unsupported",
+            valid: { id: "i-lost", reason: "Its evidence is gone." },
+            invalid: { id: "i-elsewhere" },
+            warning: /not an item to review/u,
+            overrides: { earlier: [lost], review: new Set(["i-lost"]) },
+            count: (result) => result.unsupported.length,
+        },
+    ];
+
+    for (const { key, valid, invalid, warning, overrides, count } of cases) {
+        it(`rejects the ${key} array when every entry is invalid`, () => {
+            assert.throws(
+                () =>
+                    parseWith(
+                        { summary: "Malformed.", candidates: [], [key]: [invalid] },
+                        overrides,
+                    ),
+                /has no valid entries/u,
+            );
+        });
+
+        it(`keeps a valid ${key} entry beside an invalid sibling and warns`, () => {
+            const { result, warnings } = parseWith(
+                { summary: "Mixed.", candidates: [], [key]: [invalid, valid] },
+                overrides,
+            );
+
+            const expected = 1;
+            const actual = count(result);
+            assert.equal(actual, expected);
+            assert.ok(
+                warnings.some((entry) => warning.test(entry)),
+                `no warning for the dropped ${key} entry: ${warnings.join("\n")}`,
+            );
+        });
+    }
+
+    it("does not reject an unsupported entry that a valid candidate updates", () => {
+        const { result, warnings } = parseWith(
+            {
+                summary: "Mixed.",
+                candidates: [candidate({ updates: "i-lost" })],
+                unsupported: [{ id: "i-lost", reason: "Its evidence is gone." }],
+            },
+            { earlier: [lost], review: new Set(["i-lost"]) },
+        );
+
+        assert.equal(result.candidates.length, 1);
+        assert.equal(result.candidates[0]?.updates, "i-lost");
+        assert.deepEqual(result.unsupported, []);
+        assert.ok(
+            warnings.some((warning) => warning.includes("also updated")),
+            warnings.join("\n"),
+        );
     });
 });

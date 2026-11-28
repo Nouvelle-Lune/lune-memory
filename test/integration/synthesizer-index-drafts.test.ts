@@ -221,4 +221,62 @@ describe("synthesizeProject: index navigation completion", () => {
         assert.equal(resolved.filter((link) => link.targetItem?.id === "w1").length, 1);
         assert.equal(index.body.split("[[Decisions").length - 1, 1);
     });
+
+    it("follows nested list links and ignores links inside HTML comments", async (t) => {
+        const env = setup(t);
+        const ids = addGroundedItems(env, 6);
+        const wikiItems = ids.slice(0, 5);
+        const uncoveredId = ids[5]!;
+        addPage(env, "wiki", "w1", wikiItems, { title: "Decisions" });
+        addPage(env, "wiki", "w2", wikiItems, { title: "Storage" });
+        const writerBody = [
+            "- Topics",
+            "    - [[Decisions]]",
+            "",
+            "<!-- [[Storage]] -->",
+            `Uncovered: [[Decision ${uncoveredId}]].`,
+        ].join("\n");
+
+        const model = scriptedModel({
+            planner: () => planReply([]),
+            index: () => ({
+                body: writerBody,
+                links: ["w1", "w2", uncoveredId],
+                summary: "Index.",
+            }),
+        });
+
+        const { result } = await runSynthesis(env, model);
+
+        assert.equal(result.status, "ok");
+        assert.equal(result.counts?.indexWritten, true);
+        const [row] = indexRows(env);
+        assert.ok(row);
+        const index = itemOf(env, row.id);
+
+        // The writer body stays the prefix; the hidden mention does not count as navigation.
+        assert.equal(index.body.slice(0, writerBody.length), writerBody);
+        assert.ok(index.body.indexOf("### Wiki pages") > writerBody.length);
+
+        const actualLinks = linksOf(index);
+        const items = listItems(env.store, {
+            scope: "project",
+            projectId: PROJECT,
+            status: ["active"],
+        });
+        const resolved = resolvePageLinks(
+            index.body,
+            buildPageLinkLookup(items, [], actualLinks),
+            actualLinks,
+            extractVisibleWikiLinks(index.body),
+        );
+        // The nested list link is visible, so it is not repeated in the appended navigation.
+        const decisions = resolved.filter((link) => link.targetItem?.id === "w1");
+        assert.equal(decisions.length, 1);
+        assert.ok(decisions[0]!.start < writerBody.length);
+        // The commented link is invisible, so real navigation is appended for that page.
+        const storage = resolved.filter((link) => link.targetItem?.id === "w2");
+        assert.equal(storage.length, 1);
+        assert.ok(storage[0]!.start > writerBody.length);
+    });
 });

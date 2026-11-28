@@ -1089,18 +1089,23 @@ function completeIndexNavigation(
         }
         additions.push(`- ${text}`);
     }
-    const navigation = additions.length ? `### Wiki pages\n\n${additions.join("\n")}` : "";
-    const fence = navigation ? closingWikiNavigationFence(draft.op.body) : null;
-    const body = navigation
-        ? `${draft.op.body}\n\n${fence ? `${fence}\n\n` : ""}${navigation}`
-        : draft.op.body;
-    const visibleIds = new Set(
-        resolvePageLinks(body, lookup, links, extractVisibleWikiLinks(body)).flatMap(
-            ({ targetItem }) => (targetItem ? [targetItem.id] : []),
-        ),
-    );
-    if (!wikiIds.every((id) => visibleIds.has(id)))
-        return { reason: "cannot append visible wiki navigation" };
+    if (!additions.length) return { draft: { ...draft, op: { ...draft.op, links } } };
+    const navigation = `### Wiki pages\n\n${additions.join("\n")}`;
+    let body = `${draft.op.body}\n\n${navigation}`;
+    const allVisible = (text: string): boolean => {
+        const visibleIds = new Set(
+            resolvePageLinks(text, lookup, links, extractVisibleWikiLinks(text)).flatMap(
+                ({ targetItem }) => (targetItem ? [targetItem.id] : []),
+            ),
+        );
+        return wikiIds.every((id) => visibleIds.has(id));
+    };
+    if (!allVisible(body)) {
+        const fence = closingWikiNavigationFence(draft.op.body);
+        if (!fence) return { reason: "cannot append visible wiki navigation" };
+        body = `${draft.op.body}\n\n${fence}\n\n${navigation}`;
+        if (!allVisible(body)) return { reason: "cannot append visible wiki navigation" };
+    }
     return {
         draft: {
             ...draft,

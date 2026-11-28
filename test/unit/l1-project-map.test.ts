@@ -323,6 +323,27 @@ describe("L1 Project map wiki links", () => {
         assert.ok(!section.includes(indented.title));
     });
 
+    it("follows nested lists and ignores links inside HTML comments", () => {
+        const nested = wiki("Nested Topic");
+        const next = wiki("Next Topic");
+        const hidden = wiki("Hidden Topic");
+        indexWithLinks([
+            "- Topics",
+            `    - [[${nested.title}]]`,
+            `- [[${next.title}]]`,
+            `<!-- [[${hidden.title}]] -->`,
+        ]);
+
+        const result = buildL1(store, paths, { projectId, branch: "main" });
+        const section = extractProjectMapSection(result.text);
+
+        const expected = [nested, next].map(
+            (item) => `- [${item.title}](<wiki/${itemFileName(item)}.md>)`,
+        );
+        assert.deepEqual(projectMapWikiLines(section), expected);
+        assert.ok(!section.includes(hidden.title));
+    });
+
     it("keeps the first eight linked wiki pages in index order", () => {
         const wikis = Array.from({ length: 10 }, (_, i) => wiki(`Topic ${i}`));
         indexWithLinks([...wikis].reverse().map((item) => `[[${item.title}]]`));

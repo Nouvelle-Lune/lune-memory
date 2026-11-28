@@ -1,3 +1,6 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
+import type { Nodes } from "mdast";
+
 import type { Item } from "../core/types.ts";
 import { isShown, itemFileName, itemFolder } from "./view-items.ts";
 
@@ -35,49 +38,91 @@ export function extractWikiLinks(body: string): ParsedWikiLink[] {
     });
 }
 
-function visibleWikiLinkContext(body: string): {
-    links: ParsedWikiLink[];
-    closingFence: string | null;
-} {
-    const state: { fence?: { character: string; length: number } } = {};
-    const prose = body
-        .split("\n")
-        .map((line) => {
-            const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
-            if (state.fence) {
-                if (
-                    marker &&
-                    marker[1]![0] === state.fence.character &&
-                    marker[1]!.length >= state.fence.length &&
-                    /^\s*$/u.test(marker[2]!)
-                )
-                    state.fence = undefined;
-                return " ".repeat(line.length);
-            }
-            if (marker && (marker[1]![0] !== "`" || !marker[2]!.includes("`"))) {
-                state.fence = { character: marker[1]![0]!, length: marker[1]!.length };
-                return " ".repeat(line.length);
-            }
-            return /^(?: {4}|\t)/u.test(line) ? " ".repeat(line.length) : line;
-        })
-        .join("\n")
-        .replace(/(?<![`\\])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu, (span) => " ".repeat(span.length));
-    const links = extractWikiLinks(prose).filter((link) => {
-        const before = prose.slice(0, link.start).match(/\\+$/u)?.[0].length ?? 0;
-        return before % 2 === 0;
-    });
-    return {
-        links,
-        closingFence: state.fence ? state.fence.character.repeat(state.fence.length) : null,
-    };
+function walkMarkdown(node: Nodes, visit: (node: Nodes) => void): void {
+    visit(node);
+    if ("children" in node) {
+        for (const child of node.children) walkMarkdown(child, visit);
+    }
 }
 
 export function extractVisibleWikiLinks(body: string): ParsedWikiLink[] {
-    return visibleWikiLinkContext(body).links;
+    const links: ParsedWikiLink[] = [];
+    walkMarkdown(fromMarkdown(body), (node) => {
+        if (node.type !== "paragraph" && node.type !== "heading") return;
+        const start = node.position?.start.offset;
+        const end = node.position?.end.offset;
+        if (start === undefined || end === undefined) return;
+        const ranges: Array<{ start: number; end: number }> = [];
+        walkMarkdown(node, (child) => {
+            if (child.type !== "text") return;
+            const begin = child.position?.start.offset;
+            const finish = child.position?.end.offset;
+            if (begin !== undefined && finish !== undefined)
+                ranges.push({ start: begin, end: finish });
+        });
+        const visibleBrackets = (offset: number): boolean => {
+            const preceding = body.slice(0, offset).match(/\\+$/u)?.[0].length ?? 0;
+            return (
+                preceding % 2 === 0 &&
+                ranges.some((range) => offset >= range.start && offset + 2 <= range.end)
+            );
+        };
+        const source = body.slice(start, end);
+        const masked = source.split("");
+        for (let index = 0; index + 1 < source.length; index++) {
+            const pair = source.slice(index, index + 2);
+            if ((pair === "[[" || pair === "]]") && !visibleBrackets(start + index)) {
+                masked[index] = " ";
+                masked[index + 1] = " ";
+                index++;
+            }
+        }
+        for (const link of extractWikiLinks(masked.join(""))) {
+            const absoluteStart = start + link.start;
+            const absoluteEnd = start + link.end;
+            const raw = body.slice(absoluteStart, absoluteEnd);
+            const targetEnd = 2 + link.target.length;
+            const anchorEnd = targetEnd + (link.anchor?.length ?? 0);
+            links.push({
+                ...link,
+                raw,
+                target: raw.slice(2, targetEnd),
+                anchor: link.anchor === null ? null : raw.slice(targetEnd, anchorEnd),
+                alias: link.alias === null ? null : raw.slice(anchorEnd + 1, -2),
+                start: absoluteStart,
+                end: absoluteEnd,
+            });
+        }
+    });
+    return links;
 }
 
 export function closingWikiNavigationFence(body: string): string | null {
-    return visibleWikiLinkContext(body).closingFence;
+    let closing: string | null = null;
+    const endOfBody = body.trimEnd().length;
+    walkMarkdown(fromMarkdown(body), (node) => {
+        const start = node.position?.start.offset;
+        const end = node.position?.end.offset;
+        if (start === undefined || end === undefined || end < endOfBody) return;
+        const raw = body.slice(start, end);
+        if (node.type === "html" && raw.startsWith("<!--") && !raw.includes("-->")) {
+            closing = "-->";
+        } else if (node.type === "code") {
+            const marker = /^(`{3,}|~{3,})/u.exec(raw)?.[1];
+            if (!marker) return;
+            const lines = raw.split("\n");
+            const last = lines[lines.length - 1]!.trim();
+            if (
+                lines.length > 1 &&
+                new RegExp(`^${marker[0]}{${marker.length},}\\s*$`, "u").test(last)
+            )
+                return;
+            const lineStart = body.lastIndexOf("\n", start - 1) + 1;
+            const prefix = body.slice(lineStart, start).replace(/[^\s>]/gu, " ");
+            closing = `${prefix}${marker}`;
+        }
+    });
+    return closing;
 }
 
 export function wikiLinkLabels(body: string): string {
