@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { EventRow, SessionRow } from "../../src/core/types.ts";
-import { labelEvents, parseAnalyzerReply } from "../../src/dreaming/analyzer.ts";
+import {
+    ANALYZER_SYSTEM,
+    labelEvents,
+    parseAnalyzerReply,
+    renderAnalyzerInput,
+} from "../../src/dreaming/analyzer.ts";
 import type { SessionSnapshot } from "../../src/memory/session-snapshot.ts";
 import { makeItem } from "../harness/memory.ts";
 
@@ -105,6 +110,42 @@ function parseWith(
         warnings,
     };
 }
+
+describe("Analyzer review requests", () => {
+    const note = makeItem({ id: "n1", kind: "note", title: "Pending note", body: "Pending." });
+    const earlier = makeItem({ id: "i1", title: "Earlier decision" });
+    const cases = [
+        { name: "no review targets", notes: [], review: new Set<string>(), fields: [] },
+        {
+            name: "a provisional note",
+            notes: [note],
+            review: new Set<string>(),
+            fields: ["noteReviews"],
+        },
+        {
+            name: "an item that lost evidence",
+            notes: [],
+            review: new Set([earlier.id]),
+            fields: ["unsupported"],
+        },
+    ];
+
+    for (const { name, notes, review, fields } of cases) {
+        it(`requests only applicable review fields with ${name}`, () => {
+            const input = {
+                snapshot: { ...snapshot, notes, earlier: [earlier], review },
+                projectName: "Sample",
+                projectItems: [],
+                instructions: [],
+            };
+            const prompt = `${ANALYZER_SYSTEM}\n${renderAnalyzerInput(input, labels)}`;
+            const actual = ["noteReviews", "unsupported"].filter((field) => prompt.includes(field));
+            const expected = fields;
+
+            assert.deepEqual(actual, expected);
+        });
+    }
+});
 
 describe("parseAnalyzerReply candidates shape", () => {
     it("requires an explicit candidates array", () => {
