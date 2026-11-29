@@ -184,8 +184,9 @@ export const MCP_TOOLS = [
         name: "note_write",
         title: "Write a memory note",
         description:
-            "Record a user requirement, decision, reusable finding or open task while its scope and reasons are clear. " +
-            "The note is provisional until Dreaming reviews its evidence. Session history is already searchable.",
+            "Record one requirement, decision, reusable finding, or open task that will matter in a later session. Check for an existing note before writing. " +
+            "For a fix or procedure, summarize what worked, why it worked when known, and when to apply it. Include the reusable information that goes beyond what the repository already provides. " +
+            "Cite supporting events or memory items when available. To correct a reviewed note, write a new note and cite the original. A note is provisional until Dreaming reviews its evidence.",
         inputSchema: {
             type: "object",
             properties: {

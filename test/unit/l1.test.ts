@@ -510,8 +510,21 @@ describe("buildL1 budget", () => {
             body: "Base.",
             updatedAt: at(1),
         });
+        const base = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+        assert.equal(base.overBudget, false);
+
+        // Exception entries add two lines each, so an odd base needs one single-line entry to reach
+        // the limit exactly. Keep the filler older than every exception so the recent order holds.
+        if ((L1_MAX_LINES - base.lines) % 2 === 1) {
+            add({
+                id: "i-filler",
+                kind: "preference",
+                title: "Filler",
+                body: "Filler.",
+                updatedAt: at(-1),
+            });
+        }
         const baseline = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
-        assert.equal(baseline.overBudget, false);
 
         // Each exception entry adds its bullet and its second line to the complete compact list.
         const pairs = (L1_MAX_LINES - baseline.lines) / 2;

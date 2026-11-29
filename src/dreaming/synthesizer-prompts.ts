@@ -164,7 +164,7 @@ export const ORGANIZER_L3_ONLY_PATCH: OrganizerL3OnlyPatch = {
 - preference: how the user wants agents to work in this project.
 - decision: a project decision and its reason.
 - fact: a stable fact about the project, its tools or its environment.
-- lesson: a lesson from a failure, and what to do instead.
+- lesson: a reusable takeaway from a success or a setback that explains what to do next time, when it applies, and why when known.
 - open_item: work that is still to do. Set "branch" when the work belongs to one Git branch.
 - reference: where to find something, for example a file, a document or a command.
 - working_state: the current progress on one Git branch: what is done and what is next. Keep one working_state item per branch, and set "branch".

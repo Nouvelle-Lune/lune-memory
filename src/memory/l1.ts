@@ -278,8 +278,9 @@ function guidance(
         );
     lines.push(
         markdownLink("Global memory and project directory", globalViewPaths(paths).index),
-        "Search original sessions with `transcript_search` whenever their details or context would help.",
-        "Record useful facts, decisions, or lessons as they arise with the `note_write` tool.",
+        "Use the project or global index to find relevant memory. Use `memory_location` when you need a path and `transcript_search` to verify details in the original conversation.",
+        "When work reveals something that should guide a later session, check for a matching note and record new knowledge with `note_write`. Before finishing a task that yielded reusable knowledge, capture what is still missing.",
+        "Use `note_update` to correct a provisional note from this session. Use `note_retract` to withdraw a wrong or obsolete note this session wrote.",
     );
     if (sessionId) {
         lines.push(
