@@ -44,7 +44,7 @@ import {
 } from "../store/rows.ts";
 import {
     buildScopeLinkLookup,
-    extractWikiLinks,
+    extractVisibleWikiLinks,
     itemReferenceRelation,
     linkSnippet,
     resolveWikiLink,
@@ -728,7 +728,7 @@ function readLinkCounts(
         const scoped = listScopeItems(store, scope, projectId);
         const lookup = buildScopeLinkLookup(scoped, { includeRetired: true });
         for (const item of scoped) {
-            const links = extractWikiLinks(item.body);
+            const links = extractVisibleWikiLinks(item.body);
             if (candidates.has(item.id))
                 outgoingLinks.set(item.id, itemSourceCount(item) + links.length);
             const targets = new Set<string>();
@@ -898,6 +898,8 @@ export interface ItemDetailResponse {
     outgoingLinks: Array<{
         relation: LinkRelation;
         rawTarget: string;
+        start?: number;
+        end?: number;
         alias: string | null;
         anchor: string | null;
         target: ItemReference | null;
@@ -1050,11 +1052,15 @@ export function inspectMemoryItem(
             target: target ? itemReference(target) : null,
         });
     }
-    for (const { target: rawTarget, alias, anchor } of extractWikiLinks(item.body)) {
+    for (const { target: rawTarget, alias, anchor, start, end } of extractVisibleWikiLinks(
+        item.body,
+    )) {
         const target = resolveWikiLink(rawTarget, lookup);
         outgoingLinks.push({
             relation: "wikilink",
             rawTarget,
+            start,
+            end,
             alias,
             anchor,
             target: target ? itemReference(target) : null,
@@ -1075,7 +1081,7 @@ export function inspectMemoryItem(
             });
     }
     for (const source of items) {
-        const link = extractWikiLinks(source.body).find(
+        const link = extractVisibleWikiLinks(source.body).find(
             (ref) => resolveWikiLink(ref.target, lookup)?.id === id,
         );
         if (link)

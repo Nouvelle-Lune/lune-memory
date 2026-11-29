@@ -13,27 +13,32 @@ function isSafeExternalUrl(raw) {
     }
 }
 
-function buildLinkResolver(outgoingLinks) {
-    const byKey = new Map();
-    for (const entry of outgoingLinks ?? []) {
-        if (entry.rawTarget) {
-            const key = entry.rawTarget.trim().toLowerCase();
-            if (!byKey.has(key) || (entry.target && !byKey.get(key)?.target)) {
-                byKey.set(key, entry);
-            }
-        }
-        if (entry.target?.title) {
-            const titleKey = entry.target.title.trim().toLowerCase();
-            if (!byKey.has(titleKey)) byKey.set(titleKey, entry);
-        }
-        if (entry.target?.id) {
-            byKey.set(entry.target.id.toLowerCase(), entry);
-        }
+// Block formatting trims and rejoins source lines. Tag the parser's exact occurrences first so
+// identical text in a comment or code sample cannot resolve to a navigation button.
+function prepareWikiLinks(body, outgoingLinks) {
+    let prefix = "\uE000";
+    while (body.includes(prefix)) prefix += "\uE000";
+    const entries = new Map();
+    const parts = [];
+    let cursor = 0;
+    for (const entry of outgoingLinks) {
+        if (entry.relation !== "wikilink") continue;
+        const { start, end } = entry;
+        if (
+            !Number.isInteger(start) ||
+            !Number.isInteger(end) ||
+            start < cursor ||
+            end <= start ||
+            end > body.length
+        )
+            continue;
+        const key = `\uE002${prefix}${entries.size}\uE001`;
+        entries.set(key, entry);
+        parts.push(body.slice(cursor, start), key);
+        cursor = end;
     }
-    return (target) => {
-        const cleaned = target.trim().replace(/\.md$/iu, "").toLowerCase();
-        return byKey.get(cleaned) ?? byKey.get(target.trim().toLowerCase()) ?? null;
-    };
+    parts.push(body.slice(cursor));
+    return { text: parts.join(""), resolveLink: (key) => entries.get(key) };
 }
 
 /**
@@ -43,7 +48,7 @@ function renderInline(text, resolveLink, onNavigateItem) {
     const nodes = [];
     // Tokenize inline constructs left-to-right without recursive innerHTML.
     const pattern =
-        /`([^`\n]+)`|\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]*))?\]\]|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*/gu;
+        /`([^`\n]+)`|(\uE002\uE000+\d+\uE001)|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*/gu;
     let last = 0;
     let match;
     while ((match = pattern.exec(text)) !== null) {
@@ -51,10 +56,14 @@ function renderInline(text, resolveLink, onNavigateItem) {
         if (match[1] !== undefined) {
             nodes.push(h("code", {}, match[1]));
         } else if (match[2] !== undefined) {
-            const rawTarget = match[2].trim();
-            const alias = match[4]?.trim() || rawTarget;
-            const resolved = resolveLink(rawTarget);
-            const target = resolved?.target ?? null;
+            const entry = resolveLink(match[2]);
+            if (!entry) {
+                nodes.push(match[0]);
+                last = match.index + match[0].length;
+                continue;
+            }
+            const alias = entry.alias?.trim() || entry.rawTarget.trim();
+            const target = entry.target;
             if (target && onNavigateItem) {
                 const statusClass =
                     target.status === "retired"
@@ -81,20 +90,31 @@ function renderInline(text, resolveLink, onNavigateItem) {
                     h("span", { class: "wikilink ghost", title: t("unresolvedLink") }, alias),
                 );
             }
-        } else if (match[5] !== undefined && match[6] !== undefined) {
-            const label = match[5];
-            const href = match[6].replace(/^<|>$/gu, "");
-            if (isSafeExternalUrl(href)) {
-                nodes.push(h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label));
+        } else if (match[3] !== undefined && match[4] !== undefined) {
+            const rawLabel = match[3];
+            const href = match[4].replace(/^<|>$/gu, "");
+            const safeLink = (text) =>
+                h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+            const safe = isSafeExternalUrl(href);
+            if (!rawLabel.includes("\uE002")) {
+                nodes.push(safe ? safeLink(rawLabel) : match[0]);
             } else {
-                nodes.push(match[0]);
+                const label = renderInline(rawLabel, resolveLink, onNavigateItem);
+                if (safe) {
+                    // Wiki buttons in an external link label need separate interactive targets.
+                    nodes.push(
+                        ...label.map((part) => (typeof part === "string" ? safeLink(part) : part)),
+                    );
+                } else {
+                    nodes.push("[", ...label, `](${match[4]})`);
+                }
             }
+        } else if (match[5] !== undefined) {
+            nodes.push(h("strong", {}, ...renderInline(match[5], resolveLink, onNavigateItem)));
+        } else if (match[6] !== undefined) {
+            nodes.push(h("del", {}, ...renderInline(match[6], resolveLink, onNavigateItem)));
         } else if (match[7] !== undefined) {
-            nodes.push(h("strong", {}, ...renderInline(match[7], resolveLink, onNavigateItem)));
-        } else if (match[8] !== undefined) {
-            nodes.push(h("del", {}, ...renderInline(match[8], resolveLink, onNavigateItem)));
-        } else if (match[9] !== undefined) {
-            nodes.push(h("em", {}, ...renderInline(match[9], resolveLink, onNavigateItem)));
+            nodes.push(h("em", {}, ...renderInline(match[7], resolveLink, onNavigateItem)));
         }
         last = match.index + match[0].length;
     }
@@ -171,11 +191,13 @@ function splitTableRow(line) {
  * Render Markdown text into a safe DOM container.
  */
 export function renderMarkdown(body, { outgoingLinks = [], onNavigateItem } = {}) {
+    const { text, resolveLink } = prepareWikiLinks(String(body ?? ""), outgoingLinks);
+    return renderBlocks(text, resolveLink, onNavigateItem);
+}
+
+function renderBlocks(text, resolveLink, onNavigateItem) {
     const container = h("div", { class: "md-body" });
-    const resolveLink = buildLinkResolver(outgoingLinks);
-    const lines = String(body ?? "")
-        .replace(/\r\n?/gu, "\n")
-        .split("\n");
+    const lines = text.replace(/\r\n?/gu, "\n").split("\n");
     let i = 0;
 
     while (i < lines.length) {
@@ -240,7 +262,7 @@ export function renderMarkdown(body, { outgoingLinks = [], onNavigateItem } = {}
                 h(
                     "blockquote",
                     { class: "md-quote" },
-                    renderMarkdown(quoteLines.join("\n"), { outgoingLinks, onNavigateItem }),
+                    renderBlocks(quoteLines.join("\n"), resolveLink, onNavigateItem),
                 ),
             );
             continue;

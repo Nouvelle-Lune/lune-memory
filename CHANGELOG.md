@@ -66,5 +66,6 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Wiki evidence.** Wiki writers receive notes with their trust level and anonymous session labels so they can distinguish direct evidence from inference and one-time actions.
 - **Complete synthesis pages.** Creating or refreshing a Wiki page or Project Index preserves the full grounded body, including citations at the end of a long page. Index writers also link directly to notes that have no topic page.
 - **Memory navigation and synthesis status.** Switching tabs or projects clears the previous item list while the new list loads. The State overview shows when projects are waiting for the synthesis cooldown.
+- **Wiki links in the Project Index.** A Markdown reference with the same name as a Wiki page now allows the index to be saved and linked from startup. The web console uses the same visible link positions, including links in nested lists and external link labels.
 
 [Unreleased]: https://github.com/Nouvelle-Lune/lune-pi/commits/dev/packages/lune-memory

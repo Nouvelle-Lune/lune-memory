@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { extractVisibleWikiLinks } from "../../src/memory/links.ts";
 
 // The startup Project map and index navigation completion share this visibility contract: a link
-// counts only when `marked` renders it outside code, and HTML comments are never rendered.
+// counts only where the page renderer shows its text, outside code, HTML comments and attributes.
 const cases: Array<{ name: string; body: string; visible: string[] }> = [
     { name: "plain prose", body: "Start with [[Plain]].", visible: ["Plain"] },
     {
@@ -36,6 +36,26 @@ const cases: Array<{ name: string; body: string; visible: string[] }> = [
     {
         name: "a multi-line HTML comment",
         body: "<!--\n[[Hidden]]\n-->\n[[Shown]]",
+        visible: ["Shown"],
+    },
+    {
+        name: "a same-name Markdown reference definition",
+        body: "[[Storage]]\n\n[Storage]: /wiki/storage",
+        visible: ["Storage"],
+    },
+    {
+        name: "an HTML block with visible text",
+        body: "<div>\n[[Visible]]\n</div>",
+        visible: ["Visible"],
+    },
+    {
+        name: "an HTML block containing a comment",
+        body: "<div>\n<!-- [[Hidden]] -->\n[[Visible]]\n</div>",
+        visible: ["Visible"],
+    },
+    {
+        name: "an HTML tag attribute",
+        body: '<div title="[[Hidden]]">[[Shown]]</div>',
         visible: ["Shown"],
     },
 ];

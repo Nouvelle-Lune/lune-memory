@@ -46,55 +46,100 @@ function walkMarkdown(node: Nodes, visit: (node: Nodes) => void): void {
 }
 
 export function extractVisibleWikiLinks(body: string): ParsedWikiLink[] {
-    const links: ParsedWikiLink[] = [];
-    walkMarkdown(fromMarkdown(body), (node) => {
-        if (node.type !== "paragraph" && node.type !== "heading") return;
+    const candidates = Array.from(
+        body.matchAll(new RegExp(`(?=(${WIKILINK.source}))`, "gu")),
+        (match): ParsedWikiLink => ({
+            raw: match[1]!,
+            target: match[2]!,
+            anchor: match[3] ?? null,
+            alias: match[4] ?? null,
+            start: match.index,
+            end: match.index + match[1]!.length,
+        }),
+    ).filter(
+        (link) =>
+            !(
+                body[link.start + 2] === "[" &&
+                body[link.end] === "]" &&
+                (body[link.end + 1] === "(" || body[link.end + 1] === "[")
+            ),
+    );
+    const escaped = (offset: number): boolean => {
+        let index = offset;
+        while (index > 0 && body[index - 1] === "\\") index--;
+        return (offset - index) % 2 !== 0;
+    };
+    const masked = body.split("");
+    for (const link of candidates) {
+        if (escaped(link.start)) continue;
+        for (const offset of [link.start, link.start + 1, link.end - 2, link.end - 1])
+            masked[offset] = "x";
+    }
+
+    const groups: Array<Array<{ start: number; end: number }>> = [];
+    const htmlToken =
+        /<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\?[\s\S]*?\?>|<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:[^>"']|"[^"]*"|'[^']*')*>/gu;
+    const hiddenTags = new Set(["script", "style", "template", "textarea", "title", "pre", "code"]);
+    const addHtmlRanges = (
+        node: Nodes,
+        ranges: Array<{ start: number; end: number }>,
+        hidden: string[],
+    ) => {
         const start = node.position?.start.offset;
         const end = node.position?.end.offset;
         if (start === undefined || end === undefined) return;
-        const ranges: Array<{ start: number; end: number }> = [];
-        walkMarkdown(node, (child) => {
-            if (child.type !== "text") return;
-            const begin = child.position?.start.offset;
-            const finish = child.position?.end.offset;
-            if (begin !== undefined && finish !== undefined)
-                ranges.push({ start: begin, end: finish });
-        });
-        const visibleBrackets = (offset: number): boolean => {
-            const preceding = body.slice(0, offset).match(/\\+$/u)?.[0].length ?? 0;
-            return (
-                preceding % 2 === 0 &&
-                ranges.some((range) => offset >= range.start && offset + 2 <= range.end)
-            );
-        };
-        const source = body.slice(start, end);
-        const masked = source.split("");
-        for (let index = 0; index + 1 < source.length; index++) {
-            const pair = source.slice(index, index + 2);
-            if ((pair === "[[" || pair === "]]") && !visibleBrackets(start + index)) {
-                masked[index] = " ";
-                masked[index + 1] = " ";
-                index++;
+        const raw = body.slice(start, end);
+        let cursor = 0;
+        for (const token of raw.matchAll(htmlToken)) {
+            if (!hidden.length && token.index > cursor)
+                ranges.push({ start: start + cursor, end: start + token.index });
+            const tag = /^<\/?([a-zA-Z][a-zA-Z0-9:-]*)\b/u.exec(token[0])?.[1]?.toLowerCase();
+            if (tag && hiddenTags.has(tag)) {
+                if (token[0].startsWith("</")) {
+                    const index = hidden.lastIndexOf(tag);
+                    if (index >= 0) hidden.splice(index);
+                } else if (!token[0].endsWith("/>")) hidden.push(tag);
             }
+            cursor = token.index + token[0].length;
         }
-        for (const link of extractWikiLinks(masked.join(""))) {
-            const absoluteStart = start + link.start;
-            const absoluteEnd = start + link.end;
-            const raw = body.slice(absoluteStart, absoluteEnd);
-            const targetEnd = 2 + link.target.length;
-            const anchorEnd = targetEnd + (link.anchor?.length ?? 0);
-            links.push({
-                ...link,
-                raw,
-                target: raw.slice(2, targetEnd),
-                anchor: link.anchor === null ? null : raw.slice(targetEnd, anchorEnd),
-                alias: link.alias === null ? null : raw.slice(anchorEnd + 1, -2),
-                start: absoluteStart,
-                end: absoluteEnd,
-            });
-        }
+        if (!hidden.length && cursor < raw.length) ranges.push({ start: start + cursor, end });
+    };
+    walkMarkdown(fromMarkdown(masked.join("")), (node) => {
+        if (node.type !== "paragraph" && node.type !== "heading" && node.type !== "html") return;
+        const ranges: Array<{ start: number; end: number }> = [];
+        const hidden: string[] = [];
+        walkMarkdown(node, (child) => {
+            if (child.type === "html") addHtmlRanges(child, ranges, hidden);
+            else if (child.type === "text" && !hidden.length) {
+                const start = child.position?.start.offset;
+                const end = child.position?.end.offset;
+                if (start !== undefined && end !== undefined) ranges.push({ start, end });
+            }
+        });
+        if (ranges.length) groups.push(ranges);
     });
-    return links;
+    const intervals = groups
+        .flatMap((ranges, group) => ranges.map((range) => ({ ...range, group })))
+        .sort((a, b) => a.start - b.start);
+    const groupAt = (offset: number): number | undefined => {
+        let low = 0;
+        let high = intervals.length;
+        while (low < high) {
+            const middle = (low + high) >>> 1;
+            if (intervals[middle]!.start <= offset) low = middle + 1;
+            else high = middle;
+        }
+        const range = intervals[low - 1];
+        return range && offset + 2 <= range.end ? range.group : undefined;
+    };
+    let previousEnd = 0;
+    return candidates.filter((link) => {
+        if (escaped(link.start) || escaped(link.end - 2) || link.start < previousEnd) return false;
+        const group = groupAt(link.start);
+        const visible = group !== undefined && group === groupAt(link.end - 2);
+        if (visible) previousEnd = link.end;
+        return visible;
+    });
 }
 
 export function closingWikiNavigationFence(body: string): string | null {
