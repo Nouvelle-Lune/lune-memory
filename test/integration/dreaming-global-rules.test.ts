@@ -5,7 +5,7 @@ import { getItem, listItems } from "../../src/store/rows.ts";
 import { analyzerReply, createDreamEnv, type DreamEnv } from "../harness/dreaming.ts";
 
 const TITLE = "Answer in English";
-const STATEMENTS_HEADING = "# User statements from sessions outside a project";
+const STATEMENTS_HEADING = "<outside_project_user_statements>";
 
 function preferenceCandidate(general: boolean) {
     return {

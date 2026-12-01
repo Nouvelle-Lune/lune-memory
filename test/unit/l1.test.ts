@@ -493,6 +493,33 @@ describe("buildL1", () => {
 });
 
 describe("buildL1 budget", () => {
+    it("keeps the session id when a tight byte budget trims trailing guidance lines", () => {
+        const withoutSession = buildL1(store, paths, { projectId: null, branch: null });
+        const oneCharacter = buildL1(
+            store,
+            paths,
+            { projectId: null, branch: null },
+            { sessionId: "x" },
+        );
+        const sessionLine = oneCharacter.text
+            .split("\n")
+            .find((line) => line.includes("This session id is x."));
+        assert.ok(sessionLine);
+        const sessionLineBytes = Buffer.byteLength(sessionLine);
+
+        // Add one byte more than the budget, so trimming the final guidance line is enough.
+        const idLength = L1_MAX_BYTES + 1 - withoutSession.bytes - sessionLineBytes;
+        const sessionId = "s".repeat(idLength);
+        const actual = buildL1(store, paths, { projectId: null, branch: null }, { sessionId });
+
+        assert.equal(actual.overBudget, true);
+        assert.ok(actual.bytes <= L1_MAX_BYTES);
+        assert.ok(actual.text.includes("This session id is"));
+        assert.ok(actual.text.includes(sessionId));
+        assert.ok(actual.text.includes("`session_id`"));
+        assert.ok(!actual.text.includes("note_retract"));
+    });
+
     it("keeps a complete compact L1 of exactly 200 lines and notes one line more", () => {
         add({
             id: "i-rule",

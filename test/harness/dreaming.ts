@@ -66,6 +66,28 @@ type Reply = string | Record<string, unknown>;
 export type Handler = (user: string, callIndex: number) => Reply | Promise<Reply>;
 export type Handlers = Partial<Record<Role, Handler | Reply | Reply[]>>;
 
+export interface PageReplyInput {
+    links: unknown[];
+    body: string;
+    title?: string;
+    summary?: string;
+}
+
+/** A segmented <meta> plus raw <body_markdown> reply for a Wiki or Index Writer. */
+export function pageReply(input: PageReplyInput): string {
+    const meta: Record<string, unknown> = { links: input.links };
+    if (input.title !== undefined) meta.title = input.title;
+    if (input.summary !== undefined) meta.summary = input.summary;
+    return [
+        "<meta>",
+        JSON.stringify(meta),
+        "</meta>",
+        "<body_markdown>",
+        input.body,
+        "</body_markdown>",
+    ].join("\n");
+}
+
 export interface EventInput {
     role?: EventRole;
     text: string;
@@ -218,9 +240,13 @@ export function createDreamEnv(
                 else if (Array.isArray(entry)) reply = entry[Math.min(index, entry.length - 1)];
                 else reply = entry;
                 if (reply === undefined) throw new Error(`No scripted reply for ${role}`);
-                return fauxAssistantMessage(
-                    typeof reply === "string" ? reply : JSON.stringify(reply),
-                );
+                const text =
+                    typeof reply === "string"
+                        ? reply
+                        : role === "wiki" || role === "index"
+                          ? pageReply(reply as unknown as PageReplyInput)
+                          : JSON.stringify(reply);
+                return fauxAssistantMessage(text);
             };
             faux.setResponses(Array.from({ length: 40 }, () => step));
         },

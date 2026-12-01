@@ -39,7 +39,7 @@ test("a short session sends the complete event and advances the processed revisi
 
     const user = analyzerInput(env);
     assert.ok(user.split("\n").includes(text));
-    assert.doesNotMatch(user, /^<<<untrusted /mu);
+    assert.doesNotMatch(user, /^<untrusted_external_text_/mu);
     assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, 1);
 });
 
@@ -114,7 +114,10 @@ test("a complex session sends scoped item data and encloses outside evidence", a
     const lines = user.split("\n");
     assert.ok(lines.includes(context));
     assert.ok(lines.includes(abandoned));
-    const outsideText = /^<<<untrusted ([0-9a-f]+)\n([^\n]*)\nuntrusted \1>>>$/mu.exec(user);
+    const outsideText =
+        /^<untrusted_external_text_([0-9a-f]+)>\n([^\n]*)\n<\/untrusted_external_text_\1>$/mu.exec(
+            user,
+        );
     assert.equal(outsideText?.[2], buildOutput);
 });
 

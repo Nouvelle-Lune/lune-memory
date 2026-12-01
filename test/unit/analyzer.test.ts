@@ -194,6 +194,22 @@ describe("parseAnalyzerReply candidates shape", () => {
         );
     });
 
+    it("rejects the removed progress alias and accepts working_state", () => {
+        const { result, warnings } = parse({
+            summary: "Mixed kinds.",
+            candidates: [
+                candidate({ kind: "progress", title: "Legacy progress" }),
+                candidate({ kind: "working_state", title: "Current state" }),
+            ],
+        });
+
+        assert.deepEqual(
+            result.candidates.map((entry) => [entry.kind, entry.title]),
+            [["working_state", "Current state"]],
+        );
+        assert.ok(warnings.some((warning) => warning.includes("unknown kind progress")));
+    });
+
     it("leaves an omitted optional collection empty", () => {
         const { result, warnings } = parse({ summary: "Read.", candidates: [] });
 

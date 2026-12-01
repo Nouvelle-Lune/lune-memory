@@ -6,6 +6,7 @@ import { buildPageLinkLookup, resolvePageLinks } from "../../src/memory/page-lin
 import { listItems } from "../../src/store/rows.ts";
 import { createDreamEnv, type DreamEnv } from "../harness/dreaming.ts";
 import {
+    activeWikis,
     addGroundedItems,
     addPage,
     itemOf,
@@ -52,16 +53,6 @@ describe("synthesizeProject: index non-size failures", () => {
         warningPattern: RegExp;
     }> = [
         {
-            name: "empty body",
-            reply: { body: "   ", links: ["d1"], summary: "Empty." },
-            warningPattern: /^Rejected index: empty body$/u,
-        },
-        {
-            name: "malformed non-array links",
-            reply: { body: "Short index.", links: "d1", summary: "Bad links type." },
-            warningPattern: /^Rejected index: links must be an array of item IDs$/u,
-        },
-        {
             name: "no usable links",
             reply: { body: "Short index.", links: [], summary: "No links." },
             warningPattern: /^Rejected index: needs at least 1 wiki page or uncovered item$/u,
@@ -104,6 +95,48 @@ describe("synthesizeProject: index non-size failures", () => {
             assert.equal(rejected.length, 1);
             assert.match(rejected[0]!, testCase.warningPattern);
             assertSourcesPreserved(env, beforeSources);
+        });
+    }
+});
+
+describe("synthesizeProject: index format repair", () => {
+    for (const testCase of [
+        {
+            name: "an empty body",
+            reply: { body: "   ", links: ["d1"], summary: "Empty." },
+            error: "Model reply <body_markdown> block is empty",
+        },
+        {
+            name: "non-array links",
+            reply: { body: "Short index.", links: "d1", summary: "Bad links type." },
+            error: "Model reply <meta> must include a links array",
+        },
+    ] as const) {
+        it(`retries ${testCase.name} once and fails the run`, async (t) => {
+            const env = setup(t);
+            const ids = addGroundedItems(env, 6);
+            const wikiItems = ids.slice(0, 5);
+
+            const model = scriptedModel({
+                planner: () => planReply([{ title: "Decisions", itemIds: wikiItems }]),
+                wiki: () => ({
+                    title: "Decisions",
+                    body: "Valid wiki body.",
+                    links: wikiItems,
+                    summary: "Decisions.",
+                }),
+                index: () => testCase.reply,
+            });
+
+            const { result } = await runSynthesis(env, model);
+
+            assert.equal(result.status, "failed");
+            assert.equal(result.error, testCase.error);
+            assert.equal(model.called("wiki").length, 1);
+            assert.equal(model.called("index").length, 2);
+            assert.equal(result.counts, null);
+            assert.deepEqual(indexRows(env), []);
+            assert.deepEqual(activeWikis(env), []);
         });
     }
 });

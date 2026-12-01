@@ -31,27 +31,24 @@ function setupWithInstructions(t: TestContext, claudeMd: string): DreamEnv {
     return env;
 }
 
-function bulletLineFor(prompt: string, itemId: string): string {
-    const line = prompt.split("\n").find((entry) => entry.startsWith(`- [${itemId}] `));
-    assert.ok(line, `Expected bullet line for item ${itemId}`);
+function itemTagFor(prompt: string, itemId: string): string {
+    const line = prompt.split("\n").find((entry) => entry.startsWith(`<item id="${itemId}" `));
+    assert.ok(line, `Expected item block for ${itemId}`);
     return line;
 }
 
-function sessionLabelsFromBullet(line: string): string[] {
-    const match =
-        /\bsessions?[:=\s]+([^\n:]+?)(?=, (?:updated|trust|branch|active|source-missing)\b|:|$)/iu.exec(
-            line,
-        );
-    assert.ok(match, `Expected opaque session labels in bullet line: ${line}`);
+function sessionLabelsFromItemTag(line: string): string[] {
+    const match = /\bsessions="([^"]*)"/u.exec(line);
+    assert.ok(match, `Expected opaque session labels in item tag: ${line}`);
     return match[1]!
         .split(",")
         .map((token) => token.trim())
         .filter(Boolean);
 }
 
-function trustFromBullet(line: string): string {
-    const match = /\btrust[:=\s]+(user|tool|inference)\b/iu.exec(line);
-    assert.ok(match, `Expected trust metadata in bullet line: ${line}`);
+function trustFromItemTag(line: string): string {
+    const match = /\btrust="(user|tool|inference)"/u.exec(line);
+    assert.ok(match, `Expected trust metadata in item tag: ${line}`);
     return match[1]!;
 }
 
@@ -158,7 +155,7 @@ describe("synthesizeProject: wiki writer inputs", () => {
 
         for (const id of clusterIds) {
             for (const prompt of [updatePrompt, createPrompt]) {
-                assert.ok(prompt.includes(`[${id}]`));
+                assert.ok(prompt.includes(`<item id="${id}"`));
                 assert.ok(prompt.includes(`Decision ${id}`));
                 assert.ok(prompt.includes(`Decision ${id} was made.`));
             }
@@ -257,11 +254,11 @@ describe("synthesizeProject: wiki writer inputs", () => {
             );
         }
 
-        const n1Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n1"));
-        const n2Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n2"));
-        const n3Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n3"));
-        const n4Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n4"));
-        const n5Labels = sessionLabelsFromBullet(bulletLineFor(writerPrompt, "n5"));
+        const n1Labels = sessionLabelsFromItemTag(itemTagFor(writerPrompt, "n1"));
+        const n2Labels = sessionLabelsFromItemTag(itemTagFor(writerPrompt, "n2"));
+        const n3Labels = sessionLabelsFromItemTag(itemTagFor(writerPrompt, "n3"));
+        const n4Labels = sessionLabelsFromItemTag(itemTagFor(writerPrompt, "n4"));
+        const n5Labels = sessionLabelsFromItemTag(itemTagFor(writerPrompt, "n5"));
 
         assert.equal(n1Labels.length, 1);
         assert.deepEqual(n2Labels, n1Labels);
@@ -321,14 +318,18 @@ describe("synthesizeProject: wiki writer inputs", () => {
         const writerPrompt = model.called("wiki")[0]!.user;
 
         const actualTrusts = Object.fromEntries(
-            specs.map((spec) => [spec.id, trustFromBullet(bulletLineFor(writerPrompt, spec.id))]),
+            specs.map((spec) => [spec.id, trustFromItemTag(itemTagFor(writerPrompt, spec.id))]),
         );
         const expectedTrusts = Object.fromEntries(specs.map((spec) => [spec.id, spec.trust]));
         assert.deepEqual(actualTrusts, expectedTrusts);
 
         // Direct items (t1, t3, t5) and inference items (t2, t4) appear in disjoint contiguous ranges.
-        const directPositions = ["t1", "t3", "t5"].map((id) => writerPrompt.indexOf(`- [${id}] `));
-        const inferencePositions = ["t2", "t4"].map((id) => writerPrompt.indexOf(`- [${id}] `));
+        const directPositions = ["t1", "t3", "t5"].map((id) =>
+            writerPrompt.indexOf(`<item id="${id}" `),
+        );
+        const inferencePositions = ["t2", "t4"].map((id) =>
+            writerPrompt.indexOf(`<item id="${id}" `),
+        );
         assert.ok(directPositions.every((pos) => pos !== -1));
         assert.ok(inferencePositions.every((pos) => pos !== -1));
         const directBeforeInference =

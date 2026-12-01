@@ -61,13 +61,16 @@ describe("instructionLines", () => {
     it("marks every line on the first check", () => {
         const views = instructionViews([file("AGENTS.md", "# T\n\nrule\n")], new Map());
         const expected = [
-            "",
-            "# Project instructions",
-            'Every session of this project loads these files. A relative path starts at the top folder of the project checkout, and `~` is the home folder. Lines marked "+" are new or changed since the last check.',
-            "## AGENTS.md (first check: every line counts as new)",
-            "+ 1: # T",
-            "+ 2:",
-            "+ 3: rule",
+            [
+                "<project_instructions>",
+                'Every session of this project loads these files (relative paths start at the project checkout root; `~` is the home directory). Lines prefixed with "+" are new or changed since the last check.',
+                '<instruction_file path="AGENTS.md" state="first check: every line counts as new">',
+                "+ 1: # T",
+                "+ 2:",
+                "+ 3: rule",
+                "</instruction_file>",
+                "</project_instructions>",
+            ].join("\n"),
         ];
         assert.deepEqual(instructionLines(views), expected);
     });
@@ -77,27 +80,29 @@ describe("instructionLines", () => {
             [file("A.md", "a\nb\nc\n")],
             new Map([["A.md", snapshot("a\nc\n")]]),
         );
-        const actual = instructionLines(views).slice(3);
-        assert.deepEqual(actual, [
-            "## A.md (changed since the last check)",
-            "  1: a",
-            "+ 2: b",
-            "  3: c",
-        ]);
+        const actual = instructionLines(views)[0]!;
+        assert.ok(
+            actual.includes('<instruction_file path="A.md" state="changed since the last check">'),
+        );
+        assert.ok(actual.includes("  1: a\n+ 2: b\n  3: c\n</instruction_file>"));
     });
 
     it("says unchanged for a file with the same hash", () => {
         const views = instructionViews([file("A.md", "a\n")], new Map([["A.md", snapshot("a\n")]]));
-        const actual = instructionLines(views);
-        assert.ok(actual.includes("## A.md (unchanged since the last check)"));
+        const actual = instructionLines(views)[0]!;
+        assert.ok(
+            actual.includes(
+                '<instruction_file path="A.md" state="unchanged since the last check">',
+            ),
+        );
         assert.ok(actual.includes("  1: a"));
     });
 
     it("ends a cut file with the note", () => {
         const text = `${"x".repeat(20_000)}\n${"y".repeat(20_000)}\n`;
-        const actual = instructionLines(instructionViews([file("A.md", text)], new Map()));
-        assert.equal(actual.at(-1), "[A.md: lines after 1 are not shown]");
-        assert.equal(actual.filter((line) => line.startsWith("+")).length, 1);
+        const actual = instructionLines(instructionViews([file("A.md", text)], new Map()))[0]!;
+        assert.ok(actual.includes("\n[A.md: lines after 1 are not shown]\n</instruction_file>"));
+        assert.equal(actual.split("\n").filter((line) => line.startsWith("+")).length, 1);
     });
 });
 
@@ -113,8 +118,8 @@ describe("checkBatches", () => {
 
     it("splits by the budget in input order", () => {
         const items = [item("a"), item("b"), item("c"), item("d")];
-        // One item block is about 52 characters; a budget of 110 fits two.
-        const actual = checkBatches(items, 110).map((batch) => batch.map((entry) => entry.id));
+        // One item block is about 130 characters; a budget of 250 fits two.
+        const actual = checkBatches(items, 250).map((batch) => batch.map((entry) => entry.id));
         assert.deepEqual(actual, [
             ["a", "b"],
             ["c", "d"],
@@ -138,16 +143,26 @@ describe("renderInstructionCheckInput", () => {
     it("shows the project, the instruction lines and the items", () => {
         const views = instructionViews([file("A.md", "rule\n")], new Map());
         const actual = renderInstructionCheckInput("My Project", views, [item("i1")]);
-        assert.ok(actual.startsWith("# Project\nName: My Project\n"));
+        assert.ok(
+            actual.startsWith("<project>\nName: My Project\n</project>\n\n<project_instructions>"),
+        );
         assert.ok(actual.includes("+ 1: rule"));
-        assert.ok(actual.includes("# Items\n- [i1] fact, trust user, active: Title i1."));
-        assert.ok(actual.endsWith("  Body i1"));
+        assert.ok(
+            actual.includes(
+                '<item id="i1" kind="fact" trust="user" status="active">\n<title>\nTitle i1\n</title>\n<body_text>\nBody i1\n</body_text>\n</item>',
+            ),
+        );
+        assert.ok(actual.endsWith("</reminder>"));
     });
 
     it("cuts a body longer than CHECK_BODY_CHARS and marks the cut", () => {
         const body = "w".repeat(CHECK_BODY_CHARS + 50);
         const actual = renderInstructionCheckInput("P", [], [item("i1", { body })]);
-        assert.ok(actual.endsWith(`  ${"w".repeat(CHECK_BODY_CHARS)}\n  [truncated]`));
+        assert.ok(
+            actual.includes(
+                `<body_text>\n${"w".repeat(CHECK_BODY_CHARS)}\n[truncated]\n</body_text>`,
+            ),
+        );
         assert.ok(!actual.includes("w".repeat(CHECK_BODY_CHARS + 1)));
     });
 
@@ -286,7 +301,7 @@ describe("checkInstructionFiles", () => {
         const plan = await checkInstructionFiles(f.model, input([item("i1")]), controller.signal);
         assert.equal(f.calls[0]!.system, INSTRUCTION_CHECK_SYSTEM);
         assert.equal(f.calls[0]!.signal, controller.signal);
-        assert.ok(f.calls[0]!.user.includes("[i1]"));
+        assert.ok(f.calls[0]!.user.includes('<item id="i1"'));
         assert.equal(plan.error, null);
         assert.equal(plan.calls, 1);
         assert.deepEqual(plan.checks, [
@@ -307,7 +322,7 @@ describe("checkInstructionFiles", () => {
         assert.equal(f.calls.length, batches.length);
         assert.equal(f.maxActive(), 1);
         batches.forEach((batch, index) => {
-            assert.ok(f.calls[index]!.user.includes(`[${batch[0]!.id}]`));
+            assert.ok(f.calls[index]!.user.includes(`<item id="${batch[0]!.id}"`));
         });
         const n = batches.length;
         assert.equal(plan.usage.input, (n * (n + 1)) / 2);
@@ -339,18 +354,38 @@ describe("checkInstructionFiles", () => {
         );
     });
 
-    it("reports a reply without the list as an error and records nothing as seen", async () => {
+    it("retries a reply without the list once and records nothing as seen", async () => {
         const f = fake(() => ({ text: JSON.stringify({ other: [] }), usage: usage(1) }));
         const plan = await checkInstructionFiles(f.model, input([item("i1")]));
         assert.match(plan.error!, /^call 1 of 1: Model reply has no "instructionChecks" list/);
         assert.equal(plan.seen.size, 0);
-        assert.equal(plan.usage.input, 1);
+        assert.equal(plan.calls, 2);
+        assert.equal(plan.usage.input, 2);
+        assert.equal(f.calls.length, 2);
+        assert.match(f.calls[1]!.user, /<format_repair>\nYour previous reply failed validation/u);
     });
 
-    it("reports a reply that is not JSON as an error", async () => {
+    it("retries a reply that is not JSON once", async () => {
         const f = fake(() => ({ text: "no json here", usage: usage(1) }));
         const plan = await checkInstructionFiles(f.model, input([item("i1")]));
         assert.equal(plan.error, "call 1 of 1: Model reply has no JSON object");
+        assert.equal(plan.calls, 2);
+        assert.equal(plan.usage.input, 2);
+    });
+
+    it("succeeds on the format repair and keeps only the repaired attempt", async () => {
+        const f = fake((index) =>
+            index === 0
+                ? { text: "first invalid", usage: usage(1) }
+                : ok([{ id: "i1", file: "A.md", line: 1, relation: "covers", reason: "r" }], 4),
+        );
+        const plan = await checkInstructionFiles(f.model, input([item("i1")]));
+        assert.equal(plan.error, null);
+        assert.equal(plan.calls, 2);
+        assert.equal(plan.usage.input, 5);
+        assert.deepEqual(plan.checks, [
+            { id: "i1", file: "A.md", line: 1, relation: "covers", reason: "r" },
+        ]);
     });
 
     it("collects warnings for checks of unseen items", async () => {

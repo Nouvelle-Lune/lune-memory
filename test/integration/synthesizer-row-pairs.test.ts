@@ -19,6 +19,7 @@ import {
     listedIds,
     plannedTitle,
     PROJECT,
+    rowPlanReply,
     runSynthesis,
     scriptedModel,
     wikiTitled,
@@ -53,16 +54,6 @@ function actualCatalogOrder(env: DreamEnv): { grounded: string[]; ungrounded: st
     return { grounded, ungrounded };
 }
 
-function rowAssignments(
-    totalGrounded: number,
-    overrides: ReadonlyMap<number, unknown>,
-): Array<[number, unknown]> {
-    return Array.from({ length: totalGrounded }, (_, index) => {
-        const row = index + 1;
-        return [row, overrides.has(row) ? overrides.get(row) : 0];
-    });
-}
-
 function warningsMatching(warnings: readonly string[], pattern: RegExp): string[] {
     return warnings.filter((warning) => pattern.test(warning));
 }
@@ -73,8 +64,8 @@ function indexItemIds(env: DreamEnv): string[] {
     );
 }
 
-describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
-    it("maps out-of-order 1-based rows to exact grounded item IDs and leaves label-0 rows uncited without warnings", async (t) => {
+describe("synthesizeProject: row-clusters-v2 grounding and validation", () => {
+    it("maps out-of-order selected rows to exact grounded item IDs without listing unassigned rows", async (t) => {
         const env = setup(t);
         addBulkCatalog(env, 300, { ungroundedCount: 2, interleave: true });
         const { grounded, ungrounded } = actualCatalogOrder(env);
@@ -83,23 +74,13 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
 
         const topic1Rows = [9, 2, 150, 200, 300];
         const topic2Rows = [5, 25, 100, 250, 299];
-        const labels = new Map<number, number>([
-            ...topic1Rows.map((row) => [row, 1] as const),
-            ...topic2Rows.map((row) => [row, 2] as const),
-        ]);
-        const reversedPairs = rowAssignments(grounded.length, labels).reverse();
 
         const model = scriptedModel({
-            planner: () => ({
-                summary: "Row-pairs plan.",
-                clusters: [
-                    { title: "Topic One", wikiId: null, reason: "First cluster." },
-                    { title: "Topic Two", wikiId: null, reason: "Second cluster." },
-                ],
-                assignments: reversedPairs,
-                duplicateGroups: [],
-                indexOutline: [{ section: "Core", wikiTitles: ["Topic One", "Topic Two"] }],
-            }),
+            planner: () =>
+                rowPlanReply([
+                    { title: "Topic One", rows: topic1Rows },
+                    { title: "Topic Two", rows: topic2Rows },
+                ]),
             wiki: writerCitingCluster,
             index: linkEverything,
         });
@@ -109,7 +90,7 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
         assert.equal(result.status, "ok");
         const plannerCall = model.called("planner")[0]!;
         assert.equal(plannerCall.system, ROW_ASSIGNMENT_PLANNER_SYSTEM);
-        assert.match(plannerCall.user, /^Planner catalog protocol: row-pairs-v1$/mu);
+        assert.match(plannerCall.user, /^Planner catalog protocol: row-clusters-v2$/mu);
         assert.match(
             plannerCall.user,
             new RegExp(`^- \\[1\\] .*: Grounded ${grounded[0]} — `, "mu"),
@@ -135,38 +116,20 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
         assert.deepEqual(warningsMatching(result.warnings, /^(?:Rejected|Dropped)\b/u), []);
     });
 
-    it("preserves later 1-based cluster labels when earlier cluster entries are invalid and rejects rows targeting invalid labels", async (t) => {
+    it("rejects clusters without a title, a row array, or a null wikiId and keeps a valid sibling", async (t) => {
         const env = setup(t);
         addBulkCatalog(env, 300);
         const { grounded } = actualCatalogOrder(env);
 
         const validRows = [10, 11, 12, 13, 14];
-        const labels = new Map<number, number>([
-            [1, 1],
-            [2, 1],
-            [3, 1],
-            [4, 2],
-            [5, 2],
-            [6, 2],
-            [7, 3],
-            [8, 3],
-            [9, 3],
-            ...validRows.map((row) => [row, 4] as const),
-        ]);
-
         const model = scriptedModel({
-            planner: () => ({
-                summary: "Invalid earlier clusters.",
-                clusters: [
-                    { title: "   ", wikiId: null, reason: "Blank title." },
-                    "not-a-cluster",
-                    { title: "Invalid Update", wikiId: "w-1", reason: "Non-null wikiId." },
-                    { title: "Valid Cluster", wikiId: null, reason: "Valid label 4." },
-                ],
-                assignments: rowAssignments(grounded.length, labels),
-                duplicateGroups: [],
-                indexOutline: [{ section: "Core", wikiTitles: ["Valid Cluster"] }],
-            }),
+            planner: () =>
+                rowPlanReply([
+                    { title: "   ", rows: [1, 2, 3, 4, 5] },
+                    { title: "No rows", rows: null as unknown as unknown[] },
+                    { title: "Invalid Update", rows: validRows, wikiId: "w-1" },
+                    { title: "Valid Cluster", rows: validRows },
+                ]),
             wiki: writerCitingCluster,
             index: linkEverything,
         });
@@ -181,119 +144,19 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
         const expected = validRows.map((row) => grounded[row - 1]!).sort();
         assert.deepEqual(listedIds(model.called("wiki")[0]!.user).sort(), expected);
         assert.deepEqual(linksOf(wikiTitled(env, "Valid Cluster")).sort(), expected);
-        assert.ok(
-            result.warnings.some(
-                (warning) =>
-                    /Rejected.*row assignments/iu.test(warning) && /invalid.*label/iu.test(warning),
-            ),
-        );
+        assert.equal(warningsMatching(result.warnings, /^Rejected wiki cluster/u).length, 3);
     });
 
-    it("discards repeated and missing grounded rows without false citations and emits diagnostics", async (t) => {
+    it("drops invalid, out-of-range and repeated rows from a cluster and warns", async (t) => {
         const env = setup(t);
         addBulkCatalog(env, 300);
         const { grounded } = actualCatalogOrder(env);
 
-        const cluster1Rows = [1, 2, 3, 4, 5];
-        const cluster2Rows = [10, 11, 12, 13, 14];
-        const assignments: Array<[number, number]> = [
-            ...cluster1Rows.map((row): [number, number] => [row, 1]),
-            ...cluster2Rows.map((row): [number, number] => [row, 2]),
-            // Repeated rows in distinct patterns must all be discarded completely.
-            [6, 1],
-            [6, 2],
-            [7, 1],
-            [7, 0],
-            [8, 0],
-            [8, 2],
-            [9, 99],
-            [9, 1],
-            [16, 1],
-            [16, 1],
-            // Row 15 is intentionally missing; remaining rows 17..300 are unassigned (0).
-            ...Array.from({ length: 284 }, (_, index): [number, number] => [index + 17, 0]),
-        ];
+        const validRows = [10, 11, 12, 13, 14];
+        const rows = [...validRows, 0, 301, "15", 1.5, 10];
 
         const model = scriptedModel({
-            planner: () => ({
-                summary: "Repeated and missing rows.",
-                clusters: [
-                    { title: "Cluster One", wikiId: null, reason: "First." },
-                    { title: "Cluster Two", wikiId: null, reason: "Second." },
-                ],
-                assignments,
-                duplicateGroups: [],
-                indexOutline: [{ section: "Core", wikiTitles: ["Cluster One", "Cluster Two"] }],
-            }),
-            wiki: writerCitingCluster,
-            index: linkEverything,
-        });
-
-        const { result } = await runSynthesis(env, model, { trigger: "backfill" });
-
-        assert.equal(result.status, "ok");
-        const expectedOne = cluster1Rows.map((row) => grounded[row - 1]!).sort();
-        const expectedTwo = cluster2Rows.map((row) => grounded[row - 1]!).sort();
-        const forbidden = [6, 7, 8, 9, 15, 16].map((row) => grounded[row - 1]!);
-
-        assert.deepEqual(linksOf(wikiTitled(env, "Cluster One")).sort(), expectedOne);
-        assert.deepEqual(linksOf(wikiTitled(env, "Cluster Two")).sort(), expectedTwo);
-        for (const wiki of activeWikis(env)) {
-            const cited = new Set(linksOf(wiki));
-            for (const id of forbidden) assert.equal(cited.has(id), false, id);
-        }
-        assert.ok(
-            result.warnings.some(
-                (warning) =>
-                    /Rejected.*row assignments/iu.test(warning) &&
-                    /missing/iu.test(warning) &&
-                    /repeated/iu.test(warning) &&
-                    /invalid.*label/iu.test(warning),
-            ),
-        );
-    });
-
-    it("rejects malformed pairs, bad rows/labels, ungrounded rows, and extraneous cluster itemIds", async (t) => {
-        const env = setup(t);
-        addBulkCatalog(env, 300, { ungroundedCount: 2 });
-        const { grounded, ungrounded } = actualCatalogOrder(env);
-
-        const validRows = [1, 2, 3, 4, 5];
-        const overrides = new Map<number, unknown>([
-            ...validRows.map((row) => [row, 1] as const),
-            [296, 99],
-            [297, 1.5],
-            [298, "1"],
-            [299, null],
-        ]);
-        const assignments: unknown[] = [
-            ...rowAssignments(grounded.length, overrides),
-            "not-a-pair",
-            [10],
-            [10, 1, 1],
-            [0, 1],
-            [-1, 1],
-            [1.5, 1],
-            ["2", 1],
-            [301, 1],
-            [303, 1],
-        ];
-
-        const model = scriptedModel({
-            planner: () => ({
-                summary: "Malformed inputs.",
-                clusters: [
-                    {
-                        title: "Clean Cluster",
-                        wikiId: null,
-                        itemIds: [ungrounded[0]!, grounded[199]!],
-                        reason: "Should ignore extraneous itemIds.",
-                    },
-                ],
-                assignments,
-                duplicateGroups: [],
-                indexOutline: [{ section: "Core", wikiTitles: ["Clean Cluster"] }],
-            }),
+            planner: () => rowPlanReply([{ title: "Clean Cluster", rows }]),
             wiki: writerCitingCluster,
             index: linkEverything,
         });
@@ -305,27 +168,62 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
         const expected = validRows.map((row) => grounded[row - 1]!).sort();
         assert.deepEqual(listedIds(model.called("wiki")[0]!.user).sort(), expected);
         assert.deepEqual(linksOf(wikiTitled(env, "Clean Cluster")).sort(), expected);
+        const dropped = warningsMatching(
+            result.warnings,
+            /^Dropped \d+ unknown item ID.* from wiki cluster Clean Cluster/u,
+        );
+        assert.equal(dropped.length, 1);
+        assert.match(dropped[0]!, /row:0/u);
+        assert.match(dropped[0]!, /row:301/u);
+        assert.match(dropped[0]!, /row:1\.5/u);
+        assert.match(dropped[0]!, /<string>/u);
+    });
+
+    it("drops ungrounded rows from a cluster as items without live evidence", async (t) => {
+        const env = setup(t);
+        addBulkCatalog(env, 300, { ungroundedCount: 2 });
+        const { grounded, ungrounded } = actualCatalogOrder(env);
+
+        const model = scriptedModel({
+            planner: () =>
+                rowPlanReply([
+                    { title: "Ungrounded Cluster", rows: [1, 2, 3, 4, 301] },
+                    { title: "Grounded Cluster", rows: [1, 2, 3, 4, 5] },
+                ]),
+            wiki: writerCitingCluster,
+            index: linkEverything,
+        });
+
+        const { result } = await runSynthesis(env, model, { trigger: "backfill" });
+
+        assert.equal(result.status, "ok");
+        assert.deepEqual(
+            model.called("wiki").map((call) => plannedTitle(call.user)),
+            ["Grounded Cluster"],
+        );
+        assert.deepEqual(
+            linksOf(wikiTitled(env, "Grounded Cluster")).sort(),
+            grounded.slice(0, 5).sort(),
+        );
         assert.ok(
-            result.warnings.some(
-                (warning) =>
-                    /Rejected.*row assignments/iu.test(warning) &&
-                    /invalid.*(?:pair|row)/iu.test(warning) &&
-                    /invalid.*label/iu.test(warning),
+            result.warnings.includes(
+                `Dropped 1 item without live session evidence from wiki cluster Ungrounded Cluster: ${ungrounded[0]}`,
             ),
+            result.warnings.join("\n"),
         );
     });
 
-    it("fails the pass without writing the index or advancing the watermark when assignments is not an array", async (t) => {
+    it("rejects a cluster whose rows is not an array while still writing the index", async (t) => {
         const env = setup(t);
         addBulkCatalog(env, 300);
 
         const model = scriptedModel({
             planner: () => ({
-                summary: "Non-array assignments.",
-                clusters: [{ title: "Blocked", wikiId: null, reason: "No array." }],
-                assignments: { "1": 1 },
+                summary: "Non-array rows.",
+                clusters: [
+                    { title: "Blocked", wikiId: null, rows: { "1": 1 }, reason: "No array." },
+                ],
                 duplicateGroups: [],
-                indexOutline: [],
             }),
             wiki: writerCitingCluster,
             index: linkEverything,
@@ -333,26 +231,27 @@ describe("synthesizeProject: row-pairs-v1 grounding and validation", () => {
 
         const { result } = await runSynthesis(env, model, { trigger: "backfill" });
 
-        assert.equal(result.status, "failed");
-        assert.equal(
-            result.error,
-            "Planner row assignments: expected an array of row and topic pairs",
-        );
-        assert.equal(result.counts, null);
+        assert.equal(result.status, "ok");
         assert.equal(model.called("wiki").length, 0);
-        assert.equal(model.called("index").length, 0);
         assert.equal(activeWikis(env).length, 0);
-        assert.deepEqual(indexItemIds(env), []);
-        assert.ok(result.warnings.some((warning) => /Rejected.*row assignments/iu.test(warning)));
+        assert.ok(
+            result.warnings.some((warning) =>
+                /Rejected wiki cluster: expected a title and an array of row numbers/u.test(
+                    warning,
+                ),
+            ),
+        );
+        assert.equal(result.counts?.indexWritten, true);
+        assert.equal(indexItemIds(env).length, 1);
 
         const facts = readSynthesisFacts(env.store, PROJECT);
-        assert.equal(facts.watermark, null);
-        assert.equal(facts.lastRun?.status, "failed");
+        assert.equal(facts.lastRun?.status, "ok");
+        assert.notEqual(facts.watermark, null);
     });
 });
 
-describe("synthesizeProject: row-pairs-v1 duplicateGroups", () => {
-    it("rehydrates grounded and ungrounded row groups in survivor-first order for Consolidate and remaps cluster citations", async (t) => {
+describe("synthesizeProject: row-clusters-v2 duplicateGroups", () => {
+    it("rehydrates grounded and ungrounded row groups in survivor-first order and remaps cluster citations", async (t) => {
         const env = setup(t);
         addBulkCatalog(env, 300, { ungroundedCount: 2 });
         const { grounded, ungrounded } = actualCatalogOrder(env);
@@ -364,19 +263,16 @@ describe("synthesizeProject: row-pairs-v1 duplicateGroups", () => {
         const clusterRows = [1, 4, 5, 6, 7];
 
         const model = scriptedModel({
-            planner: () => ({
-                summary: "Merge and cluster.",
-                clusters: [{ title: "Remapped Topic", wikiId: null, reason: "Includes row 1." }],
-                assignments: rowAssignments(
-                    grounded.length,
-                    new Map(clusterRows.map((row) => [row, 1] as const)),
-                ),
-                duplicateGroups: [
-                    { rows: [2, 1], reason: "Row 2 survives over row 1." },
-                    { rows: [3, 301], reason: "Grounded row 3 survives over ungrounded row 301." },
-                ],
-                indexOutline: [{ section: "Core", wikiTitles: ["Remapped Topic"] }],
-            }),
+            planner: () =>
+                rowPlanReply([{ title: "Remapped Topic", rows: clusterRows }], {
+                    duplicateGroups: [
+                        { rows: [2, 1], reason: "Row 2 survives over row 1." },
+                        {
+                            rows: [3, 301],
+                            reason: "Grounded row 3 survives over ungrounded row 301.",
+                        },
+                    ],
+                }),
             consolidate: () => ({
                 summary: "Merged both groups.",
                 decisions: [
@@ -409,12 +305,17 @@ describe("synthesizeProject: row-pairs-v1 duplicateGroups", () => {
         const consolidateUser = model.called("consolidate")[0]!.user;
         assert.match(
             consolidateUser,
-            new RegExp(`- \\[${row2Id}\\] \\(survivor\\)[\\s\\S]*?- \\[${row1Id}\\]`, "u"),
+            new RegExp(`<item id="${row2Id}" survivor="true"[\\s\\S]*?<item id="${row1Id}"`, "u"),
         );
         assert.match(
             consolidateUser,
-            new RegExp(`- \\[${row3Id}\\] \\(survivor\\)[\\s\\S]*?- \\[${ungrounded1Id}\\]`, "u"),
+            new RegExp(
+                `<item id="${row3Id}" survivor="true"[\\s\\S]*?<item id="${ungrounded1Id}"`,
+                "u",
+            ),
         );
+        assert.match(consolidateUser, /<duplicate_group index="0" kind="decision" branch="none">/u);
+        assert.match(consolidateUser, /<body_text>\nGrounded note g-0002\.\n<\/body_text>/u);
 
         assert.equal(itemOf(env, row1Id).status, "retired");
         assert.equal(itemOf(env, ungrounded1Id).status, "retired");
@@ -440,25 +341,19 @@ describe("synthesizeProject: row-pairs-v1 duplicateGroups", () => {
 
         const validRows = [1, 2, 3, 4, 5];
         const model = scriptedModel({
-            planner: () => ({
-                summary: "Invalid duplicate groups.",
-                clusters: [{ title: "Valid Topic", wikiId: null, reason: "Clean rows." }],
-                assignments: rowAssignments(
-                    grounded.length,
-                    new Map(validRows.map((row) => [row, 1] as const)),
-                ),
-                duplicateGroups: [
-                    { itemIds: [grounded[0]!, grounded[1]!], reason: "Uses itemIds." },
-                    { rows: [0, 1], reason: "Zero ordinal." },
-                    { rows: [1, 302], reason: "Out-of-range ordinal." },
-                    { rows: [1, 1.5], reason: "Float ordinal." },
-                    { rows: [1, "2"], reason: "String ordinal." },
-                    { rows: [1], reason: "Too short." },
-                    { rows: [1, 1], reason: "Repeated pair." },
-                    { rows: [1, 2, 1], reason: "Repeated triple." },
-                ],
-                indexOutline: [{ section: "Core", wikiTitles: ["Valid Topic"] }],
-            }),
+            planner: () =>
+                rowPlanReply([{ title: "Valid Topic", rows: validRows }], {
+                    duplicateGroups: [
+                        { itemIds: [grounded[0]!, grounded[1]!], reason: "Uses itemIds." },
+                        { rows: [0, 1], reason: "Zero ordinal." },
+                        { rows: [1, 302], reason: "Out-of-range ordinal." },
+                        { rows: [1, 1.5], reason: "Float ordinal." },
+                        { rows: [1, "2"], reason: "String ordinal." },
+                        { rows: [1], reason: "Too short." },
+                        { rows: [1, 1], reason: "Repeated pair." },
+                        { rows: [1, 2, 1], reason: "Repeated triple." },
+                    ],
+                }),
             wiki: writerCitingCluster,
             index: linkEverything,
         });
@@ -470,6 +365,80 @@ describe("synthesizeProject: row-pairs-v1 duplicateGroups", () => {
         assert.equal(result.counts?.merged, 0);
         const rejections = warningsMatching(result.warnings, /^Rejected duplicate group/iu);
         assert.equal(rejections.length, 8);
+    });
+
+    it("rejects an ineligible preference group before calling Consolidate", async (t) => {
+        const cases = [
+            {
+                name: "a missing user statement",
+                general: [false, false],
+                roles: ["user", "assistant"] as const,
+            },
+            {
+                name: "a mismatched general scope",
+                general: [true, false],
+                roles: ["user", "user"] as const,
+            },
+        ];
+
+        for (const testCase of cases) {
+            await t.test(testCase.name, async (t) => {
+                const env = setup(t);
+                const ids: string[] = [];
+                testCase.roles.forEach((role, index) => {
+                    const id = `pref${index + 1}`;
+                    const sessionId = `s-pref-${index + 1}`;
+                    env.addSession({
+                        id: sessionId,
+                        projectId: PROJECT,
+                        events: [
+                            {
+                                role,
+                                text:
+                                    role === "user"
+                                        ? `Always use option ${index + 1}.`
+                                        : `Tool output ${index + 1}.`,
+                                processed: true,
+                            },
+                        ],
+                    });
+                    env.addItem({
+                        id,
+                        kind: "preference",
+                        projectId: PROJECT,
+                        title: `Preference ${index + 1}`,
+                        body: `Preference body ${index + 1}.`,
+                        general: testCase.general[index],
+                        sources: [
+                            {
+                                kind: "event",
+                                harness: "claude",
+                                sessionId,
+                                eventKey: `${sessionId}-k1`,
+                            },
+                        ],
+                    });
+                    ids.push(id);
+                });
+
+                const model = scriptedModel({
+                    planner: () => ({
+                        summary: "Preference duplicate group.",
+                        clusters: [],
+                        duplicateGroups: [{ itemIds: ids, reason: "Looks equal." }],
+                    }),
+                    index: linkEverything,
+                });
+
+                const { result } = await runSynthesis(env, model);
+
+                assert.equal(result.status, "ok");
+                assert.equal(model.called("consolidate").length, 0);
+                assert.deepEqual(warningsMatching(result.warnings, /^Rejected duplicate group/u), [
+                    `Rejected duplicate group ${ids.join(", ")}: preference merges require user statement evidence and matching scope on every item`,
+                ]);
+            });
+        }
     });
 });
 
@@ -493,7 +462,6 @@ describe("synthesizeProject: PLANNER_SYSTEM fallback paths at 300+ grounded item
                     },
                 ],
                 duplicateGroups: [],
-                indexOutline: [{ section: "Core", wikiTitles: ["Wiki w-existing"] }],
             }),
             wiki: writerCitingCluster,
             index: linkEverything,
@@ -528,7 +496,6 @@ describe("synthesizeProject: PLANNER_SYSTEM fallback paths at 300+ grounded item
                     },
                 ],
                 duplicateGroups: [],
-                indexOutline: [{ section: "Core", wikiTitles: ["Delta Topic"] }],
             }),
             wiki: writerCitingCluster,
             index: linkEverything,

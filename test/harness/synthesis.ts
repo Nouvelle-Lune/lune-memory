@@ -17,7 +17,16 @@ import {
 } from "../../src/dreaming/synthesizer-prompts.ts";
 import { pinItemSources } from "../../src/memory/evidence.ts";
 import { getItem, listItems, startRun } from "../../src/store/rows.ts";
-import { HOUR, NOW, type DreamEnv, type EventInput } from "./dreaming.ts";
+import {
+    HOUR,
+    NOW,
+    pageReply,
+    type DreamEnv,
+    type EventInput,
+    type PageReplyInput,
+} from "./dreaming.ts";
+
+export { pageReply, type PageReplyInput } from "./dreaming.ts";
 
 export const PROJECT = "p1";
 
@@ -80,7 +89,7 @@ export interface BulkCatalogResult {
 
 /**
  * Seed a large catalog in one transaction using two sessions and multi-row inserts so
- * row-pairs tests avoid hundreds of individual SQL transactions.
+ * row-cluster tests avoid hundreds of individual SQL transactions.
  */
 export function addBulkCatalog(
     env: DreamEnv,
@@ -300,7 +309,11 @@ export function linksOf(item: Item): string[] {
 
 export type SynthesisRole = "planner" | "consolidate" | "wiki" | "index";
 
-/** A reply object becomes JSON text; a string is sent as it is. A thrown error fails the call. */
+/**
+ * A reply object becomes JSON text, except for the Wiki and Index Writers, whose objects become a
+ * segmented `<meta>` and `<body_markdown>` reply. A string is sent as it is. A thrown error fails
+ * the call.
+ */
 export type RoleHandler = (user: string, index: number) => unknown | Promise<unknown>;
 
 export interface ScriptedCall {
@@ -344,8 +357,15 @@ export function scriptedModel(
             const handler = handlers[role];
             if (!handler) throw new Error(`No handler for ${role}`);
             const reply = await handler(user, index);
+            const page = role === "wiki" || role === "index";
+            const text =
+                typeof reply === "string"
+                    ? reply
+                    : page
+                      ? pageReply(reply as PageReplyInput)
+                      : JSON.stringify(reply);
             return {
-                text: typeof reply === "string" ? reply : JSON.stringify(reply),
+                text,
                 usage: { ...emptyUsage(), calls: 1, ...CALL_USAGE },
             };
         },
@@ -360,7 +380,7 @@ export interface PlanCluster {
 
 export function planReply(
     clusters: PlanCluster[],
-    extra: { duplicateGroups?: unknown[]; indexOutline?: unknown[] } = {},
+    extra: { duplicateGroups?: unknown[] } = {},
 ): Record<string, unknown> {
     return {
         summary: "Plan.",
@@ -370,7 +390,28 @@ export function planReply(
             ...cluster,
         })),
         duplicateGroups: extra.duplicateGroups ?? [],
-        indexOutline: extra.indexOutline ?? [],
+    };
+}
+
+export interface RowPlanCluster {
+    title: string;
+    rows: unknown[];
+    wikiId?: string | null;
+}
+
+/** A direct Planner reply that selects rows for the row-clusters-v2 backfill protocol. */
+export function rowPlanReply(
+    clusters: RowPlanCluster[],
+    extra: { duplicateGroups?: unknown[] } = {},
+): Record<string, unknown> {
+    return {
+        summary: "Row plan.",
+        clusters: clusters.map((cluster) => ({
+            wikiId: null,
+            reason: "Related rows.",
+            ...cluster,
+        })),
+        duplicateGroups: extra.duplicateGroups ?? [],
     };
 }
 
@@ -381,8 +422,10 @@ export function plannedTitle(user: string): string {
     return title;
 }
 
-/** Item and page IDs listed as `[id]` in the bullet lines of a model message. */
+/** Item IDs from `<item id="...">` blocks or `- [id]` bullet lines of a model message. */
 export function listedIds(user: string): string[] {
+    const xmlIds = [...user.matchAll(/<item id="([^"]+)"/gu)].map((match) => match[1]!);
+    if (xmlIds.length) return xmlIds;
     return [...user.matchAll(/^- \[([^\]]+)\]/gmu)].map((match) => match[1]!);
 }
 
@@ -394,11 +437,12 @@ export function listedWikiId(user: string, title: string): string {
 }
 
 /** An Index Writer reply that links every wiki page and uncovered item of its input. */
-export const linkEverything: RoleHandler = (user) => ({
-    body: "Start with the wiki pages.",
-    links: listedIds(user),
-    summary: "Index.",
-});
+export const linkEverything: RoleHandler = (user) =>
+    pageReply({
+        body: "Start with the wiki pages.",
+        links: listedIds(user),
+        summary: "Index.",
+    });
 
 export interface SynthesisRun {
     result: SynthesisPassResult;

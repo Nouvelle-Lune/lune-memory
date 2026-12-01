@@ -187,6 +187,7 @@ export const MCP_TOOLS = [
         description:
             "Record one requirement, decision, reusable finding, or open task that will matter in a later session. Check for an existing note before writing. " +
             "For a fix or procedure, summarize what worked, why it worked when known, and when to apply it. Include the reusable information that goes beyond what the repository already provides. " +
+            "Skip transient debugging traces, details obvious from current code, and one-off turn instructions. " +
             "Cite supporting events or memory items when available. To correct a reviewed note, write a new note and cite the original. A note is provisional until Dreaming reviews its evidence.",
         inputSchema: {
             type: "object",
@@ -196,7 +197,8 @@ export const MCP_TOOLS = [
                 kind: {
                     type: "string",
                     enum: [...NOTE_KINDS],
-                    description: "Kind of note. Default note.",
+                    description:
+                        "Kind of note (default note): note (general reusable finding), decision (project choice and rationale), lesson (reusable fix/workflow takeaway or pitfall), fact (stable project/tool finding), open_item (unresolved follow-up task), reference (pointer to a file, doc, or command), preference (standing user rule; requires an explicit user statement to activate during Dreaming).",
                 },
                 sources: {
                     type: "array",
@@ -205,6 +207,8 @@ export const MCP_TOOLS = [
                         "Transcript events or items that support the note, from transcript_search citations.",
                     items: {
                         type: "object",
+                        description:
+                            "Provide either item_id alone, or all three of harness, session_id, and event_key (never mix both forms in one entry).",
                         properties: {
                             harness: { type: "string", enum: [...HARNESSES] },
                             session_id: { type: "string" },

@@ -163,7 +163,7 @@ describe("synthesizeProject: cluster salvage", () => {
         assert.deepEqual(warningsMatching(result.warnings, /^Dropped /u), []);
         assert.equal(result.status, "ok");
         assert.equal(model.called("wiki").length, 1);
-        assert.match(model.called("wiki")[0]!.user, /# Cluster L3 items \(5 items\)/u);
+        assert.match(model.called("wiki")[0]!.user, /<cluster_items count="5">/u);
     });
 });
 

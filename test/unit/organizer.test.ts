@@ -56,9 +56,9 @@ describe("renderOrganizerInput", () => {
 
         assert.match(
             text,
-            /# Project map \(read-only\)[^\n]*\n[^\n]*\n- Project Index\n- Storage wiki/u,
+            /<project_map readonly="true">\n[^\n]*\n- Project Index\n- Storage wiki\n<\/project_map>/u,
         );
-        assert.doesNotMatch(text, /Index line one|Wiki text|<<<body/u);
+        assert.doesNotMatch(text, /Index line one|Wiki text|<body_text>/u);
     });
 
     it("does not fence the body of other kinds", () => {
@@ -67,7 +67,7 @@ describe("renderOrganizerInput", () => {
             "n",
         );
 
-        assert.doesNotMatch(text, /<<<body/u);
+        assert.doesNotMatch(text, /<body_text>/u);
     });
 
     it("adds no missing-index line when a project with five items has no index", () => {
@@ -85,11 +85,14 @@ describe("renderOrganizerInput", () => {
         const text = renderOrganizerInput(input([], { closedBranches }), "n");
         const withItem = renderOrganizerInput(input(items, { closedBranches }), "n");
 
-        assert.match(text, /# Closed branches\n## feat\/x \(merged at 2030-01-01T00:00:00.000Z\)/u);
+        assert.match(
+            text,
+            /<closed_branches>\n- feat\/x \(merged at 2030-01-01T00:00:00.000Z\)\n<\/closed_branches>/u,
+        );
         assert.doesNotMatch(text, /No items\./u);
         const section = withItem.slice(
-            withItem.indexOf("# Closed branches"),
-            withItem.indexOf("# Current items"),
+            withItem.indexOf("<closed_branches>"),
+            withItem.indexOf("<current_items>"),
         );
         assert.doesNotMatch(section, /Closed branch item/u);
     });
@@ -125,7 +128,7 @@ describe("renderOrganizerInput", () => {
 
         const text = renderOrganizerInput(input([], { results }), "n");
 
-        assert.match(text, /# Current items\nNone\./u);
+        assert.match(text, /<current_items>\nNone\.\n<\/current_items>/u);
     });
 });
 

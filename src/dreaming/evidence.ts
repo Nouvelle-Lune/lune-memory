@@ -3,8 +3,8 @@ import type { Trust } from "../core/types.ts";
 export * from "../memory/evidence.ts";
 
 export const DEFAULT_BODY_CHARS = 8000;
-export const ORGANIZER_BODY_START = "<<<body";
-export const ORGANIZER_BODY_END = "body>>>";
+export const ORGANIZER_BODY_START = "<body_text>";
+export const ORGANIZER_BODY_END = "</body_text>";
 
 /** Plain text of a model field, with collapsed white space in titles. */
 export function cleanTitle(value: unknown, max = 200): string {

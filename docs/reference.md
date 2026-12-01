@@ -590,7 +590,7 @@ changed, an instruction check runs in the project run, after the Organizer:
 
 1. It marks the lines that are new or changed since the last check. A line that moved counts as
    unchanged. On the first check of a file, every line counts as new.
-2. It shows the files and the project items to the model, one call for about 40,000 characters
+2. It shows the files and the project items to the model, one call for about 12,000 characters
    of items. It checks active, `source-missing` and provisional items, but not wiki pages or the
    Project Index. A note review can make a provisional note active in this pass or later, and a
    later check sees only the lines that change after it. A call shows up to 4,000 characters of

@@ -109,6 +109,29 @@ test("with no preference change and no general candidate the global pass makes n
     assert.equal(runCount(env, "global", "ok"), 0);
 });
 
+const STRICT_OPS_REPLIES = [
+    { name: "is missing", reply: { summary: "nothing to promote" } },
+    { name: "is not an array", reply: { summary: "nothing to promote", ops: {} } },
+];
+
+for (const { name, reply } of STRICT_OPS_REPLIES) {
+    test(`a global reply whose ops ${name} fails after the format-repair retry`, async (t) => {
+        const env = createDreamEnv(t);
+        seedPreference(env, "pref1", "p1");
+        env.route({ global: reply });
+
+        const actual = await runGlobal(env);
+
+        assert.equal(actual.status, "failed");
+        assert.match(actual.error ?? "", /Model reply ops must be an array/u);
+        assert.equal(env.calls.length, 2);
+        assert.match(env.calls[1]?.user ?? "", /<format_repair>/u);
+        assert.equal(runCount(env, "global", "failed"), 1);
+        assert.deepEqual(listItems(env.store, { scope: "global", kind: ["preference"] }), []);
+        assert.equal(getItem(env.store, "pref1")?.status, "active");
+    });
+}
+
 test("a changed project preference calls the model once, and an unchanged state does not call again", async (t) => {
     const env = createDreamEnv(t);
     seedPreference(env, "pref1", "p1");
