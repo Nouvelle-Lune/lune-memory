@@ -235,6 +235,20 @@ describe("hook", () => {
         assert.match(output.additionalContext, /This session id is hook-session\./u);
     });
 
+    it("prints injectSteps for Antigravity with the conversation id and workspace path", async (t) => {
+        const box = sandbox(t);
+
+        const actual = await run(
+            box,
+            ["hook", "--harness", "antigravity"],
+            JSON.stringify({ conversationId: "agy-conv", workspacePaths: [box.root] }),
+        );
+
+        assert.equal(actual.code, 0, actual.stderr);
+        const text: string = parse(actual.stdout).injectSteps[0].systemMessage.systemMessage;
+        assert.match(text, /This session id is agy-conv\./u);
+    });
+
     it("caps the context at the startup budget and links the complete context, with nothing on stderr", async (t) => {
         const box = sandbox(t);
         const store = Store.open(box.paths.db);
@@ -455,6 +469,30 @@ describe("setup", () => {
         assert.match(after.stdout, /^claude: enabled, .*, hook installed$/mu);
         assert.match(install.stdout, /^Sandbox: .*\n.*permissions\.allow.*Read\(\/\//mu);
         assert.match(remove.stdout, /^Removed 1 hook\(s\) from /mu);
+    });
+
+    it("installs and removes the Antigravity hook under the temp home and keeps other groups", async (t) => {
+        const box = sandbox(t);
+        const file = join(box.root, ".gemini", "config", "hooks.json");
+        const seed = {
+            mine: { SessionStart: [{ type: "command", command: "other", timeout: 5 }] },
+        };
+        mkdirSync(join(box.root, ".gemini", "config"), { recursive: true });
+        writeFileSync(file, `${JSON.stringify(seed, null, 2)}\n`);
+
+        const install = await run(box, ["setup", "antigravity", "--install-hook"]);
+        const installed = readFileSync(file, "utf8");
+        const again = await run(box, ["setup", "antigravity", "--install-hook"]);
+        const afterAgain = readFileSync(file, "utf8");
+        const remove = await run(box, ["setup", "antigravity", "--remove-hook"]);
+
+        assert.equal(install.code, 0, install.stderr);
+        assert.deepEqual(Object.keys(parse(installed)), ["mine", "lune-memory"]);
+        assert.deepEqual(parse(installed).mine, seed.mine);
+        assert.equal(again.code, 0, again.stderr);
+        assert.equal(afterAgain, installed);
+        assert.equal(remove.code, 0, remove.stderr);
+        assert.deepEqual(parse(readFileSync(file, "utf8")), seed);
     });
 
     it("turns the Codex hooks feature on in the temp Codex home", async (t) => {

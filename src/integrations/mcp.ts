@@ -16,9 +16,10 @@ import type { NoteInput } from "../memory/notes.ts";
 import { formatLocation, formatNote, formatSearchResult } from "./format.ts";
 
 /**
- * MCP server over stdio for agents of Claude Code and Codex: newline-delimited JSON-RPC 2.0.
- * It serves note writes, transcript search and the memory folders. It does not deliver L1: the
- * startup hook of each harness does that. Only JSON-RPC goes to the output stream.
+ * MCP server over stdio for agents of Claude Code, Codex and Antigravity: newline-delimited
+ * JSON-RPC 2.0. It serves note writes, transcript search and the memory folders. It does not
+ * deliver L1: the startup hook of each harness does that. Only JSON-RPC goes to the output
+ * stream.
  */
 
 /** Protocol versions that this server speaks, newest first. */
@@ -31,7 +32,7 @@ const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
 
 const INSTRUCTIONS = [
-    "Lune Memory keeps the memory of earlier work across Pi, Claude Code and Codex sessions.",
+    "Lune Memory keeps the memory of earlier work across Pi, Claude Code, Codex and Antigravity sessions.",
     "Search original conversations with transcript_search. Use note_write when a requirement, decision or lesson will matter in a later session.",
     "The memory files are a read-only view. Use memory_location to find them.",
 ].join(" ");
@@ -133,7 +134,7 @@ export const MCP_TOOLS = [
         name: "transcript_search",
         title: "Search earlier sessions",
         description:
-            "Search the transcripts of earlier Pi, Claude Code and Codex sessions. Each hit gives the event, " +
+            "Search the transcripts of earlier Pi, Claude Code, Codex and Antigravity sessions. Each hit gives the event, " +
             "the events around it and the transcript line to read. By default the search stays in the project " +
             "of the working folder. A folder outside every project searches all sessions.",
         inputSchema: {

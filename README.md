@@ -2,8 +2,8 @@
 
 [![npm version](https://img.shields.io/npm/v/@lune_99/lune-memory.svg)](https://www.npmjs.com/package/@lune_99/lune-memory) [![npm downloads](https://img.shields.io/npm/dw/@lune_99/lune-memory.svg)](https://www.npmjs.com/package/@lune_99/lune-memory) [![license](https://img.shields.io/npm/l/@lune_99/lune-memory.svg)](LICENSE)
 
-**One project memory for [Pi](https://pi.dev), Claude Code and Codex, kept current by background
-Dreaming.**
+**One project memory for [Pi](https://pi.dev), Claude Code, Codex and Antigravity, kept current by
+background Dreaming.**
 
 Lune Memory reads the session files of your coding agents and keeps one memory for each project.
 A local daemon imports new sessions and indexes every event. When a session is
@@ -21,14 +21,21 @@ own that speaks the OpenAI or Anthropic protocol.
 npm install -g @lune_99/lune-memory
 lune-memory setup claude --install-hook
 lune-memory setup codex --install-hook
+lune-memory setup antigravity --install-hook
 lune-memory setup pi
 lune-memory web
 ```
 
 npm installs pi-ai with the package. Each `setup` command turns on import for one harness and prints the command that adds the MCP
-server, for example `claude mcp add --scope user lune-memory -- …`. Run that command once. For Pi,
-run the printed `pi install` command instead; the Pi extension gives the same tools and the session
-summary.
+server, for example `claude mcp add --scope user lune-memory -- …`. Run that command once. For
+Antigravity it is `agy mcp add lune-memory -- …`. For Pi, run the printed `pi install` command
+instead; the Pi extension gives the same tools and the session summary.
+
+Antigravity here means the `agy` command line. Its sessions come from
+`~/.gemini/antigravity-cli/brain`, and the hook goes into `~/.gemini/config/hooks.json`. The
+Antigravity IDE keeps its sessions in `~/.gemini/antigravity/brain` instead. Point import at that
+folder with `lune-memory setup antigravity --root ~/.gemini/antigravity/brain`; the adapter is
+checked only against the layout of the command line.
 
 `lune-memory web` (or `lune-memory settings`) opens the local web console in your browser. Select
 the Dreaming model and add its API key there, and inspect memory items, wiki relationships and
@@ -36,7 +43,7 @@ pipeline state. Without a model, import and search work, but no Dreaming pass ru
 
 ## What it does
 
-- **Share memory across harnesses.** Sessions from Pi, Claude Code and Codex in the same
+- **Share memory across harnesses.** Sessions from Pi, Claude Code, Codex and Antigravity in the same
   repository go to one project. Clones with the same remote and Git worktrees share it too.
 - **Start each session with context.** L1 lists up to 10 recently updated preferences and working
   states. The startup text fits within 200 lines and 25 KiB and links to the project wiki and notes.
@@ -151,8 +158,8 @@ npm run typecheck --workspace=@lune_99/lune-memory
 npm run check
 ```
 
-Set `LUNE_MEMORY_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` to temporary folders to try the CLI
-without your real sessions.
+Set `HOME`, `LUNE_MEMORY_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` to temporary folders to try
+the CLI without your real sessions. Antigravity has no variable of its own; it lives under `HOME`.
 
 ## License
 

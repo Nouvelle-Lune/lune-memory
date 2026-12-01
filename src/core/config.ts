@@ -58,7 +58,10 @@ export function memoryHome(env: NodeJS.ProcessEnv = process.env): string {
     return override ? override : join(homedir(), ".lune-memory");
 }
 
-/** Default config. CLAUDE_CONFIG_DIR and CODEX_HOME move the Claude Code and Codex roots. */
+/**
+ * Default config. CLAUDE_CONFIG_DIR and CODEX_HOME move the Claude Code and Codex roots. The
+ * Antigravity root has no override: it is the `brain` folder of the Antigravity CLI.
+ */
 export function defaultConfig(
     home: string = homedir(),
     env: NodeJS.ProcessEnv = process.env,
@@ -70,6 +73,10 @@ export function defaultConfig(
             pi: { enabled: false, root: join(home, ".pi", "agent", "sessions") },
             claude: { enabled: false, root: join(claudeDir, "projects") },
             codex: { enabled: false, root: join(codexDir, "sessions") },
+            antigravity: {
+                enabled: false,
+                root: join(home, ".gemini", "antigravity-cli", "brain"),
+            },
         },
         importSeconds: 60,
         autoStart: true,

@@ -87,13 +87,14 @@ export function optHarness(body: Body, key: string): Harness | null | undefined 
     const value = body[key];
     if (value === undefined) return undefined;
     if (value === null) return null;
-    if (!isHarness(value)) throw new RequestError(`${key} must be pi, claude or codex`);
+    if (!isHarness(value))
+        throw new RequestError(`${key} must be pi, claude, codex or antigravity`);
     return value;
 }
 
 export function reqHarness(body: Body, key: string): Harness {
     const value = optHarness(body, key);
-    if (!value) throw new RequestError(`${key} must be pi, claude or codex`);
+    if (!value) throw new RequestError(`${key} must be pi, claude, codex or antigravity`);
     return value;
 }
 

@@ -1,7 +1,7 @@
 {
     "name": "@lune_99/lune-memory",
     "version": "0.1.0",
-    "description": "Cross-harness project memory for Pi, Codex and Claude Code, maintained by background Dreaming",
+    "description": "Cross-harness project memory for Pi, Codex, Claude Code and Antigravity, maintained by background Dreaming",
     "type": "module",
     "exports": {
         ".": {

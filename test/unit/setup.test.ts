@@ -5,12 +5,20 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+    addMemoryHook,
+    addMemoryHookGrouped,
     enableCodexHooks,
+    hookFiles,
+    hookInput,
     hookInstalled,
+    hookOutput,
     installHook,
     mcpAddCommand,
+    memoryHookInstalledGrouped,
     piInstallCommand,
     removeHook,
+    removeMemoryHook,
+    removeMemoryHookGrouped,
     sandboxHint,
 } from "../../src/integrations/setup.ts";
 import { sandbox, type TempSandbox } from "../harness/cli.ts";
@@ -378,5 +386,170 @@ describe("sandboxHint", () => {
 
         assert.ok(actual.includes("/home/u/.lune-memory/views"));
         assert.ok(!actual.includes("Read("));
+    });
+});
+
+describe("Antigravity grouped hooks file", () => {
+    const AGY_COMMAND = "lune-memory hook --harness antigravity";
+    const handler = { type: "command", command: AGY_COMMAND, timeout: 10 };
+    const other = { type: "command", command: "other-tool notify", timeout: 5 };
+
+    it("adds one SessionStart handler in the lune-memory group of an empty file", () => {
+        const actual = addMemoryHookGrouped({}, AGY_COMMAND) as Json;
+
+        assert.deepEqual(Object.keys(actual), ["lune-memory"]);
+        const entries = actual["lune-memory"].SessionStart;
+        assert.equal(entries.length, 1);
+        assert.equal(entries[0].type, "command");
+        assert.equal(entries[0].command, AGY_COMMAND);
+        assert.equal(typeof entries[0].timeout, "number");
+    });
+
+    it("is idempotent and keeps other groups and events as they are", () => {
+        const seed = {
+            mine: { enabled: false, SessionStart: [other], PreToolUse: [other] },
+            "lune-memory": { Other: [other] },
+        };
+
+        const once = addMemoryHookGrouped(seed, AGY_COMMAND);
+        const twice = addMemoryHookGrouped(once, AGY_COMMAND);
+
+        assert.deepEqual(twice, once);
+        assert.deepEqual((once as Json)["mine"], seed.mine);
+        assert.deepEqual((once as Json)["lune-memory"].Other, [other]);
+        assert.equal((once as Json)["lune-memory"].SessionStart.length, 1);
+    });
+
+    it("does not count a disabled lune-memory group as installed and install removes the flag", () => {
+        const disabled = { "lune-memory": { enabled: false, SessionStart: [handler] } };
+
+        assert.equal(memoryHookInstalledGrouped(disabled), false);
+        const actual = addMemoryHookGrouped(disabled, AGY_COMMAND) as Json;
+
+        assert.equal("enabled" in actual["lune-memory"], false);
+        assert.equal(actual["lune-memory"].SessionStart.length, 1);
+        assert.equal(memoryHookInstalledGrouped(actual), true);
+    });
+
+    it("removes only the memory handler and drops an empty lune-memory group", () => {
+        const seed = {
+            keep: { SessionStart: [other] },
+            "lune-memory": { SessionStart: [handler] },
+            mixed: { SessionStart: [other, handler] },
+        };
+
+        const { settings, removed } = removeMemoryHookGrouped(seed);
+
+        assert.equal(removed, 2);
+        assert.deepEqual(settings, {
+            keep: { SessionStart: [other] },
+            mixed: { SessionStart: [other] },
+        });
+    });
+
+    it("reports zero removed and returns the same file when no handler exists", () => {
+        const seed = { keep: { SessionStart: [other] } };
+
+        const actual = removeMemoryHookGrouped(seed);
+
+        assert.equal(actual.removed, 0);
+        assert.equal(actual.settings, seed);
+    });
+
+    it("throws for a group that is not an object, a SessionStart that is not a list, and a non-object file", () => {
+        assert.throws(
+            () => addMemoryHookGrouped({ "lune-memory": [] }, AGY_COMMAND),
+            /lune-memory group of the hooks file is not an object/u,
+        );
+        assert.throws(
+            () => addMemoryHookGrouped({ "lune-memory": { SessionStart: {} } }, AGY_COMMAND),
+            /lune-memory\.SessionStart is not a list/u,
+        );
+        assert.throws(() => addMemoryHookGrouped([], AGY_COMMAND), /JSON object/u);
+        assert.throws(() => removeMemoryHookGrouped("x"), /JSON object/u);
+    });
+
+    it("dispatches addMemoryHook and removeMemoryHook by harness", () => {
+        const added = addMemoryHook({}, "antigravity", AGY_COMMAND);
+        assert.deepEqual(added, addMemoryHookGrouped({}, AGY_COMMAND));
+        assert.equal(removeMemoryHook(added, "antigravity").removed, 1);
+        // The Claude shape is unchanged by the new harness.
+        assert.ok((addMemoryHook({}, "claude", COMMAND) as Json)["hooks"].SessionStart);
+    });
+
+    it("installs into ~/.gemini/config/hooks.json under the temp home and reports installed", (t) => {
+        const box = sandbox(t);
+        const file = join(box.root, ".gemini", "config", "hooks.json");
+
+        assert.equal(hookFiles("antigravity", {}, box.root).hooks, file);
+        assert.equal(hookInstalled("antigravity", options(box)), false);
+        installHook("antigravity", { ...options(box), command: AGY_COMMAND });
+
+        assert.equal(readJson(file)["lune-memory"].SessionStart[0].command, AGY_COMMAND);
+        assert.equal(hookInstalled("antigravity", options(box)), true);
+        removeHook("antigravity", options(box));
+        assert.equal(hookInstalled("antigravity", options(box)), false);
+    });
+});
+
+describe("Antigravity hook input and output", () => {
+    it("takes conversationId as the session and cwd before workspacePaths", () => {
+        const actual = hookInput(
+            "antigravity",
+            { conversationId: "c1", cwd: "/w/cwd", workspacePaths: ["/w/other"] },
+            "/fallback",
+        );
+
+        assert.deepEqual(actual, { cwd: "/w/cwd", sessionId: "c1" });
+    });
+
+    it("falls back to the first workspace path as a plain path or a file URI, then to the fallback", () => {
+        const plain = hookInput("antigravity", { workspacePaths: ["/w/plain"] }, "/fallback");
+        const uri = hookInput(
+            "antigravity",
+            { workspacePaths: ["file:///w/with%20space"] },
+            "/fallback",
+        );
+        const none = hookInput("antigravity", {}, "/fallback");
+
+        assert.deepEqual(plain, { cwd: "/w/plain", sessionId: null });
+        assert.equal(uri.cwd, "/w/with space");
+        assert.deepEqual(none, { cwd: "/fallback", sessionId: null });
+    });
+
+    it("keeps session_id and cwd for Claude and Codex", () => {
+        const actual = hookInput(
+            "claude",
+            { session_id: "s", cwd: "/c", conversationId: "x" },
+            "/f",
+        );
+
+        assert.deepEqual(actual, { cwd: "/c", sessionId: "s" });
+    });
+
+    it("wraps the text in injectSteps for Antigravity and leaves other outputs unchanged", () => {
+        assert.deepEqual(hookOutput("antigravity", "ctx"), {
+            injectSteps: [{ systemMessage: { systemMessage: "ctx" } }],
+        });
+        const expected = {
+            hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "ctx" },
+        };
+        assert.deepEqual(hookOutput("claude", "ctx"), expected);
+        assert.deepEqual(hookOutput("codex", "ctx"), expected);
+    });
+});
+
+describe("Antigravity generated text", () => {
+    it("builds the agy MCP add command", () => {
+        const actual = mcpAddCommand("antigravity", { onPath: true });
+
+        assert.equal(actual, "agy mcp add lune-memory -- lune-memory mcp --harness antigravity");
+    });
+
+    it("mentions Auto mode and the views folder in the sandbox hint", () => {
+        const actual = sandboxHint("antigravity", "/home/u/.lune-memory/views").join("\n");
+
+        assert.match(actual, /Auto mode/u);
+        assert.ok(actual.includes("/home/u/.lune-memory/views"));
     });
 });

@@ -1,10 +1,10 @@
 /** Harnesses that lune-memory can import sessions from. A harness identifies the source only. */
-export type Harness = "pi" | "claude" | "codex";
+export type Harness = "pi" | "claude" | "codex" | "antigravity";
 
-export const HARNESSES: readonly Harness[] = ["pi", "claude", "codex"];
+export const HARNESSES: readonly Harness[] = ["pi", "claude", "codex", "antigravity"];
 
 export function isHarness(value: unknown): value is Harness {
-    return value === "pi" || value === "claude" || value === "codex";
+    return value === "pi" || value === "claude" || value === "codex" || value === "antigravity";
 }
 
 /**

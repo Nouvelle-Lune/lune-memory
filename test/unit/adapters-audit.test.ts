@@ -3,6 +3,7 @@ import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
+import { antigravityAdapter } from "../../src/adapters/antigravity.ts";
 import { claudeAdapter } from "../../src/adapters/claude.ts";
 import { codexAdapter, recordKeys } from "../../src/adapters/codex.ts";
 import { findJsonlFiles } from "../../src/adapters/common.ts";
@@ -83,6 +84,16 @@ describe("an unknown content shape throws instead of dropping the event", () => 
                 piMessage("m2", "m1", "assistant", content),
             ]);
             assert.throws(() => piAdapter.parse("/p/cwd/s1.jsonl", text), UNKNOWN_FORMAT);
+        });
+    }
+
+    for (const [name, content] of shapes.filter(([, value]) => value !== null)) {
+        it(`Antigravity: user content as ${name}`, () => {
+            const text = jsonl([{ step_index: 0, type: "USER_INPUT", content }]);
+            assert.throws(
+                () => antigravityAdapter.parse("/p/brain/c1/s/logs/x.jsonl", text),
+                AdapterFormatError,
+            );
         });
     }
 
