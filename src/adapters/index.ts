@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
 
 import type { Harness } from "../core/types.ts";
+import { antigravityAdapter } from "./antigravity.ts";
 import { claudeAdapter } from "./claude.ts";
 import { codexAdapter } from "./codex.ts";
 import { piAdapter } from "./pi.ts";
@@ -11,6 +12,7 @@ export const ADAPTERS: Record<Harness, HarnessAdapter> = {
     pi: piAdapter,
     claude: claudeAdapter,
     codex: codexAdapter,
+    antigravity: antigravityAdapter,
 };
 
 /** Read a session file as UTF-8 text. A `.zst` file is decompressed first. */

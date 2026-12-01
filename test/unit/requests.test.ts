@@ -101,7 +101,10 @@ describe("other parsers", () => {
         assert.deepEqual(parseWriter({}), { harness: null, session: null });
         const actual = parseNoteUpdate({ title: "t", body: "b", harness: "claude", session: "s" });
         assert.deepEqual(actual, { title: "t", body: "b", harness: "claude", session: "s" });
-        rejects(() => parseWriter({ harness: "vim" }), /harness must be pi, claude or codex/u);
+        rejects(
+            () => parseWriter({ harness: "vim" }),
+            /harness must be pi, claude, codex or antigravity/u,
+        );
         rejects(() => parseNoteUpdate({ title: "t" }), /body must be/u);
     });
 

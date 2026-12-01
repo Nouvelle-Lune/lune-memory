@@ -98,13 +98,17 @@ describe("protocol", () => {
         const initialize = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
         const instructions: string = initialize.result.instructions;
 
-        assert.match(instructions, /Pi, Claude Code and Codex/u);
+        assert.match(instructions, /Pi, Claude Code, Codex and Antigravity/u);
         assert.match(instructions, /transcript_search/u);
         assert.match(instructions, /note_write/u);
         assert.match(instructions, /memory_location/u);
         assert.match(instructions, /read-only/u);
 
         const listed = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+        const search = listed.result.tools.find(
+            (tool: { name: string }) => tool.name === "transcript_search",
+        );
+        assert.match(search.description, /Pi, Claude Code, Codex and Antigravity/u);
         const write = listed.result.tools.find(
             (tool: { name: string }) => tool.name === "note_write",
         );

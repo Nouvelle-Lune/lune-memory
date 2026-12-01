@@ -47,29 +47,31 @@ each scheduled import, and `regenerate` writes them at once.
 `config.json` holds the settings. The settings page, `lune-memory config set` and `PUT
 /api/config` change it. An invalid value falls back to its default.
 
-| Key                           | Default                | Meaning                                                                                                              |
-| ----------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `harnesses.pi.enabled`        | `false`                | Import Pi sessions                                                                                                   |
-| `harnesses.pi.root`           | `~/.pi/agent/sessions` | Folder with Pi session files                                                                                         |
-| `harnesses.claude.enabled`    | `false`                | Import Claude Code sessions                                                                                          |
-| `harnesses.claude.root`       | `~/.claude/projects`   | Folder with Claude Code sessions; follows `CLAUDE_CONFIG_DIR`                                                        |
-| `harnesses.codex.enabled`     | `false`                | Import Codex sessions                                                                                                |
-| `harnesses.codex.root`        | `~/.codex/sessions`    | Folder with Codex sessions; follows `CODEX_HOME`                                                                     |
-| `importSeconds`               | `60`                   | Seconds between imports in the daemon, at least 5                                                                    |
-| `autoStart`                   | `true`                 | Start the daemon when a hook, the MCP server or Pi needs it                                                          |
-| `retentionDays`               | `0`                    | Days to keep imported sessions; 0 keeps everything                                                                   |
-| `generations`                 | `3`                    | Markdown generations to keep, 1 to 20                                                                                |
-| `dreaming.enabled`            | `true`                 | Run scheduled passes; a manual pass runs in any case                                                                 |
-| `dreaming.model`              | `null`                 | Model as `provider/id`; no model means no pass                                                                       |
-| `dreaming.thinking`           | `low`                  | Thinking level of the model calls                                                                                    |
-| `dreaming.idleHours`          | `6`                    | Idle time after the last change before a session takes part                                                          |
-| `dreaming.maxSessionsPerPass` | `8`                    | Sessions in one pass, 1 to 100                                                                                       |
-| `dreaming.maxCharsPerSession` | `80000`                | Event characters of one session in one pass, at least 1000                                                           |
-| `dreaming.maxAttempts`        | `3`                    | Failed passes for one session revision or failed global passes in a row before Dreaming waits for a change, 1 to 100 |
-| `dreaming.concurrency`        | `3`                    | Analyzer calls at the same time, 1 to 16                                                                             |
-| `dreaming.scanMinutes`        | `10`                   | Minutes between scheduled scans, at least 1                                                                          |
-| `dreaming.historyDays`        | `30`                   | On first import of each session, older history goes to L4 only                                                       |
-| `dreaming.maxRetries`         | `2`                    | Provider retries for one model call, 0 to 10                                                                         |
+| Key                             | Default                           | Meaning                                                                                                              |
+| ------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `harnesses.pi.enabled`          | `false`                           | Import Pi sessions                                                                                                   |
+| `harnesses.pi.root`             | `~/.pi/agent/sessions`            | Folder with Pi session files                                                                                         |
+| `harnesses.claude.enabled`      | `false`                           | Import Claude Code sessions                                                                                          |
+| `harnesses.claude.root`         | `~/.claude/projects`              | Folder with Claude Code sessions; follows `CLAUDE_CONFIG_DIR`                                                        |
+| `harnesses.codex.enabled`       | `false`                           | Import Codex sessions                                                                                                |
+| `harnesses.codex.root`          | `~/.codex/sessions`               | Folder with Codex sessions; follows `CODEX_HOME`                                                                     |
+| `harnesses.antigravity.enabled` | `false`                           | Import Antigravity sessions                                                                                          |
+| `harnesses.antigravity.root`    | `~/.gemini/antigravity-cli/brain` | Folder with Antigravity conversation folders; the IDE uses `~/.gemini/antigravity/brain`                             |
+| `importSeconds`                 | `60`                              | Seconds between imports in the daemon, at least 5                                                                    |
+| `autoStart`                     | `true`                            | Start the daemon when a hook, the MCP server or Pi needs it                                                          |
+| `retentionDays`                 | `0`                               | Days to keep imported sessions; 0 keeps everything                                                                   |
+| `generations`                   | `3`                               | Markdown generations to keep, 1 to 20                                                                                |
+| `dreaming.enabled`              | `true`                            | Run scheduled passes; a manual pass runs in any case                                                                 |
+| `dreaming.model`                | `null`                            | Model as `provider/id`; no model means no pass                                                                       |
+| `dreaming.thinking`             | `low`                             | Thinking level of the model calls                                                                                    |
+| `dreaming.idleHours`            | `6`                               | Idle time after the last change before a session takes part                                                          |
+| `dreaming.maxSessionsPerPass`   | `8`                               | Sessions in one pass, 1 to 100                                                                                       |
+| `dreaming.maxCharsPerSession`   | `80000`                           | Event characters of one session in one pass, at least 1000                                                           |
+| `dreaming.maxAttempts`          | `3`                               | Failed passes for one session revision or failed global passes in a row before Dreaming waits for a change, 1 to 100 |
+| `dreaming.concurrency`          | `3`                               | Analyzer calls at the same time, 1 to 16                                                                             |
+| `dreaming.scanMinutes`          | `10`                              | Minutes between scheduled scans, at least 1                                                                          |
+| `dreaming.historyDays`          | `30`                              | On first import of each session, older history goes to L4 only                                                       |
+| `dreaming.maxRetries`           | `2`                               | Provider retries for one model call, 0 to 10                                                                         |
 
 A `~` at the start of a harness root expands to the home folder. A change to `importSeconds` or
 `scanMinutes` resets the daemon timers at once.
@@ -155,8 +157,8 @@ lune-memory <command> [options]
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `setup`                                                                                                                                      | Show the state of each harness                                                                               |
 | `setup <harness> [--root dir] [--disable]`                                                                                                   | Turn import of one harness on or off and print the next steps                                                |
-| `setup <claude\|codex> --install-hook`                                                                                                       | Add the SessionStart hook; not for `pi`                                                                      |
-| `setup <claude\|codex> --remove-hook`                                                                                                        | Remove the SessionStart hook; not for `pi`                                                                   |
+| `setup <claude\|codex\|antigravity> --install-hook`                                                                                          | Add the SessionStart hook; not for `pi`                                                                      |
+| `setup <claude\|codex\|antigravity> --remove-hook`                                                                                           | Remove the SessionStart hook; not for `pi`                                                                   |
 | `settings [--print]`                                                                                                                         | Open the local web console; `--print` only prints the address                                                |
 | `web [--view v] [--project id] [--print]`                                                                                                    | Open the local web console, optionally deep-linking to a view (`overview`, `memory`, `graph`, `state`, etc.) |
 | `l1 [--harness h] [--session id] [--cwd dir]`                                                                                                | Print the session summary for a folder                                                                       |
@@ -186,7 +188,7 @@ lune-memory <command> [options]
 | `provider remove <id>`                                                                                                                       | Remove a custom provider and its stored key                                                                  |
 | `daemon [run\|start\|stop\|status]`                                                                                                          | Run the daemon in front, start it in the background, stop it or show it                                      |
 | `mcp [--harness h] [--session id] [--cwd dir]`                                                                                               | Run the MCP server over stdio                                                                                |
-| `hook --harness <claude\|codex>`                                                                                                             | SessionStart hook; reads the hook input on stdin                                                             |
+| `hook --harness <claude\|codex\|antigravity>`                                                                                                | SessionStart hook; reads the hook input on stdin                                                             |
 
 `--home <dir>` selects the memory folder. It can come before the command name, as in the hook and
 MCP commands that `setup` writes. `--json` prints JSON. `--help` and `--version` work with every
@@ -218,7 +220,7 @@ each match.
 | `query`        | string  | required                | Words to find; all words must match, and double quotes mark an exact phrase       |
 | `project`      | string  | project of `cwd`        | Project id to search; when `cwd` is in no project, the search covers all sessions |
 | `all_projects` | boolean | `false`                 | Search every project and the sessions outside projects                            |
-| `harness`      | string  |                         | `pi`, `claude` or `codex`                                                         |
+| `harness`      | string  |                         | `pi`, `claude`, `codex` or `antigravity`                                          |
 | `session`      | string  |                         | One session id                                                                    |
 | `since`        | string  |                         | ISO time; events at or after it                                                   |
 | `until`        | string  |                         | ISO time; events before it                                                        |
@@ -268,20 +270,28 @@ Global Memory.
 | ----------- | ------------------------------------ | ---------------------------------------------- |
 | Claude Code | SessionStart hook in `settings.json` | `claude mcp add --scope user lune-memory -- …` |
 | Codex       | SessionStart hook in `hooks.json`    | `codex mcp add lune-memory -- …`               |
+| Antigravity | SessionStart hook in `hooks.json`    | `agy mcp add lune-memory -- …`                 |
 | Pi          | Pi extension, system prompt section  | Pi extension                                   |
 
 The Claude Code hook goes into `$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json`, with
 the matcher `^(startup|resume|clear|compact|fork)$`. The Codex hook goes into
 `$CODEX_HOME/hooks.json` or `~/.codex/hooks.json`, with the matcher `startup|resume|clear|compact`,
-and `setup` sets `hooks = true` under `[features]` in `config.toml`. Both hooks have a 30-second
-timeout. `setup` backs up a file before it changes it and keeps the hooks of other tools.
+and `setup` sets `hooks = true` under `[features]` in `config.toml`. The Antigravity hook goes into
+`~/.gemini/config/hooks.json`, in the group `lune-memory` with a `SessionStart` handler and no
+matcher. That file names a group first and then the events of the group, so `setup` adds and
+removes only its own handler and leaves every other group as it is. A group with
+`"enabled": false` does not count as installed, and `--install-hook` removes that flag from the
+`lune-memory` group. The hook reads `conversationId` and the folder from the payload that
+Antigravity sends and prints the summary as an `injectSteps` system message. All three hooks have a
+30-second timeout. `setup` backs up a file before it changes it and keeps the hooks of other tools.
 
 `setup` also prints how a sandboxed session reads the memory files under `~/.lune-memory/views`.
 Claude Code asks before its Read tool opens a file outside the project. The printed rule
 `Read(//<absolute path>/**)` goes into `permissions.allow` in `settings.json`, and `setup` does not
 add it. The default Codex sandbox can read files outside the project; when your sandbox limits
-reads, allow the views folder. These settings are not tested in a real sandbox, so check them in
-your harness.
+reads, allow the views folder. Antigravity reads files outside the workspace without asking in
+Auto mode; when your permission rules ask or deny such reads, allow the views folder. These
+settings are not tested in a real sandbox, so check them in your harness.
 
 The Pi extension registers the five tools as Memory Search, Memory Note, Memory Note Update,
 Memory Note Retract and Memory Location. It reads the session summary at session start and again
@@ -306,6 +316,22 @@ A file that did not change is not imported again.
   file.
 - A Codex event key is the full SHA-256 of its line, so a record keeps its key when other lines
   change. A record that is written again becomes a removed event and a new event.
+- An Antigravity session is the file `transcript_full.jsonl` in
+  `<root>/<id>/.system_generated/logs`, and the folder name is the session id. The shorter
+  `transcript.jsonl` next to it is not read. The transcript names no working folder, so the
+  adapter reads the folder and the title from `conversation_summaries.db` in the parent folder of
+  the root, which it opens read-only, and takes the folder from `conversations/<id>.db` when the
+  summaries have none. A conversation that has a parent conversation is a subagent run, not a
+  session, and it is not imported. When no folder is known, the session has none and the import
+  warns. The import compares only the transcript file, so a title change in the database alone does
+  not import the session again.
+- An Antigravity tool result is a step of its own with no call id, so the adapter pairs each result
+  with the earlier calls in order. An event key is `s<step>`, with `:c<n>` for the nth tool call of
+  a step. When the person rewinds a conversation, the steps from the rewound step on become removed
+  events, and the steps that replace them get the line number in their key. The adapter drops the
+  thinking text, the `Reminder:` system messages and the metadata blocks that Antigravity adds
+  after a request, and counts them in the filtered totals. It keeps the other system messages as
+  notices. The answer of its `ask_question` tool is a user answer.
 - A tool call that reads a memory file comes from the memory itself. A relative path counts when
   it resolves to a memory file from the working folder of the call, or from a folder after `cd`,
   `workdir` or a similar word. An absolute path outside the memory folder does not count, also in
@@ -314,7 +340,8 @@ A file that did not change is not imported again.
   an instruction file. The instruction files of a session are the files that its harness loads
   for the session folder, global files included. [Instruction files](#instruction-files) lists
   them for each harness. A Pi session marks only the files of Pi, a Codex session only the files
-  of Codex, and a Claude Code session only the files of Claude Code. For example, a Codex session
+  of Codex, an Antigravity session only the files of Antigravity, and a Claude Code session only
+  the files of Claude Code. For example, a Codex session
   that reads `~/.claude/CLAUDE.md`, or the `CLAUDE.md` of the project, gives normal events.
 - A call counts when every path of a read, edit or write tool, or every file of an `apply_patch`,
   is an instruction file of the session. A shell command counts when it only prints such files
@@ -512,6 +539,11 @@ harness, and Dreaming finds the shared files with these lists.
 - Claude Code loads the `CLAUDE.md` and `CLAUDE.local.md` files and the rules of a subfolder of the
   session folder later, when it reads a file in that subfolder. Import marks them for Claude Code
   sessions, but Dreaming does not take them as shared.
+- **Antigravity** loads `GEMINI.md` and `AGENTS.md` from `~/.gemini` and from `~/.gemini/config`,
+  and the Markdown files of `~/.gemini/config/rules`. Then it loads `GEMINI.md`, `AGENTS.md` and
+  the Markdown files of `.agents/rules` in each folder from the Git root down to the session folder,
+  or in the session folder alone outside Git. The global folders come from the home folder, not from
+  a variable.
 
 The global folders come from the environment of the `lune-memory` process that imports the
 sessions, the daemon or the command line, and not from the environment of each session. A

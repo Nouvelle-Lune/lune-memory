@@ -57,6 +57,7 @@ export function createIngestEnv(
         pi: join(home, "native", "pi"),
         claude: join(home, "native", "claude"),
         codex: join(home, "native", "codex"),
+        antigravity: join(home, "native", "antigravity"),
     };
     const cwd = join(home, "work");
     mkdirSync(cwd, { recursive: true });

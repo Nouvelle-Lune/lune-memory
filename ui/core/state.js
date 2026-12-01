@@ -2,8 +2,13 @@
 
 export const CONFIG_SECTIONS = new Set(["sources", "dreaming", "storage"]);
 export const WORKSPACE_SECTIONS = new Set(["memory", "graph"]);
-export const HARNESS_NAMES = { pi: "Pi", claude: "Claude Code", codex: "Codex" };
-export const HARNESSES = ["pi", "claude", "codex"];
+export const HARNESS_NAMES = {
+    pi: "Pi",
+    claude: "Claude Code",
+    codex: "Codex",
+    antigravity: "Antigravity",
+};
+export const HARNESSES = ["pi", "claude", "codex", "antigravity"];
 export const API_NAMES = {
     "openai-completions": "OpenAI Chat Completions",
     "openai-responses": "OpenAI Responses",

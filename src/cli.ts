@@ -17,7 +17,9 @@ import type { ImportSummary } from "./ingest/importer.ts";
 import { formatLocation, formatSearchResult } from "./integrations/format.ts";
 import {
     hookCommand,
+    hookInput,
     hookInstalled,
+    hookOutput,
     installHook,
     isHookHarness,
     mcpAddCommand,
@@ -154,7 +156,8 @@ Providers
 Daemon and integrations
   daemon [run | start | stop | status]
   mcp [--harness h] [--session id] [--cwd dir]
-  hook --harness <claude|codex>      SessionStart hook
+  hook --harness <claude|codex|antigravity>
+                                     SessionStart hook
 
 Options
   --home dir    Memory home (default LUNE_MEMORY_HOME or ~/.lune-memory)
@@ -471,12 +474,9 @@ async function hookCommandRun(ctx: Context): Promise<number> {
             const parsed: unknown = JSON.parse(raw);
             if (parsed && typeof parsed === "object") input = parsed as Record<string, unknown>;
         }
-        const request: L1Request = {
-            cwd: typeof input.cwd === "string" ? input.cwd : ctx.io.cwd,
-            harness,
-            sessionId: typeof input.session_id === "string" ? input.session_id : null,
-            announceSession: true,
-        };
+        const hookHarness = isHookHarness(harness) ? harness : null;
+        const { cwd, sessionId } = hookInput(hookHarness, input, ctx.io.cwd);
+        const request: L1Request = { cwd, harness, sessionId, announceSession: true };
         const result = await withClient(ctx, (client) =>
             client.call<L1Result>(
                 "POST",
@@ -486,16 +486,7 @@ async function hookCommandRun(ctx: Context): Promise<number> {
                 HOOK_TIMEOUT_MS,
             ),
         );
-        if (result.text) {
-            ctx.out(
-                JSON.stringify({
-                    hookSpecificOutput: {
-                        hookEventName: "SessionStart",
-                        additionalContext: result.text,
-                    },
-                }),
-            );
-        }
+        if (result.text) ctx.out(JSON.stringify(hookOutput(hookHarness, result.text)));
     } catch (error) {
         ctx.err(`lune-memory hook: ${errorMessage(error)}`);
     }
