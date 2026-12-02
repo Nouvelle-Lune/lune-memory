@@ -371,6 +371,47 @@ test("a duplicate output that first appears in window 2 is not folded against wi
     assert.equal(secondWindow.covered.get("c3")?.end, null);
 });
 
+test("an active tool result does not fold onto an earlier abandoned branch duplicate", (t) => {
+    const env = createDreamEnv(t, { maxCharsPerSession: 20_000, maxWindowsPerSession: 1 });
+    const harness: Harness = "claude";
+    const body = `BRANCH-DUPLICATE-OUTPUT ${"b".repeat(MIN_DUPLICATE_FOLD_CHARS)}\nEND-OF-BRANCH-BODY`;
+    assert.ok(body.length >= MIN_DUPLICATE_FOLD_CHARS);
+
+    env.addSession({
+        id: "branch-dup",
+        harness,
+        events: [
+            { key: "b1", role: "tool_result", text: body, untrusted: true, active: false },
+            { key: "b2", role: "tool_result", text: body, untrusted: true, active: true },
+            { key: "b3", role: "tool_result", text: body, untrusted: true, active: true },
+        ],
+    });
+    setToolName(env, harness, "branch-dup", "b1", "Bash");
+    setToolName(env, harness, "branch-dup", "b2", "Bash");
+    setToolName(env, harness, "branch-dup", "b3", "Bash");
+
+    const session = requireSession(env, harness, "branch-dup");
+    const snapshot = snapshotSession(env.store, session, env.config.dreaming);
+    const abandoned = snapshot.events.find((item) => item.event.key === "b1");
+    const firstActive = snapshot.events.find((item) => item.event.key === "b2");
+    const secondActive = snapshot.events.find((item) => item.event.key === "b3");
+    assert.ok(abandoned && firstActive && secondActive);
+
+    assert.equal(abandoned.text, body);
+    assert.equal(firstActive.text, body);
+    assert.equal(firstActive.truncated, false);
+    assert.equal(snapshot.covered.get("b2")?.end, null);
+
+    assert.equal(secondActive.text.includes("BRANCH-DUPLICATE-OUTPUT"), false);
+    assert.match(secondActive.text, /duplicate/iu);
+    assert.match(secondActive.text, /L4/u);
+    assert.match(secondActive.text, /\bseq 2\b/u);
+    assert.equal(/\bseq 1\b/u.test(secondActive.text), false);
+    assert.equal(secondActive.truncated, true);
+    assert.equal(snapshot.covered.get("b3")?.end, null);
+    assert.equal(snapshot.complete, true);
+});
+
 // ---------------------------------------------------------------------------------------------
 // 5. Redundant and non-redundant summary compaction
 

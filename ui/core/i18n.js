@@ -928,9 +928,15 @@ export const MESSAGES = {
     sessionsPerPass: ["Sessions per pass", "每轮会话数", "每輪工作階段數"],
     charsPerSession: ["Characters per session", "单个会话字符数", "單一工作階段的字元數"],
     charsPerSessionHint: [
-        "Longer sessions are cut to fit.",
-        "超出上限的会话会被截断。",
-        "超出上限的工作階段會截短。",
+        "Longer sessions are analyzed across multiple windows.",
+        "超出上限的会话会分多个窗口整理。",
+        "超出上限的工作階段會分多個視窗整理。",
+    ],
+    windowsPerSession: ["Windows per session", "单会话批处理窗口数", "單一工作階段批次視窗數"],
+    windowsPerSessionHint: [
+        "Consecutive windows batched per long session in one pass, using spare pass slots.",
+        "长会话在单轮整理中可利用空闲名额连续批处理的窗口上限。",
+        "長工作階段在單輪整理中可利用空閒名額連續批次處理的視窗上限。",
     ],
     parallelCalls: ["Parallel model calls", "模型调用并发数", "模型呼叫並行數"],
     retries: ["Retries", "重试", "重試"],

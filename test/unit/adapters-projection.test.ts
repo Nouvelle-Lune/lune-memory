@@ -831,13 +831,15 @@ test("the claude cleaner folds pure monitor, task stop, and tool search results 
 });
 
 test("the claude cleaner keeps an error inside a monitor, task stop, or tool search result", () => {
-    for (const toolName of ["Monitor", "TaskStop", "ToolSearch"]) {
-        const errorLine = "Error: monitor limit reached";
-        const text = [
-            "Monitor started with id mon-1",
-            "-- confirmation detail --\n".repeat(40),
-            errorLine,
-        ].join("\n");
+    const confirmations: Record<string, string> = {
+        Monitor: "Monitor started with id mon-1",
+        TaskStop: "Task task-9 stopped",
+        ToolSearch: "ToolSearch matched 3 tools",
+    };
+
+    for (const [toolName, header] of Object.entries(confirmations)) {
+        const errorLine = "Error: operation limit reached";
+        const text = [header, "-- confirmation detail --\n".repeat(40), errorLine].join("\n");
         const event = makeEvent({
             harness: "claude",
             role: "tool_result",
@@ -847,9 +849,72 @@ test("the claude cleaner keeps an error inside a monitor, task stop, or tool sea
         });
         const actual = project("claude", event);
 
+        assert.ok(actual.text.includes(header), toolName);
         assert.ok(actual.text.includes(errorLine), toolName);
+        assert.ok(actual.text.length > MAX_TRIVIAL_ACK_CHARS, toolName);
+        assert.equal(actual.truncated, false, toolName);
         assert.equal(actual.complete, true, toolName);
     }
+});
+
+test("the claude task stop cleaner compacts standard JSON payloads and preserves unexpected fields or errors", () => {
+    const compactJson = JSON.stringify({
+        task_id: "t1",
+        task_type: "shell",
+        command: "npm test",
+        message: "Successfully stopped task: t1 (npm test)",
+    });
+    const compactActual = project(
+        "claude",
+        makeEvent({
+            harness: "claude",
+            role: "tool_result",
+            toolName: "TaskStop",
+            text: compactJson,
+        }),
+    );
+    assert.equal(compactActual.text, "Successfully stopped task: t1");
+    assert.equal(compactActual.truncated, true);
+    assert.equal(compactActual.complete, true);
+
+    const extraFieldJson = JSON.stringify({
+        task_id: "t1",
+        task_type: "shell",
+        command: "npm test",
+        message: "Successfully stopped task: t1 (npm test)",
+        detail: "still flushing buffers",
+    });
+    const extraActual = project(
+        "claude",
+        makeEvent({
+            harness: "claude",
+            role: "tool_result",
+            toolName: "TaskStop",
+            text: extraFieldJson,
+        }),
+    );
+    assert.equal(extraActual.text, extraFieldJson);
+    assert.equal(extraActual.truncated, false);
+    assert.equal(extraActual.complete, true);
+
+    const errorJson = JSON.stringify({
+        task_id: "t1",
+        task_type: "shell",
+        command: "npm test",
+        message: "Error: task t1 is already stopped",
+    });
+    const errorActual = project(
+        "claude",
+        makeEvent({
+            harness: "claude",
+            role: "tool_result",
+            toolName: "TaskStop",
+            text: errorJson,
+        }),
+    );
+    assert.equal(errorActual.text, errorJson);
+    assert.equal(errorActual.truncated, false);
+    assert.equal(errorActual.complete, true);
 });
 
 test("the claude bash cleaner keeps authentication and merge signal lines buried in the middle", () => {
@@ -953,34 +1018,119 @@ test("the codex cleaner keeps an error inside an update_plan confirmation", () =
     assert.equal(actual.complete, true);
 });
 
-test("the antigravity command cleaner drops wrapper headers but keeps errors, exit codes, and output", () => {
-    for (const toolName of ["run_command", "manage_task", "SYSTEM_MESSAGE"]) {
-        const text = [
-            "===== COMMAND EXECUTION RESULT =====",
-            "===== BEGIN STDOUT =====",
-            ...Array.from({ length: 200 }, (_, index) => `watcher output line ${index + 1}`),
-            "[error] permission denied for /etc/hosts",
-            ...Array.from({ length: 200 }, (_, index) => `watcher output line ${index + 201}`),
-            "exit code: 2",
-            "real output: 42 files scanned",
-            "===== END STDOUT =====",
-        ].join("\n");
-        const event = makeEvent({
+test("the antigravity cleaner strips wrapper timestamps, command headers, and system envelopes while keeping errors and output", () => {
+    const commandText = [
+        "Created At: 2026-01-15T12:00:00Z",
+        "Completed At: 2026-01-15T12:00:03Z",
+        "Command exited with code 2.",
+        "",
+        "Command output:",
+        ...Array.from({ length: 200 }, (_, index) => `watcher output line ${index + 1}`),
+        "[error] permission denied for /etc/hosts",
+        ...Array.from({ length: 200 }, (_, index) => `watcher output line ${index + 201}`),
+        "real output: 42 files scanned",
+    ].join("\n");
+    const commandActual = project(
+        "antigravity",
+        makeEvent({
             harness: "antigravity",
             role: "tool_result",
-            toolName,
-            text,
+            toolName: "run_command",
+            text: commandText,
             untrusted: true,
-        });
-        const actual = project("antigravity", event);
+        }),
+    );
 
-        assert.equal(actual.complete, true, toolName);
-        assert.ok(actual.text.length <= MAX_TOOL_RESULT_CHARS, toolName);
-        assert.ok(actual.text.includes("[error] permission denied for /etc/hosts"), toolName);
-        assert.match(actual.text, /exit code:?\s*2/iu, toolName);
-        assert.ok(actual.text.includes("42 files scanned"), toolName);
-        const headerCount = actual.text.split("===== COMMAND EXECUTION RESULT =====").length - 1;
-        assert.ok(headerCount <= 1, toolName);
+    assert.equal(commandActual.complete, true);
+    assert.ok(commandActual.text.length <= MAX_TOOL_RESULT_CHARS);
+    assert.equal(commandActual.text.includes("Created At:"), false);
+    assert.equal(commandActual.text.includes("Completed At:"), false);
+    assert.equal(commandActual.text.includes("Command output:"), false);
+    assert.ok(commandActual.text.includes("Command exited with code 2."));
+    assert.ok(commandActual.text.includes("[error] permission denied for /etc/hosts"));
+    assert.ok(commandActual.text.includes("real output: 42 files scanned"));
+
+    const taskText = [
+        "Created At: 2026-01-15T12:01:00Z",
+        "Completed At: 2026-01-15T12:01:02Z",
+        ...Array.from({ length: 200 }, (_, index) => `task output line ${index + 1}`),
+        "[error] background task failed to flush",
+        ...Array.from({ length: 200 }, (_, index) => `task output line ${index + 201}`),
+        "task summary: 7 artifacts processed",
+    ].join("\n");
+    const taskActual = project(
+        "antigravity",
+        makeEvent({
+            harness: "antigravity",
+            role: "tool_result",
+            toolName: "manage_task",
+            text: taskText,
+            untrusted: true,
+        }),
+    );
+
+    assert.equal(taskActual.complete, true);
+    assert.ok(taskActual.text.length <= MAX_TOOL_RESULT_CHARS);
+    assert.equal(taskActual.text.includes("Created At:"), false);
+    assert.equal(taskActual.text.includes("Completed At:"), false);
+    assert.ok(taskActual.text.includes("[error] background task failed to flush"));
+    assert.ok(taskActual.text.includes("task summary: 7 artifacts processed"));
+
+    const systemCases: Array<{
+        label: string;
+        role: EventRole;
+        toolName: string | null;
+        prefix: string;
+    }> = [
+        {
+            label: "SYSTEM_MESSAGE tool_result",
+            role: "tool_result",
+            toolName: "SYSTEM_MESSAGE",
+            prefix: "",
+        },
+        { label: "notice with leading error", role: "notice", toolName: null, prefix: "[error] " },
+    ];
+    for (const testCase of systemCases) {
+        const systemText = [
+            `${testCase.prefix}Created At: 2026-01-15T12:02:00Z`,
+            "The following is a <SYSTEM_MESSAGE> not actually sent by the user.",
+            "",
+            "<SYSTEM_MESSAGE>",
+            ...Array.from({ length: 200 }, (_, index) => `system body line ${index + 1}`),
+            "[error] quota threshold exceeded",
+            ...Array.from({ length: 200 }, (_, index) => `system body line ${index + 201}`),
+            "system notice tail: retry scheduled",
+            "</SYSTEM_MESSAGE>",
+        ].join("\n");
+        const systemActual = project(
+            "antigravity",
+            makeEvent({
+                harness: "antigravity",
+                role: testCase.role,
+                toolName: testCase.toolName,
+                text: systemText,
+                untrusted: true,
+            }),
+        );
+
+        assert.equal(systemActual.complete, true, testCase.label);
+        assert.ok(systemActual.text.length <= MAX_TOOL_RESULT_CHARS, testCase.label);
+        if (testCase.prefix) {
+            assert.equal(systemActual.text.startsWith(testCase.prefix), true, testCase.label);
+        }
+        assert.equal(systemActual.text.includes("Created At:"), false, testCase.label);
+        assert.equal(
+            systemActual.text.includes("The following is a <SYSTEM_MESSAGE>"),
+            false,
+            testCase.label,
+        );
+        assert.equal(systemActual.text.includes("<SYSTEM_MESSAGE>"), false, testCase.label);
+        assert.equal(systemActual.text.includes("</SYSTEM_MESSAGE>"), false, testCase.label);
+        assert.ok(systemActual.text.includes("[error] quota threshold exceeded"), testCase.label);
+        assert.ok(
+            systemActual.text.includes("system notice tail: retry scheduled"),
+            testCase.label,
+        );
     }
 });
 

@@ -182,7 +182,10 @@ function selectEvents(
             break;
         }
         chosen.push({ event, role: "new", text, truncated });
-        if (digest !== undefined && prevSeq === undefined) seenOutputs.set(digest, event.seq);
+        // Only record active-path events so an active event never folds onto an abandoned branch.
+        if (digest !== undefined && prevSeq === undefined && event.active) {
+            seenOutputs.set(digest, event.seq);
+        }
         const end = part && part.end < event.text.length ? part.end : null;
         covered.set(event.key, { hash: event.hash, end });
         if (end !== null) complete = false;
