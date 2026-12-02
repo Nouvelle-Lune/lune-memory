@@ -194,6 +194,22 @@ describe("parseAnalyzerReply candidates shape", () => {
         );
     });
 
+    it("rejects the removed progress alias and accepts working_state", () => {
+        const { result, warnings } = parse({
+            summary: "Mixed kinds.",
+            candidates: [
+                candidate({ kind: "progress", title: "Legacy progress" }),
+                candidate({ kind: "working_state", title: "Current state" }),
+            ],
+        });
+
+        assert.deepEqual(
+            result.candidates.map((entry) => [entry.kind, entry.title]),
+            [["working_state", "Current state"]],
+        );
+        assert.ok(warnings.some((warning) => warning.includes("unknown kind progress")));
+    });
+
     it("leaves an omitted optional collection empty", () => {
         const { result, warnings } = parse({ summary: "Read.", candidates: [] });
 
@@ -292,6 +308,24 @@ describe("parseAnalyzerReply optional collections", () => {
         assert.ok(
             warnings.some((warning) => warning.includes("also updated")),
             warnings.join("\n"),
+        );
+    });
+});
+
+describe("ANALYZER_SYSTEM guidance", () => {
+    it("includes cohesive procedure, inference suppression, exact counts, and supersession guidance", () => {
+        assert.match(
+            ANALYZER_SYSTEM,
+            /Omit one-off experiment\/evaluation notes.*backed only by "inference"/u,
+        );
+        assert.match(ANALYZER_SYSTEM, /reusable multi-step procedure.*one cohesive "lesson"/u);
+        assert.match(
+            ANALYZER_SYSTEM,
+            /verify exact counts \(e\.g\. total packages vs subset consumers\)/u,
+        );
+        assert.match(
+            ANALYZER_SYSTEM,
+            /state explicitly what it supersedes in "body" so the Organizer can retire obsolete items across kinds/u,
         );
     });
 });

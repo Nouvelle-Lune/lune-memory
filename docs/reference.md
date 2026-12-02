@@ -65,8 +65,9 @@ each scheduled import, and `regenerate` writes them at once.
 | `dreaming.model`                | `null`                            | Model as `provider/id`; no model means no pass                                                                       |
 | `dreaming.thinking`             | `low`                             | Thinking level of the model calls                                                                                    |
 | `dreaming.idleHours`            | `6`                               | Idle time after the last change before a session takes part                                                          |
-| `dreaming.maxSessionsPerPass`   | `8`                               | Sessions in one pass, 1 to 100                                                                                       |
-| `dreaming.maxCharsPerSession`   | `80000`                           | Event characters of one session in one pass, at least 1000                                                           |
+| `dreaming.maxSessionsPerPass`   | `8`                               | Sessions (and total Analyzer windows) in one pass, 1 to 100                                                          |
+| `dreaming.maxCharsPerSession`   | `80000`                           | Event characters per Analyzer window of one session, at least 1000                                                   |
+| `dreaming.maxWindowsPerSession` | `4`                               | Consecutive Analyzer windows batched per long session before one Organizer commit, 1 to 16                           |
 | `dreaming.maxAttempts`          | `3`                               | Failed passes for one session revision or failed global passes in a row before Dreaming waits for a change, 1 to 100 |
 | `dreaming.concurrency`          | `3`                               | Analyzer calls at the same time, 1 to 16                                                                             |
 | `dreaming.scanMinutes`          | `10`                              | Minutes between scheduled scans, at least 1                                                                          |
@@ -442,21 +443,27 @@ A session takes part in a pass when it has unprocessed events and no change for 
 `dream --force` ignores the idle time and the attempt limit. A pass:
 
 1. Fixes a snapshot of each eligible session, up to `maxSessionsPerPass` sessions and
-   `maxCharsPerSession` characters each. Other sessions wait for the next pass.
-2. Runs the Analyzer for each session, `concurrency` at a time. It sees the new events, a short
-   lead-in, any notes and earlier items to review, the shared instruction files of the project,
-   and up to 80 other project titles to help it recognize duplicates. A user can state a
+   `maxCharsPerSession` characters per window. Unused pass slots expand long incomplete sessions
+   round-robin up to `maxWindowsPerSession` consecutive windows so one Organizer pass reconciles
+   them together. Other sessions wait for the next pass.
+2. Runs the Analyzer for each session window, `concurrency` at a time. It sees the new events, a
+   short lead-in, any notes and earlier items to review, the shared instruction files of the
+   project, and up to 80 other project titles to help it recognize duplicates. A user can state a
    preference or adopt a suggestion. The Analyzer is asked to cite both the suggestion and its
    acceptance and preserve their scope.
 3. Runs the Organizer for projects with findings or review work. An explicit empty result can
    advance the session cursor without calling the Organizer. A malformed reply leaves the
    affected input available to retry. The Organizer sees up to 300 items, the Analyzer results
-   and shared instruction files, and returns changes to notes and branch state. The backend checks each
+   (with up to 1,000 characters per cited event) and shared instruction files, and returns changes
+   to notes, branch state, and cross-kind retirements of superseded items. The backend checks each
    change and its evidence. When an instruction file changed, an
    [instruction check](#instruction-files) follows.
 4. Runs the global pass. It keeps up to 400 preferences that apply in every project.
-5. Runs project synthesis when due. The planner selects questions that benefit from several
-   sessions of evidence. The project can retain standalone notes without creating a wiki page.
+5. Runs project synthesis when due. The planner selects cross-session topic clusters (at least 5
+   items across 2 sessions) or dense single-session workflow/topic clusters (at least 8 items from
+   1 session), plus duplicate groups and optional superseded groups for the Consolidator to merge
+   or retire before writing wiki pages and the Project Index. The project can retain standalone
+   notes without creating a wiki page.
 6. Writes a new Markdown generation after a project, global, or synthesis pass commits.
 
 Each project commits its changes in its own transaction, with its own run. The global pass
@@ -472,8 +479,15 @@ and `null` for records predating this field. Later imports preserve that history
 The import goes on during a pass. A pass commits an event as processed only when its hash is the
 hash that the model saw, so an event that changed during the pass stays unprocessed for the next
 pass. An import that removes or moves events during a pass also stops the pass from marking the
-next event processed. An event that is longer than the session budget is analyzed in parts over
-several passes.
+next event processed.
+
+Pi, Claude Code, Codex, and Antigravity each apply a deterministic projection to new Analyzer
+events. Large tool output keeps its beginning, diagnostic lines, and end. Large file reads and
+edit payloads keep bounded excerpts, and a compaction summary is shortened when earlier session
+events are available. The projection strips terminal noise, shortens routine tool confirmations,
+and folds repeated untrusted output within the same window. L4 transcripts retain the full text.
+User messages, assistant messages, structured user answers, and compaction summaries without earlier
+evidence retain their full text across as many windows as needed.
 
 ### Evidence
 
@@ -590,7 +604,7 @@ changed, an instruction check runs in the project run, after the Organizer:
 
 1. It marks the lines that are new or changed since the last check. A line that moved counts as
    unchanged. On the first check of a file, every line counts as new.
-2. It shows the files and the project items to the model, one call for about 40,000 characters
+2. It shows the files and the project items to the model, one call for about 12,000 characters
    of items. It checks active, `source-missing` and provisional items, but not wiki pages or the
    Project Index. A note review can make a provisional note active in this pass or later, and a
    later check sees only the lines that change after it. A call shows up to 4,000 characters of

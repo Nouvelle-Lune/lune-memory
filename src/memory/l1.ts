@@ -276,17 +276,18 @@ function guidance(
         lines.push(
             `${markdownLink("Project wiki and notes", projectViewPaths(paths, projectId).index)}. Project map links are relative to the directory containing this index.`,
         );
-    lines.push(
-        markdownLink("Global memory and project directory", globalViewPaths(paths).index),
-        "Use the project or global index to find relevant memory. Use `memory_location` when you need a path and `transcript_search` to verify details in the original conversation.",
-        "When work reveals something that should guide a later session, check for a matching note and record new knowledge with `note_write`. Before finishing a task that yielded reusable knowledge, capture what is still missing.",
-        "Use `note_update` to correct a provisional note from this session. Use `note_retract` to withdraw a wrong or obsolete note this session wrote.",
-    );
+    lines.push(markdownLink("Global memory and project directory", globalViewPaths(paths).index));
     if (sessionId) {
+        // Keep session_id ahead of verbose tool guidance so tight-budget header trimming retains it.
         lines.push(
             `This session id is ${sessionId}. Give it as \`session_id\` to the note tools so that only this session can change its notes.`,
         );
     }
+    lines.push(
+        "Use the project or global index to find relevant memory. Use `memory_location` when you need a path and `transcript_search` to verify details in the original conversation.",
+        "When work reveals something that should guide a later session, check for a matching note and record new knowledge with `note_write`. Before finishing a task that yielded reusable knowledge, capture what is still missing. Skip transient run logs, details obvious from current code, and one-off turn instructions.",
+        "Use `note_update` to correct a provisional note from this session. Use `note_retract` to withdraw a wrong or obsolete note this session wrote.",
+    );
     return lines;
 }
 

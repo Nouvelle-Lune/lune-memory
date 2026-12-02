@@ -22,6 +22,7 @@ import {
     realFolder,
     str,
 } from "./common.ts";
+import { projectAntigravityEvent } from "./antigravity/projection.ts";
 import {
     AdapterFormatError,
     type EvidenceEvent,
@@ -623,6 +624,7 @@ function firstLine(event: EvidenceEvent | undefined): string | undefined {
 
 export const antigravityAdapter: HarnessAdapter = {
     harness: "antigravity",
+    projectEvent: projectAntigravityEvent,
     discover(root: string) {
         // `<root>/<conversation id>/.system_generated/logs/transcript_full.jsonl`
         const base = realFolder(root);

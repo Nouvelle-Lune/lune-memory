@@ -411,6 +411,7 @@ export type RunStatus = "running" | "ok" | "failed" | "reverted" | "skipped";
 
 export interface SynthesisCounts {
     merged: number;
+    retired?: number;
     wikiCreated: number;
     wikiUpdated: number;
     wikiRetired: number;

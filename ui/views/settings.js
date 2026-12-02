@@ -634,6 +634,11 @@ export function renderDreaming() {
                 step: 1000,
                 hint: t("charsPerSessionHint"),
             }),
+            numberControl("dreaming.maxWindowsPerSession", t("windowsPerSession"), {
+                min: 1,
+                max: 16,
+                hint: t("windowsPerSessionHint"),
+            }),
             numberControl("dreaming.concurrency", t("parallelCalls"), { min: 1, max: 16 }),
         ),
         card(

@@ -70,17 +70,17 @@ function plannerInput(
     };
 }
 
-describe("renderPlannerInput: row-pairs-v1 activation gate", () => {
-    it("uses item IDs at 299 grounded items and switches to row-pairs-v1 at 300 grounded items", () => {
-        const below = renderPlannerInput(plannerInput(buildCatalog(299)), "test0001");
-        const atThreshold = renderPlannerInput(plannerInput(buildCatalog(300, 2)), "test0002");
+describe("renderPlannerInput: row-clusters-v2 activation gate", () => {
+    it("uses item IDs at 299 grounded items and switches to row-clusters-v2 at 300 grounded items", () => {
+        const below = renderPlannerInput(plannerInput(buildCatalog(299)));
+        const atThreshold = renderPlannerInput(plannerInput(buildCatalog(300, 2)));
 
-        assert.doesNotMatch(below, /^Planner catalog protocol: row-pairs-v1$/mu);
+        assert.doesNotMatch(below, /^Planner catalog protocol: row-clusters-v2$/mu);
         assert.match(below, /^- \[g-0001\] /mu);
         assert.match(below, /^- \[g-0299\] /mu);
         assert.doesNotMatch(below, /^- \[1\] /mu);
 
-        assert.match(atThreshold, /^Planner catalog protocol: row-pairs-v1$/mu);
+        assert.match(atThreshold, /^Planner catalog protocol: row-clusters-v2$/mu);
         assert.match(atThreshold, /^- \[1\] /mu);
         assert.match(atThreshold, /^- \[300\] /mu);
         assert.match(atThreshold, /^- \[301\] /mu);
@@ -89,21 +89,19 @@ describe("renderPlannerInput: row-pairs-v1 activation gate", () => {
         assert.doesNotMatch(atThreshold, /^- \[u-0001\] /mu);
     });
 
-    it("activates row-pairs-v1 at total catalog 1,500 and falls back to item IDs at 1,501", () => {
+    it("activates row-clusters-v2 at total catalog 1,500 and falls back to item IDs at 1,501", () => {
         const atLimit = renderPlannerInput(
             plannerInput(buildCatalog(300, CATALOG_DIRECT_LIMIT - 300), { trigger: "manual" }),
-            "test0003",
         );
         const overLimit = renderPlannerInput(
             plannerInput(buildCatalog(300, CATALOG_DIRECT_LIMIT - 299), { trigger: "backfill" }),
-            "test0004",
         );
 
-        assert.match(atLimit, /^Planner catalog protocol: row-pairs-v1$/mu);
+        assert.match(atLimit, /^Planner catalog protocol: row-clusters-v2$/mu);
         assert.match(atLimit, /^- \[1\] /mu);
         assert.match(atLimit, new RegExp(`^- \\[${CATALOG_DIRECT_LIMIT}\\] `, "mu"));
 
-        assert.doesNotMatch(overLimit, /^Planner catalog protocol: row-pairs-v1$/mu);
+        assert.doesNotMatch(overLimit, /^Planner catalog protocol: row-clusters-v2$/mu);
         assert.doesNotMatch(overLimit, /^- \[1\] /mu);
         assert.match(overLimit, /\[g-0001\]/u);
     });
@@ -112,10 +110,9 @@ describe("renderPlannerInput: row-pairs-v1 activation gate", () => {
         const catalog = buildCatalog(300);
         const output = renderPlannerInput(
             plannerInput(catalog, { trigger: "manual", wikiPageCount: 1 }),
-            "test0005",
         );
 
-        assert.doesNotMatch(output, /^Planner catalog protocol: row-pairs-v1$/mu);
+        assert.doesNotMatch(output, /^Planner catalog protocol: row-clusters-v2$/mu);
         assert.match(output, /^- \[g-0001\] /mu);
         assert.doesNotMatch(output, /^- \[1\] /mu);
     });
@@ -125,8 +122,8 @@ describe("renderPlannerInput: row-pairs-v1 activation gate", () => {
         const triggers: SynthesisTrigger[] = ["delta", "dirty", "missing_index", "instructions"];
 
         for (const trigger of triggers) {
-            const output = renderPlannerInput(plannerInput(catalog, { trigger }), "test0006");
-            assert.doesNotMatch(output, /^Planner catalog protocol: row-pairs-v1$/mu, trigger);
+            const output = renderPlannerInput(plannerInput(catalog, { trigger }));
+            assert.doesNotMatch(output, /^Planner catalog protocol: row-clusters-v2$/mu, trigger);
             assert.match(output, /^- \[g-0001\] /mu, trigger);
             assert.doesNotMatch(output, /^- \[1\] /mu, trigger);
         }

@@ -22,6 +22,7 @@ import {
     rejectUnknownTextBlock,
     str,
 } from "./common.ts";
+import { projectClaudeEvent } from "./claude/projection.ts";
 import {
     AdapterFormatError,
     type EvidenceEvent,
@@ -77,6 +78,8 @@ interface Entry {
     record: Rec;
     parent?: string;
     uuid?: string;
+    /** Original parent of the preserved segment head before compaction reconnected it. */
+    preCompactParent?: string;
     /** True for a compact boundary whose preserved segment was reconnected to the chain. */
     reconnected?: boolean;
 }
@@ -724,11 +727,15 @@ function reconnectPreservedSegments(
                 `line ${line}: compaction preserved segment has an unknown format`,
             );
         }
+        const preCompactParent = head.parent;
         for (const entry of entries) {
             if (entry.parent === anchor) entry.parent = tail;
         }
         head.parent = anchor;
         boundary.reconnected = true;
+        if (preCompactParent && preCompactParent !== anchor && preCompactParent !== tail) {
+            boundary.preCompactParent = preCompactParent;
+        }
     }
 }
 
@@ -847,11 +854,18 @@ function parentEntry(
         if (!found) warnings.push(`line ${entry.line}: parent record is missing`);
         return found;
     }
+    if (entry.reconnected) {
+        // A reconnected segment links tail..head -> anchor -> boundary. Resume at head's
+        // pre-compaction parent so earlier history stays active without looping through
+        // logicalParentUuid.
+        if (!entry.preCompactParent) return undefined;
+        const found = byUuid.get(entry.preCompactParent);
+        if (found && found.index < entry.index) return found;
+        if (!found) warnings.push(`line ${entry.line}: parent record is missing`);
+        return undefined;
+    }
     const logical = str(entry.record.logicalParentUuid);
     if (!logical) return undefined;
-    // A reconnected segment already links the kept records to the summary. The logical parent
-    // of the boundary is the tail of that segment, so following it would make a loop.
-    if (entry.reconnected) return undefined;
     const found = byUuid.get(logical);
     if (found && found.index < entry.index) return found;
     // Some boundaries link to a record that is not in the file, or to a later record. In real
@@ -869,6 +883,7 @@ function parentEntry(
 
 export const claudeAdapter: HarnessAdapter = {
     harness: "claude",
+    projectEvent: projectClaudeEvent,
     discover(root: string) {
         // Only `<root>/<project>/<session>.jsonl`. Deeper files are subagent traces.
         return findJsonlFiles("claude", root, 1)

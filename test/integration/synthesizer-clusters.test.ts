@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { revertRun } from "../../src/memory/revert.ts";
+import { getRun } from "../../src/store/rows.ts";
 import { createDreamEnv, type DreamEnv } from "../harness/dreaming.ts";
 import {
     activeWikis,
+    addBulkCatalog,
     addGroundedItems,
     addPage,
     eventRef,
+    itemOf,
     linkEverything,
     linksOf,
     listedIds,
+    listedWikiId,
     planReply,
     plannedTitle,
     PROJECT,
+    rowPlanReply,
     runSynthesis,
     scriptedModel,
     wikiTitled,
@@ -163,7 +169,7 @@ describe("synthesizeProject: cluster salvage", () => {
         assert.deepEqual(warningsMatching(result.warnings, /^Dropped /u), []);
         assert.equal(result.status, "ok");
         assert.equal(model.called("wiki").length, 1);
-        assert.match(model.called("wiki")[0]!.user, /# Cluster L3 items \(5 items\)/u);
+        assert.match(model.called("wiki")[0]!.user, /<cluster_items count="5">/u);
     });
 });
 
@@ -252,7 +258,7 @@ describe("synthesizeProject: cluster rejection", () => {
 
         const actual = warningsMatching(result.warnings, /^Rejected wiki cluster /u);
         assert.deepEqual(actual, [
-            "Rejected wiki cluster Small: 4 valid items from 4 sessions; a new page needs 5 items from 2 sessions",
+            "Rejected wiki cluster Small: 4 valid items from 4 sessions; a new page needs 5 items from 2 sessions (or 8 items from 1 session)",
         ]);
         assert.equal(model.called("wiki").length, 0);
     });
@@ -284,7 +290,7 @@ describe("synthesizeProject: cluster rejection", () => {
 
         const actual = warningsMatching(result.warnings, /^Rejected wiki cluster /u);
         assert.deepEqual(actual, [
-            "Rejected wiki cluster Narrow: 5 valid items from 1 session; a new page needs 5 items from 2 sessions",
+            "Rejected wiki cluster Narrow: 5 valid items from 1 session; a new page needs 5 items from 2 sessions (or 8 items from 1 session)",
         ]);
     });
 
@@ -497,5 +503,423 @@ describe("synthesizeProject: cluster sizing", () => {
         const actualWikiLinks = linksOf(wikiTitled(env, "Broad Decisions")).sort();
         assert.deepEqual(actualWikiLinks, expected);
         assert.deepEqual(warningsMatching(result.warnings, /^(?:Dropped|Rejected)\b/u), []);
+    });
+
+    it("rejects a single-session new wiki with 7 grounded items and accepts one with 8", async (t) => {
+        const env = setup(t);
+        env.addSession({
+            id: "s-dense",
+            projectId: PROJECT,
+            events: [{ processed: true, text: "Dense runbook session." }],
+        });
+        const ids = Array.from({ length: 8 }, (_, index) => {
+            const id = `r${index + 1}`;
+            env.addItem({
+                id,
+                kind: "lesson",
+                projectId: PROJECT,
+                title: `Step ${id}`,
+                body: `Runbook step ${id}.`,
+                sources: [eventRef("s-dense")],
+            });
+            return id;
+        });
+
+        const sevenModel = scriptedModel({
+            planner: () => planReply([{ title: "Runbook Seven", itemIds: ids.slice(0, 7) }]),
+            wiki: writerOf(ids.slice(0, 7)),
+            index: linkEverything,
+        });
+        const sevenRun = await runSynthesis(env, sevenModel);
+        assert.deepEqual(warningsMatching(sevenRun.result.warnings, /^Rejected wiki cluster /u), [
+            "Rejected wiki cluster Runbook Seven: 7 valid items from 1 session; a new page needs 5 items from 2 sessions (or 8 items from 1 session)",
+        ]);
+        assert.equal(sevenModel.called("wiki").length, 0);
+        assert.equal(activeWikis(env).length, 0);
+
+        const eightModel = scriptedModel({
+            planner: () => planReply([{ title: "Release Runbook", itemIds: ids }]),
+            wiki: writerOf(ids),
+            index: (user) => ({
+                body: "Index links [[Release Runbook]].",
+                links: [listedWikiId(user, "Release Runbook")],
+                summary: "Index.",
+            }),
+        });
+        const eightRun = await runSynthesis(env, eightModel);
+        assert.equal(eightRun.result.status, "ok");
+        assert.equal(eightRun.result.counts?.wikiCreated, 1);
+        assert.equal(eightRun.result.counts?.indexWritten, true);
+        const wiki = wikiTitled(env, "Release Runbook");
+        assert.deepEqual(linksOf(wiki).sort(), [...ids].sort());
+        const indexRow = env.store.get(
+            "SELECT id FROM items WHERE kind = 'index' AND status = 'active'",
+        );
+        assert.ok(indexRow?.id);
+        assert.deepEqual(linksOf(itemOf(env, String(indexRow.id))), [wiki.id]);
+    });
+});
+
+describe("synthesizeProject: cross-kind supersession retirement", () => {
+    it("retires cross-kind obsolete items, excludes them from wiki/index without warnings, and reverts cleanly", async (t) => {
+        const env = setup(t);
+        const grounded = addGroundedItems(env, 5);
+        env.addSession({
+            id: "s-auth",
+            projectId: PROJECT,
+            events: [{ processed: true, text: "Drop the 4,000 char cap." }],
+        });
+        env.addItem({
+            id: "auth-dec",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Remove 4,000 char cap",
+            body: "No character cap applies to the index anymore.",
+            trust: "user",
+            sources: [eventRef("s-auth")],
+        });
+        env.addItem({
+            id: "obs-lesson",
+            kind: "lesson",
+            projectId: PROJECT,
+            title: "Check 4,000 char cap",
+            body: "Always verify index stays below 4,000 chars.",
+            trust: "tool",
+            sources: [eventRef("s-d1")],
+        });
+        env.addItem({
+            id: "obs-dec",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Enforce 4,000 char limit",
+            body: "Cap index at 4,000 chars.",
+            trust: "inference",
+            sources: [eventRef("s-d2")],
+        });
+
+        const model = scriptedModel({
+            planner: () => ({
+                ...planReply([
+                    {
+                        title: "Decisions",
+                        itemIds: [...grounded, "auth-dec", "obs-lesson", "obs-dec"],
+                    },
+                ]),
+                supersededGroups: [
+                    {
+                        reason: "auth-dec drops the cap enforced by obs-lesson and obs-dec.",
+                        itemIds: ["auth-dec", "obs-lesson", "obs-dec"],
+                    },
+                ],
+            }),
+            consolidate: () => ({
+                summary: "Retired two obsolete items.",
+                decisions: [],
+                retireDecisions: [
+                    {
+                        groupIndex: 0,
+                        reason: "auth-dec explicitly drops the 4,000-char cap.",
+                        action: "retire",
+                        retireIds: ["obs-lesson", "obs-dec"],
+                    },
+                ],
+            }),
+            wiki: (user) => ({
+                title: plannedTitle(user),
+                body: `Covers ${plannedTitle(user)}.`,
+                links: listedIds(user),
+                summary: "Decisions.",
+            }),
+            index: linkEverything,
+        });
+
+        const { result } = await runSynthesis(env, model);
+
+        assert.equal(result.status, "ok");
+        assert.equal(model.called("consolidate").length, 1);
+        assert.match(model.called("consolidate")[0]!.user, /<superseded_groups>/u);
+        assert.match(model.called("consolidate")[0]!.user, /authority="true"/u);
+        assert.equal(result.counts?.retired, 2);
+        assert.equal(itemOf(env, "auth-dec").status, "active");
+        assert.equal(itemOf(env, "obs-lesson").status, "retired");
+        assert.equal(itemOf(env, "obs-dec").status, "retired");
+
+        const wiki = wikiTitled(env, "Decisions");
+        assert.ok(!linksOf(wiki).includes("obs-lesson"));
+        assert.ok(!linksOf(wiki).includes("obs-dec"));
+        const indexUser = model.called("index")[0]!.user;
+        assert.ok(!indexUser.includes("[obs-lesson]"));
+        assert.ok(!indexUser.includes("[obs-dec]"));
+        assert.deepEqual(warningsMatching(result.warnings, /^(?:Dropped|Rejected)\b/u), []);
+
+        const run = getRun(env.store, result.runId!);
+        assert.equal(run?.counts?.retired, 2);
+
+        revertRun(env.store, env.paths, result.runId!, { generations: 2 });
+        assert.equal(itemOf(env, "obs-lesson").status, "active");
+        assert.equal(itemOf(env, "obs-dec").status, "active");
+        assert.equal(getRun(env.store, result.runId!)?.status, "reverted");
+    });
+
+    it("supports supersededGroups in row-clusters-v2 mode", async (t) => {
+        const env = setup(t);
+        addBulkCatalog(env, 300, { kind: "lesson", trust: "tool" });
+        const authorityId = "z-auth-decision";
+        env.addSession({
+            id: "s-auth-row",
+            projectId: PROJECT,
+            events: [{ processed: true, text: "Supersede row 1." }],
+        });
+        env.addItem({
+            id: authorityId,
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Superseding authority",
+            body: "Replaces the obsolete lesson.",
+            trust: "user",
+            sources: [eventRef("s-auth-row")],
+        });
+
+        const model = scriptedModel({
+            planner: (user) => {
+                const lines = user.split("\n");
+                const authMatch = lines.find((line) => line.includes("Superseding authority"));
+                const targetMatch = lines.find((line) => line.includes("Grounded g-0001"));
+                const authRow = Number(/^- \[(\d+)\]/u.exec(authMatch ?? "")?.[1]);
+                const targetRow = Number(/^- \[(\d+)\]/u.exec(targetMatch ?? "")?.[1]);
+                assert.ok(Number.isInteger(authRow) && authRow > 0);
+                assert.ok(Number.isInteger(targetRow) && targetRow > 0);
+                return {
+                    ...rowPlanReply([{ title: "Row Topic", rows: [2, 3, 4, 5, 6] }]),
+                    supersededGroups: [
+                        {
+                            reason: "Authority supersedes row 1.",
+                            rows: [authRow, targetRow],
+                        },
+                    ],
+                };
+            },
+            consolidate: () => ({
+                summary: "Retired row-mapped obsolete item.",
+                decisions: [],
+                retireDecisions: [
+                    {
+                        groupIndex: 0,
+                        reason: "Explicitly superseded.",
+                        action: "retire",
+                        retireIds: ["g-0001"],
+                    },
+                ],
+            }),
+            wiki: (user) => ({
+                title: plannedTitle(user),
+                body: "Body.",
+                links: listedIds(user),
+                summary: "Wiki.",
+            }),
+            index: linkEverything,
+        });
+
+        const { result } = await runSynthesis(env, model, { trigger: "backfill" });
+
+        assert.equal(result.status, "ok");
+        assert.equal(model.called("consolidate").length, 1);
+        assert.equal(result.counts?.retired, 1);
+        assert.equal(itemOf(env, "g-0001").status, "retired");
+        assert.equal(itemOf(env, authorityId).status, "active");
+    });
+
+    it("enforces supersession safety guards for trust, self-retire, branches, and duplicate overlap", async (t) => {
+        const env = setup(t);
+        const grounded = addGroundedItems(env, 5);
+        const ref = eventRef("s-d1");
+        env.addItem({
+            id: "low-auth",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Low trust claim",
+            body: "Inference claim.",
+            trust: "inference",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "high-target",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "User rule",
+            body: "User stated rule.",
+            trust: "user",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "branch-a",
+            kind: "decision",
+            projectId: PROJECT,
+            branch: "feat/a",
+            title: "Branch A rule",
+            body: "Rule on A.",
+            trust: "user",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "branch-b",
+            kind: "decision",
+            projectId: PROJECT,
+            branch: "feat/b",
+            title: "Branch B rule",
+            body: "Rule on B.",
+            trust: "tool",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "dup-a",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Dup A",
+            body: "Same.",
+            trust: "user",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "dup-b",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Dup B",
+            body: "Same.",
+            trust: "user",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "self-auth",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Self authority",
+            body: "Valid authority.",
+            trust: "user",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "self-cand",
+            kind: "lesson",
+            projectId: PROJECT,
+            title: "Self candidate",
+            body: "Candidate.",
+            trust: "tool",
+            sources: [ref],
+        });
+
+        const model = scriptedModel({
+            planner: () => ({
+                ...planReply([{ title: "Decisions", itemIds: grounded }], {
+                    duplicateGroups: [{ reason: "Dupes.", itemIds: ["dup-a", "dup-b"] }],
+                }),
+                supersededGroups: [
+                    // Lower-trust authority cannot retire user item
+                    { reason: "Low trust.", itemIds: ["low-auth", "high-target"] },
+                    // Different non-null branches cannot retire each other
+                    { reason: "Cross branch.", itemIds: ["branch-a", "branch-b"] },
+                    // Overlaps with duplicateGroups
+                    { reason: "Overlap.", itemIds: ["dup-a", "self-cand"] },
+                    // Valid group where Consolidator attempts to retire the authority itself
+                    { reason: "Self retire test.", itemIds: ["self-auth", "self-cand"] },
+                ],
+            }),
+            consolidate: () => ({
+                summary: "Attempt self-retire.",
+                decisions: [{ groupIndex: 0, reason: "Keep.", action: "keep" }],
+                retireDecisions: [
+                    {
+                        groupIndex: 0,
+                        reason: "Mistakenly list authority ID.",
+                        action: "retire",
+                        retireIds: ["self-auth"],
+                    },
+                ],
+            }),
+            wiki: writerOf(grounded),
+            index: linkEverything,
+        });
+
+        const { result } = await runSynthesis(env, model);
+
+        assert.equal(result.status, "ok");
+        assert.equal(result.counts?.retired, undefined);
+        for (const id of [
+            "low-auth",
+            "high-target",
+            "branch-a",
+            "branch-b",
+            "dup-a",
+            "dup-b",
+            "self-auth",
+            "self-cand",
+        ]) {
+            assert.equal(itemOf(env, id).status, "active");
+        }
+        assert.ok(result.warnings.some((w) => w.includes("cannot retire higher-trust item")));
+        assert.ok(result.warnings.some((w) => w.includes("different branches")));
+        assert.ok(result.warnings.some((w) => w.includes("disjoint from merges")));
+        assert.ok(
+            result.warnings.some((w) => w.includes("must be a candidate item of that group")),
+        );
+    });
+
+    it("marks an existing untouched wiki page in synthesis_pending when a referenced L3 item is retired", async (t) => {
+        const env = setup(t);
+        const grounded = addGroundedItems(env, 5);
+        env.addItem({
+            id: "auth-new",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "New decision",
+            body: "Drops old lesson.",
+            trust: "user",
+            sources: [eventRef("s-d1")],
+        });
+        env.addItem({
+            id: "old-lesson",
+            kind: "lesson",
+            projectId: PROJECT,
+            title: "Old lesson",
+            body: "Obsolete check.",
+            trust: "tool",
+            sources: [eventRef("s-d2")],
+        });
+        addPage(env, "wiki", "w-untouched", [...grounded, "old-lesson"]);
+
+        const model = scriptedModel({
+            planner: () => ({
+                ...planReply([]),
+                supersededGroups: [
+                    {
+                        reason: "auth-new supersedes old-lesson.",
+                        itemIds: ["auth-new", "old-lesson"],
+                    },
+                ],
+            }),
+            consolidate: () => ({
+                summary: "Retire old-lesson.",
+                decisions: [],
+                retireDecisions: [
+                    {
+                        groupIndex: 0,
+                        reason: "Obsolete.",
+                        action: "retire",
+                        retireIds: ["old-lesson"],
+                    },
+                ],
+            }),
+            index: linkEverything,
+        });
+
+        const { result } = await runSynthesis(env, model);
+
+        assert.equal(result.status, "ok");
+        assert.equal(result.counts?.retired, 1);
+        assert.equal(itemOf(env, "old-lesson").status, "retired");
+        const pendingRaw = env.store.getMeta(`synthesis_pending:${result.runId}`);
+        assert.ok(pendingRaw);
+        const pending = JSON.parse(pendingRaw) as string[];
+        assert.ok(pending.includes("w-untouched"), `expected w-untouched in ${pendingRaw}`);
     });
 });

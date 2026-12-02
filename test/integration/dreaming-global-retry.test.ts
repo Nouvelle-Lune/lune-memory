@@ -42,7 +42,7 @@ test("after maxAttempts failed global passes in a row the pass makes no model ca
     for (let i = 0; i < attempts + 3; i++) await env.pass();
 
     assert.equal(attempts, 3);
-    assert.equal(globalCalls(env), attempts);
+    assert.equal(globalCalls(env), attempts * 2);
 });
 
 test("a project preference changed after the last failure starts the model again", async (t) => {
@@ -55,8 +55,8 @@ test("a project preference changed after the last failure starts the model again
     touchPreference(env);
     await env.pass();
 
-    assert.equal(stalled, env.config.dreaming.maxAttempts);
-    assert.equal(globalCalls(env), stalled + 1);
+    assert.equal(stalled, env.config.dreaming.maxAttempts * 2);
+    assert.equal(globalCalls(env), stalled + 2);
 });
 
 test("a forced pass ignores the stop point", async (t) => {
@@ -68,7 +68,7 @@ test("a forced pass ignores the stop point", async (t) => {
 
     await env.pass({ force: true });
 
-    assert.equal(globalCalls(env), stalled + 1);
+    assert.equal(globalCalls(env), stalled + 2);
 });
 
 test("a successful global pass resets the count, so the next change gets a fresh set of attempts", async (t) => {
@@ -80,9 +80,9 @@ test("a successful global pass resets the count, so the next change gets a fresh
 
     env.route({ global: { summary: "", ops: [] } });
     await env.pass({ force: true });
-    const afterSuccess = globalCalls(env) - attempts;
+    const afterSuccess = globalCalls(env) - attempts * 2;
     await env.pass();
-    const idle = globalCalls(env) - attempts;
+    const idle = globalCalls(env) - attempts * 2;
 
     env.route({ global: "this is not json" });
     touchPreference(env);
@@ -90,5 +90,5 @@ test("a successful global pass resets the count, so the next change gets a fresh
 
     assert.equal(afterSuccess, 1);
     assert.equal(idle, 1, "a pass after the success makes no call");
-    assert.equal(globalCalls(env), attempts + 1 + attempts);
+    assert.equal(globalCalls(env), attempts * 2 + 1 + attempts * 2);
 });

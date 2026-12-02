@@ -41,7 +41,7 @@ test("a fenced and indented body is stored without the fence and the common inde
     seedSession(env);
     scripted(env, [
         createOp("Storage decision", ["s1.c1"], {
-            body: "    <<<body\n    Storage overview.\n\n      Nested line.\n    Last line.\n    body>>>",
+            body: "    <body_text>\n    Storage overview.\n\n      Nested line.\n    Last line.\n    </body_text>",
         }),
     ]);
 
@@ -70,7 +70,7 @@ test("a decision created with a body over 8000 characters keeps its first 8000",
     const env = createDreamEnv(t);
     seedSession(env);
     const text = "x".repeat(19_000);
-    scripted(env, [createOp(TITLE, ["s1.c1"], { body: `<<<body\n${text}\nbody>>>` })]);
+    scripted(env, [createOp(TITLE, ["s1.c1"], { body: `<body_text>\n${text}\n</body_text>` })]);
 
     await env.pass();
 
@@ -81,7 +81,9 @@ test("a decision created with a body over 8000 characters keeps its first 8000",
 test("a create with an empty fenced body is rejected and stores nothing", async (t) => {
     const env = createDreamEnv(t);
     seedSession(env);
-    scripted(env, [createOp("Empty decision", ["s1.c1"], { body: "<<<body\n  \nbody>>>" })]);
+    scripted(env, [
+        createOp("Empty decision", ["s1.c1"], { body: "<body_text>\n  \n</body_text>" }),
+    ]);
 
     const summary = await env.pass();
 
@@ -106,7 +108,12 @@ test("an update with a fenced body replaces the body without the fence", async (
         sources: [{ kind: "event", harness: "claude", sessionId: "s1", eventKey: "k1" }],
     });
     scripted(env, [
-        { op: "update", id: "w1", body: "  <<<body\n  New text.\n  body>>>", evidence: ["s1.c1"] },
+        {
+            op: "update",
+            id: "w1",
+            body: "  <body_text>\n  New text.\n  </body_text>",
+            evidence: ["s1.c1"],
+        },
     ]);
 
     await env.pass();

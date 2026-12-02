@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Item, ItemKind } from "../../src/core/types.ts";
+import type { EventRow, Item, ItemKind, SessionRow } from "../../src/core/types.ts";
 import type { AnalyzerResult } from "../../src/dreaming/analyzer.ts";
+import { emptyUsage } from "../../src/dreaming/model.ts";
 import {
     MAX_ITEMS,
     ORGANIZER_SYSTEM,
@@ -11,6 +12,7 @@ import {
     renderOrganizerInput,
     type OrganizerInput,
 } from "../../src/dreaming/organizer.ts";
+import type { SessionSnapshot } from "../../src/memory/session-snapshot.ts";
 import { makeItem } from "../harness/memory.ts";
 
 function item(id: string, kind: ItemKind, overrides: Partial<Item> = {}): Item {
@@ -35,6 +37,108 @@ function input(items: Item[], overrides: Partial<OrganizerInput> = {}): Organize
     };
 }
 
+const AT = "2026-01-01T00:00:00.000Z";
+
+function makeSessionRow(id: string): SessionRow {
+    return {
+        harness: "claude",
+        id,
+        sourcePath: `/tmp/${id}.jsonl`,
+        sourceSize: 1,
+        sourceMtime: 1,
+        fingerprint: `fp-${id}`,
+        revision: 1,
+        cwd: null,
+        branch: "main",
+        projectId: "p1",
+        title: `Session ${id}`,
+        startedAt: AT,
+        updatedAt: AT,
+        changedAt: AT,
+        importedAt: AT,
+        transcriptPath: null,
+        status: "ok",
+        lastError: null,
+        attempts: 0,
+        attemptRevision: null,
+        processedRevision: null,
+        initialArchiveOnly: null,
+        warnings: [],
+        filtered: {},
+        redactions: 0,
+    };
+}
+
+function makeEventRow(sessionId: string, key: string, text: string): EventRow {
+    return {
+        harness: "claude",
+        sessionId,
+        key,
+        seq: 1,
+        role: "user",
+        toolName: null,
+        text,
+        time: AT,
+        sourceLine: 1,
+        transcriptLine: 1,
+        memoryDerived: false,
+        instructionDerived: false,
+        untrusted: false,
+        userAnswer: false,
+        active: true,
+        hash: `h-${key}`,
+        processedHash: null,
+        processedChars: null,
+    };
+}
+
+function makeAnalyzerResult(
+    sessionId: string,
+    eventText: string,
+    options: { complete?: boolean } = {},
+): AnalyzerResult {
+    const session = makeSessionRow(sessionId);
+    const event = makeEventRow(sessionId, `${sessionId}-k1`, eventText);
+    const snapEvent = { event, role: "new" as const, text: eventText, truncated: false };
+    const snapshot: SessionSnapshot = {
+        session,
+        projectId: "p1",
+        revision: 1,
+        ownershipRevision: null,
+        events: [snapEvent],
+        covered: new Map([[event.key, { hash: event.hash, end: null }]]),
+        complete: options.complete ?? true,
+        notes: [],
+        earlier: [],
+        itemPins: new Map(),
+        review: new Set(),
+        reviewOverflow: false,
+    };
+    return {
+        snapshot,
+        summary: "Read.",
+        candidates: [
+            {
+                label: "c1",
+                kind: "decision",
+                title: "Decision",
+                body: "Body.",
+                trust: "user",
+                general: false,
+                events: [event],
+                updates: null,
+            },
+        ],
+        noteReviews: [],
+        conflicts: [],
+        unsupported: [],
+        labels: new Map([["e1", snapEvent]]),
+        warnings: [],
+        usage: emptyUsage(),
+        error: null,
+    };
+}
+
 describe("organizerSystem", () => {
     it("returns the base prompt", () => {
         assert.equal(organizerSystem(), ORGANIZER_SYSTEM);
@@ -42,6 +146,13 @@ describe("organizerSystem", () => {
 
     it("tells the Organizer nothing about creating a Project Index", () => {
         assert.doesNotMatch(organizerSystem(), /no Project Index/u);
+    });
+
+    it("includes cross-kind supersession and cohesive multi-step workflow guidance", () => {
+        const prompt = organizerSystem();
+        assert.match(prompt, /Supersession check \(cross-kind\)/u);
+        assert.match(prompt, /scan <current_items> across ALL kinds/u);
+        assert.match(prompt, /multi-step workflows.*cohesive durable "lesson"/u);
     });
 });
 
@@ -56,9 +167,9 @@ describe("renderOrganizerInput", () => {
 
         assert.match(
             text,
-            /# Project map \(read-only\)[^\n]*\n[^\n]*\n- Project Index\n- Storage wiki/u,
+            /<project_map readonly="true">\n[^\n]*\n- Project Index\n- Storage wiki\n<\/project_map>/u,
         );
-        assert.doesNotMatch(text, /Index line one|Wiki text|<<<body/u);
+        assert.doesNotMatch(text, /Index line one|Wiki text|<body_text>/u);
     });
 
     it("does not fence the body of other kinds", () => {
@@ -67,7 +178,7 @@ describe("renderOrganizerInput", () => {
             "n",
         );
 
-        assert.doesNotMatch(text, /<<<body/u);
+        assert.doesNotMatch(text, /<body_text>/u);
     });
 
     it("adds no missing-index line when a project with five items has no index", () => {
@@ -85,11 +196,14 @@ describe("renderOrganizerInput", () => {
         const text = renderOrganizerInput(input([], { closedBranches }), "n");
         const withItem = renderOrganizerInput(input(items, { closedBranches }), "n");
 
-        assert.match(text, /# Closed branches\n## feat\/x \(merged at 2030-01-01T00:00:00.000Z\)/u);
+        assert.match(
+            text,
+            /<closed_branches>\n- feat\/x \(merged at 2030-01-01T00:00:00.000Z\)\n<\/closed_branches>/u,
+        );
         assert.doesNotMatch(text, /No items\./u);
         const section = withItem.slice(
-            withItem.indexOf("# Closed branches"),
-            withItem.indexOf("# Current items"),
+            withItem.indexOf("<closed_branches>"),
+            withItem.indexOf("<current_items>"),
         );
         assert.doesNotMatch(section, /Closed branch item/u);
     });
@@ -125,7 +239,56 @@ describe("renderOrganizerInput", () => {
 
         const text = renderOrganizerInput(input([], { results }), "n");
 
-        assert.match(text, /# Current items\nNone\./u);
+        assert.match(text, /<current_items>\nNone\.\n<\/current_items>/u);
+    });
+
+    it("preserves cited event excerpts up to 1,000 chars and truncates longer ones", () => {
+        const exact950 = "a".repeat(950);
+        const exact1000 = "b".repeat(1000);
+        const over1000 = "c".repeat(1050);
+
+        const text = renderOrganizerInput(
+            input([], {
+                results: [
+                    makeAnalyzerResult("s-950", exact950),
+                    makeAnalyzerResult("s-1000", exact1000),
+                    makeAnalyzerResult("s-1050", over1000),
+                ],
+            }),
+            "n",
+        );
+
+        const lines = text.split("\n");
+        assert.ok(lines.includes(exact950), "950-char excerpt should be preserved intact");
+        assert.ok(lines.includes(exact1000), "1000-char excerpt should be preserved intact");
+        assert.ok(
+            lines.includes(`${"c".repeat(1000)}...`),
+            "1050-char excerpt should truncate at 1000",
+        );
+        assert.ok(!text.includes(over1000));
+    });
+
+    it("renders window headers only for sessions with multiple Analyzer results", () => {
+        const text = renderOrganizerInput(
+            input([], {
+                results: [
+                    makeAnalyzerResult("multi", "First part.", { complete: false }),
+                    makeAnalyzerResult("multi", "Second part.", { complete: true }),
+                    makeAnalyzerResult("single", "Only part.", { complete: true }),
+                ],
+            }),
+            "n",
+        );
+
+        assert.match(text, /^## s1: claude session multi, branch main, window 1\/2$/mu);
+        assert.match(text, /^## s2: claude session multi, branch main, window 2\/2$/mu);
+        assert.match(text, /^## s3: claude session single, branch main$/mu);
+    });
+
+    it("reminds the Organizer to retire obsolete items across all kinds on supersession", () => {
+        const text = renderOrganizerInput(input([]), "n");
+
+        assert.match(text, /retire obsolete items across ALL kinds in <current_items>/u);
     });
 });
 

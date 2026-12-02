@@ -49,8 +49,8 @@ function staleWorktreeRecord(repo: GitFixture, branch: string): string {
     );
 }
 
-const progress = (title: string) => ({
-    kind: "progress",
+const workingState = (title: string) => ({
+    kind: "working_state",
     title,
     body: `${title}. The parser is done and the tests are next.`,
     trust: "inference",
@@ -80,7 +80,9 @@ test("Working State follows the Git branch of the cited session", async (t) => {
     });
     env.route({
         analyzer: (user) =>
-            analyzerReply([progress(user.includes("Session: a") ? "State of A" : "State of B")]),
+            analyzerReply([
+                workingState(user.includes("Session: a") ? "State of A" : "State of B"),
+            ]),
         organizer: {
             summary: "state",
             ops: [
@@ -133,7 +135,7 @@ test("a merged branch closes: its Working State and open items retire after one 
     assert.deepEqual(first.closedBranches, ["p1:feat/a"]);
     assert.equal(first.status, "ok");
     assert.deepEqual(env.calledRoles(), ["organizer"]);
-    assert.match(env.calls[0]?.user ?? "", /## feat\/a \(merged/u);
+    assert.match(env.calls[0]?.user ?? "", /- feat\/a \(merged/u);
     assert.equal(getItem(env.store, "ws")?.status, "retired");
     assert.equal(getItem(env.store, "todo")?.status, "retired");
     assert.equal(getItem(env.store, "keep")?.status, "active");

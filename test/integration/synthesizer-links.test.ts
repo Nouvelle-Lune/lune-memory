@@ -125,7 +125,7 @@ describe("synthesizeProject: wiki link repair", () => {
             "Repaired wiki Alpha: unlinked 1 wikilink",
         ]);
         assert.deepEqual(matching(result.warnings, "Rejected wiki"), [
-            "Rejected wiki Broken: empty title or body",
+            "Rejected wiki Broken: writer failed: Model reply <body_markdown> block is empty",
         ]);
     });
 
@@ -318,20 +318,13 @@ describe("synthesizeProject: index links", () => {
         const ids = addGroundedItems(env, 6);
         const model = scriptedModel({
             planner: () =>
-                planReply(
-                    [
-                        { title: "Alpha", itemIds: ids },
-                        { title: "Rejected Topic", itemIds: ids },
-                    ],
-                    {
-                        indexOutline: [
-                            { section: "Topics", wikiTitles: ["Alpha", "Rejected Topic"] },
-                        ],
-                    },
-                ),
+                planReply([
+                    { title: "Alpha", itemIds: ids },
+                    { title: "Rejected Topic", itemIds: ids },
+                ]),
             wiki: pages({
                 Alpha: { body: "Alpha wiki.", links: ids },
-                "Rejected Topic": { body: "", links: ids },
+                "Rejected Topic": { body: "Never used.", links: [] },
             }),
             index: (user) => ({
                 body: "Read [[Alpha]] and [[Rejected Topic]].",

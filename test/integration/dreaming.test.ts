@@ -177,7 +177,8 @@ test("invalid JSON from the Analyzer fails that session and commits nothing for 
 
     assert.equal(summary.status, "failed");
     assert.deepEqual(summary.failedSessions, ["claude:s1"]);
-    assert.deepEqual(env.calledRoles(), ["analyzer"]);
+    assert.deepEqual(env.calledRoles(), ["analyzer", "analyzer"]);
+    assert.match(env.calls[1]?.user ?? "", /<format_repair>/u);
     assert.equal(dreamingItems(env, "p1").length, 0);
     assert.equal(runCount(env, "project", "failed"), 1);
     assert.equal(runCount(env, "project", "ok"), 0);
@@ -297,8 +298,9 @@ for (const { key, invalid } of optionalAnalyzerLists) {
         assert.equal(second.status, "ok");
         assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, 1);
         const analyzed = env.calls.filter((call) => call.role === "analyzer");
-        assert.equal(analyzed.length, 2);
-        assert.match(analyzed[1]?.user ?? "", /We decided to use SQLite/u);
+        assert.equal(analyzed.length, 3);
+        assert.match(analyzed[1]?.user ?? "", /<format_repair>/u);
+        assert.match(analyzed[2]?.user ?? "", /We decided to use SQLite/u);
     });
 }
 
@@ -504,11 +506,12 @@ test("a revision that fails maxAttempts times stops until force or a new revisio
     assert.equal(stopped.stopped, 1);
     assert.equal(stopped.eligible, 0);
     assert.equal(stopped.called, false);
-    assert.equal(env.calls.length, 2);
+    // Each failed pass makes the initial call and one format-repair retry.
+    assert.equal(env.calls.length, 4);
 
     const forced = await env.pass({ force: true });
     assert.equal(forced.eligible, 1);
-    assert.equal(env.calls.length, 3);
+    assert.equal(env.calls.length, 6);
 
     // A new revision resets the attempt count, so the session is eligible without force.
     env.store.run("UPDATE sessions SET revision = 2 WHERE id = 's1'");
@@ -584,7 +587,7 @@ test("an explicit model override is used instead of the configured one", async (
         ref: "override/model",
         async complete(system: string) {
             seen.push(system.slice(0, 30));
-            const text = system.startsWith("You are the Session Analyzer")
+            const text = system.includes("You are the Session Analyzer")
                 ? JSON.stringify(analyzerReply([decisionCandidate(TITLE)]))
                 : JSON.stringify({ summary: "", ops: [createOp(TITLE, ["s1.c1"])] });
             return { text, usage: { calls: 1 } };

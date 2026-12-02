@@ -10,6 +10,7 @@ import {
 
 import { parseModelRef, type DreamingConfig } from "../core/config.ts";
 import type { MemoryPaths } from "../core/paths.ts";
+import { errorMessage } from "../core/util.ts";
 import { loadModelRegistry } from "./providers/registry.ts";
 
 /** Token and cost totals of the model calls of one run. */
@@ -152,4 +153,73 @@ export function parseJsonReply(text: string): Record<string, unknown> {
         }
     }
     throw new Error("Model reply has no JSON object");
+}
+
+const REPAIR_EXCERPT_CHARS = 600;
+
+export interface CompleteAndParseOptions<T> {
+    model: DreamingModel;
+    system: string;
+    user: string;
+    parse: (text: string) => T;
+    signal?: AbortSignal;
+    /** Usage accumulator updated after every model call, including failed parse attempts. */
+    usage?: Usage;
+    /** Invoked before each underlying `model.complete` call. */
+    onCall?: () => void;
+    /** Format-repair retries after an initial parse or schema failure. Defaults to 1. */
+    maxFormatRetries?: number;
+}
+
+export interface CompleteAndParseResult<T> {
+    value: T;
+    usage: Usage;
+    attempts: number;
+}
+
+function repairPrompt(baseUser: string, error: unknown, previousReply: string): string {
+    const safeReply = previousReply
+        .trim()
+        .slice(0, REPAIR_EXCERPT_CHARS)
+        .replace(/<\/format_repair\b/giu, "<\\/format_repair");
+    return [
+        baseUser,
+        "",
+        "<format_repair>",
+        `Your previous reply failed validation with this error: ${errorMessage(error)}`,
+        ...(safeReply ? ["Previous invalid reply excerpt:", safeReply] : []),
+        "Return a complete corrected reply that strictly follows the required output format and fixes the error above.",
+        "</format_repair>",
+    ].join("\n");
+}
+
+/**
+ * Call the model and parse its reply, retrying parse/validation failures with a targeted
+ * `<format_repair>` suffix appended to the user prompt so providers can still reuse prompt cache.
+ * Transport and abort errors from `model.complete` propagate directly without format retries.
+ */
+export async function completeAndParse<T>(
+    options: CompleteAndParseOptions<T>,
+): Promise<CompleteAndParseResult<T>> {
+    const maxRetries = Math.max(0, options.maxFormatRetries ?? 1);
+    const totalUsage = emptyUsage();
+    let prompt = options.user;
+    for (let attempt = 0; ; attempt++) {
+        options.signal?.throwIfAborted();
+        options.onCall?.();
+        const completion = await options.model.complete(options.system, prompt, options.signal);
+        addUsage(totalUsage, completion.usage);
+        if (options.usage) addUsage(options.usage, completion.usage);
+        options.signal?.throwIfAborted();
+        try {
+            return {
+                value: options.parse(completion.text),
+                usage: totalUsage,
+                attempts: attempt + 1,
+            };
+        } catch (error) {
+            if (attempt >= maxRetries) throw error;
+            prompt = repairPrompt(options.user, error, completion.text);
+        }
+    }
 }

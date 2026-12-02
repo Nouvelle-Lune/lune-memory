@@ -73,7 +73,7 @@ describe("Claude adapter", () => {
         });
     });
 
-    it("reconnects the preserved segment after compaction and leaves the older history inactive", () => {
+    it("reconnects the preserved segment after compaction and keeps earlier pre-compaction history active", () => {
         const text = jsonl([
             claudeRecord("s", "old", null, "user", "Ancient"),
             claudeRecord("s", "head", "old", "user", "Retained request"),
@@ -106,7 +106,7 @@ describe("Claude adapter", () => {
         );
 
         assert.deepEqual(actual, {
-            Ancient: false,
+            Ancient: true,
             "Retained request": true,
             "Retained answer": true,
             "Plan summary": true,
@@ -148,14 +148,138 @@ describe("Claude adapter", () => {
         const actual = compactSession(true);
 
         assert.deepEqual(actual, {
-            "Old request": false,
-            "Old answer": false,
+            "Old request": true,
+            "Old answer": true,
             "Kept request": true,
             "Kept answer": true,
             "Summary of the conversation": true,
             "Next request": true,
             "Next answer": true,
         });
+    });
+
+    it("keeps a rewound pre-compaction side branch inactive while keeping the main pre-compaction chain active", () => {
+        const text = jsonl([
+            claudeRecord("s", "u1", null, "user", "Root request"),
+            claudeRecord("s", "a1", "u1", "assistant", [{ type: "text", text: "Root answer" }]),
+            claudeRecord("s", "u-abandoned", "a1", "user", "Abandoned branch"),
+            claudeRecord("s", "u2", "a1", "user", "Retained head"),
+            claudeRecord("s", "a2", "u2", "assistant", [{ type: "text", text: "Retained tail" }]),
+            {
+                ...claudeRecord("s", "boundary", null, "user", "unused"),
+                type: "system",
+                subtype: "compact_boundary",
+                logicalParentUuid: "a2",
+                compactMetadata: {
+                    preservedSegment: {
+                        headUuid: "u2",
+                        tailUuid: "a2",
+                        anchorUuid: "summary",
+                    },
+                },
+            },
+            claudeRecord("s", "summary", "boundary", "user", "Summary", {
+                isCompactSummary: true,
+            }),
+            claudeRecord("s", "u3", "summary", "user", "After compact"),
+        ]);
+
+        const parsed = claudeAdapter.parse("/p/proj/s.jsonl", text);
+        assert.ok(parsed);
+        const actual = Object.fromEntries(parsed.events.map((event) => [event.text, event.active]));
+        assert.deepEqual(actual, {
+            "Root request": true,
+            "Root answer": true,
+            "Abandoned branch": false,
+            "Retained head": true,
+            "Retained tail": true,
+            Summary: true,
+            "After compact": true,
+        });
+        assert.deepEqual(parsed.warnings, []);
+    });
+
+    it("keeps the full active chain across two chained compactions with preserved segments without cycles", () => {
+        const text = jsonl([
+            claudeRecord("s", "u0", null, "user", "Initial"),
+            claudeRecord("s", "u1", "u0", "user", "Kept 1 head"),
+            claudeRecord("s", "a1", "u1", "assistant", [{ type: "text", text: "Kept 1 tail" }]),
+            {
+                ...claudeRecord("s", "b1", null, "user", "unused"),
+                type: "system",
+                subtype: "compact_boundary",
+                logicalParentUuid: "a1",
+                compactMetadata: {
+                    preservedSegment: { headUuid: "u1", tailUuid: "a1", anchorUuid: "s1" },
+                },
+            },
+            claudeRecord("s", "s1", "b1", "user", "Summary 1", { isCompactSummary: true }),
+            claudeRecord("s", "u2", "s1", "user", "Kept 2 head"),
+            claudeRecord("s", "a2", "u2", "assistant", [{ type: "text", text: "Kept 2 tail" }]),
+            {
+                ...claudeRecord("s", "b2", null, "user", "unused"),
+                type: "system",
+                subtype: "compact_boundary",
+                logicalParentUuid: "a2",
+                compactMetadata: {
+                    preservedSegment: { headUuid: "u2", tailUuid: "a2", anchorUuid: "s2" },
+                },
+            },
+            claudeRecord("s", "s2", "b2", "user", "Summary 2", { isCompactSummary: true }),
+            claudeRecord("s", "u3", "s2", "user", "Final"),
+        ]);
+
+        const parsed = claudeAdapter.parse("/p/proj/s.jsonl", text);
+        assert.ok(parsed);
+        const actual = Object.fromEntries(parsed.events.map((event) => [event.text, event.active]));
+        assert.deepEqual(actual, {
+            Initial: true,
+            "Kept 1 head": true,
+            "Kept 1 tail": true,
+            "Summary 1": true,
+            "Kept 2 head": true,
+            "Kept 2 tail": true,
+            "Summary 2": true,
+            Final: true,
+        });
+        assert.deepEqual(parsed.warnings, []);
+    });
+
+    it("terminates cleanly when a preserved segment head has no parent", () => {
+        const text = jsonl([
+            claudeRecord("s", "head", null, "user", "Root kept request"),
+            claudeRecord("s", "tail", "head", "assistant", [
+                { type: "text", text: "Root kept answer" },
+            ]),
+            {
+                ...claudeRecord("s", "boundary", null, "user", "unused"),
+                type: "system",
+                subtype: "compact_boundary",
+                logicalParentUuid: "tail",
+                compactMetadata: {
+                    preservedSegment: {
+                        headUuid: "head",
+                        tailUuid: "tail",
+                        anchorUuid: "summary",
+                    },
+                },
+            },
+            claudeRecord("s", "summary", "boundary", "user", "Summary", {
+                isCompactSummary: true,
+            }),
+            claudeRecord("s", "next", "summary", "user", "Follow up"),
+        ]);
+
+        const parsed = claudeAdapter.parse("/p/proj/s.jsonl", text);
+        assert.ok(parsed);
+        const actual = Object.fromEntries(parsed.events.map((event) => [event.text, event.active]));
+        assert.deepEqual(actual, {
+            "Root kept request": true,
+            "Root kept answer": true,
+            Summary: true,
+            "Follow up": true,
+        });
+        assert.deepEqual(parsed.warnings, []);
     });
 
     it("walks a compact boundary without a preserved segment into the old history through its logical parent", () => {

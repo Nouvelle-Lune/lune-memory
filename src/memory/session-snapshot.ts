@@ -1,5 +1,8 @@
+import { ADAPTERS } from "../adapters/index.ts";
+import { MIN_DUPLICATE_FOLD_CHARS } from "../adapters/projection.ts";
 import type { DreamingConfig } from "../core/config.ts";
-import type { EventRow, Item, SessionRow } from "../core/types.ts";
+import type { EventRow, Harness, Item, SessionRow } from "../core/types.ts";
+import { sha256 } from "../core/util.ts";
 import type { Store } from "../store/db.ts";
 import {
     getItem,
@@ -31,11 +34,11 @@ const REVIEW_CHARS = 800;
 
 /** Analyzed part of one new event. */
 export interface Coverage {
-    /** Hash of the text that the Analyzer saw. */
+    /** Hash of the stored event revision covered by the Analyzer view. */
     hash: string;
     /**
-     * Cursor after the pass, in UTF-16 code units of the text. Null when the Analyzer saw the
-     * event to its end.
+     * Cursor after the pass, in UTF-16 code units of the stored text. Null when this view
+     * finishes the event.
      */
     end: number | null;
 }
@@ -134,34 +137,59 @@ function eventWindow(
 }
 
 /**
- * Select the Analyzer events of one session. The first new event is always in, cut to the
- * budget when it alone is too long. The other new events go in while the budget lasts. Each new
- * event shows the part after its cursor, so a later pass continues where this one stops.
+ * Select the Analyzer events of one session. The first pending event is always included.
+ * A compacted projection covers its event in one window. Lossless text resumes at its cursor.
  */
 function selectEvents(
+    harness: Harness,
     events: EventRow[],
     maxChars: number,
 ): { events: SnapshotEvent[]; covered: Map<string, Coverage>; complete: boolean } {
     const active = events.filter((event) => event.active);
     const pending = events.filter(isPending);
+    const indices = new Map(events.map((event, index) => [event.key, index]));
+    const adapter = ADAPTERS[harness];
     const perEvent = Math.max(2000, Math.floor(maxChars / 4));
     const chosen: SnapshotEvent[] = [];
     const covered = new Map<string, Coverage>();
+    const seenOutputs = new Map<string, number>();
     let used = 0;
     let last = -1;
     let complete = true;
     for (const event of pending) {
         const limit = chosen.length === 0 ? Math.min(perEvent, maxChars) : perEvent;
-        const { end, ...view } = eventWindow(event, limit);
-        if (chosen.length > 0 && used + view.text.length > maxChars) {
+        const projected = adapter.projectEvent(event, {
+            allEvents: events,
+            index: indices.get(event.key)!,
+            perEventLimit: limit,
+        });
+        const part = projected.complete ? undefined : eventWindow(event, limit);
+        let { text, truncated } = part ?? projected;
+        const digest =
+            projected.complete &&
+            event.untrusted &&
+            (event.role === "tool_result" || event.role === "notice") &&
+            text.length >= MIN_DUPLICATE_FOLD_CHARS
+                ? sha256(text.trim())
+                : undefined;
+        const prevSeq = digest === undefined ? undefined : seenOutputs.get(digest);
+        if (prevSeq !== undefined) {
+            text = `[duplicate of earlier tool output (seq ${prevSeq}, ${event.text.length} chars); full text in L4 transcript]`;
+            truncated = true;
+        }
+        if (chosen.length > 0 && used + text.length > maxChars) {
             complete = false;
             break;
         }
-        chosen.push({ event, role: "new", ...view });
-        const done = end >= event.text.length;
-        covered.set(event.key, { hash: event.hash, end: done ? null : end });
-        if (!done) complete = false;
-        used += view.text.length;
+        chosen.push({ event, role: "new", text, truncated });
+        // Only record active-path events so an active event never folds onto an abandoned branch.
+        if (digest !== undefined && prevSeq === undefined && event.active) {
+            seenOutputs.set(digest, event.seq);
+        }
+        const end = part && part.end < event.text.length ? part.end : null;
+        covered.set(event.key, { hash: event.hash, end });
+        if (end !== null) complete = false;
+        used += text.length;
         last = event.seq;
     }
     const first = chosen[0]?.event.seq ?? -1;
@@ -260,35 +288,76 @@ function reviewNotes(
     });
 }
 
+/** Advance in-memory event cursors without mutating prior snapshot event rows. */
+function advanceWorkingEvents(
+    events: readonly EventRow[],
+    covered: ReadonlyMap<string, Coverage>,
+): EventRow[] {
+    return events.map((event) => {
+        const cov = covered.get(event.key);
+        if (!cov) return event;
+        return cov.end === null
+            ? { ...event, processedHash: cov.hash, processedChars: null }
+            : { ...event, processedChars: cov.end };
+    });
+}
+
+/** Build up to `maxWindows` consecutive fixed views of one session revision. */
+export function snapshotSessionWindows(
+    store: Store,
+    session: SessionRow,
+    config: Pick<DreamingConfig, "maxCharsPerSession">,
+    maxWindows = 1,
+): SessionSnapshot[] {
+    const limit = Math.max(1, Math.floor(maxWindows));
+    const projectId = session.projectId ? liveProjectId(store, session.projectId) : null;
+    let workingEvents = listEvents(store, session.harness, session.id);
+    const earlier = earlierItems(store, session);
+    const ownershipRevision = store.getMeta(sessionOwnershipKey(session));
+    const snapshots: SessionSnapshot[] = [];
+
+    for (let index = 0; index < limit; index++) {
+        const selected = selectEvents(session.harness, workingEvents, config.maxCharsPerSession);
+        if (index > 0 && selected.covered.size === 0) break;
+        if (index === 0) {
+            const shown = new Set(selected.events.map((entry) => entry.event.key));
+            for (const event of earlier.context) {
+                if (shown.has(event.key)) continue;
+                selected.events.push({
+                    event,
+                    role: "context",
+                    ...truncate(event.text, REVIEW_CHARS),
+                });
+            }
+            selected.events.sort((a, b) => a.event.seq - b.event.seq);
+        }
+        const notes = reviewNotes(store, session, projectId, selected.events);
+        snapshots.push({
+            session,
+            projectId,
+            revision: session.revision,
+            ownershipRevision,
+            events: selected.events,
+            covered: selected.covered,
+            complete: selected.complete,
+            notes,
+            earlier: earlier.items,
+            itemPins: pinItemSources(store, [...notes, ...earlier.items]),
+            review: index === 0 ? earlier.review : new Set(),
+            reviewOverflow: index === 0 ? earlier.overflow : false,
+        });
+        if (selected.complete) break;
+        workingEvents = advanceWorkingEvents(workingEvents, selected.covered);
+    }
+
+    return snapshots;
+}
+
 /** Build the fixed view of one session revision. */
 export function snapshotSession(
     store: Store,
     session: SessionRow,
     config: Pick<DreamingConfig, "maxCharsPerSession">,
 ): SessionSnapshot {
-    const projectId = session.projectId ? liveProjectId(store, session.projectId) : null;
-    const events = listEvents(store, session.harness, session.id);
-    const selected = selectEvents(events, config.maxCharsPerSession);
-    const earlier = earlierItems(store, session);
-    const shown = new Set(selected.events.map((entry) => entry.event.key));
-    for (const event of earlier.context) {
-        if (shown.has(event.key)) continue;
-        selected.events.push({ event, role: "context", ...truncate(event.text, REVIEW_CHARS) });
-    }
-    selected.events.sort((a, b) => a.event.seq - b.event.seq);
-    const notes = reviewNotes(store, session, projectId, selected.events);
-    return {
-        session,
-        projectId,
-        revision: session.revision,
-        ownershipRevision: store.getMeta(sessionOwnershipKey(session)),
-        events: selected.events,
-        covered: selected.covered,
-        complete: selected.complete,
-        notes,
-        earlier: earlier.items,
-        itemPins: pinItemSources(store, [...notes, ...earlier.items]),
-        review: earlier.review,
-        reviewOverflow: earlier.overflow,
-    };
+    return snapshotSessionWindows(store, session, config, 1)[0]!;
 }

@@ -3,7 +3,14 @@ import test from "node:test";
 
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 
-import { createDreamingModel, parseJsonReply } from "../../src/dreaming/model.ts";
+import {
+    completeAndParse,
+    createDreamingModel,
+    emptyUsage,
+    parseJsonReply,
+    type CompletionResult,
+    type DreamingModel,
+} from "../../src/dreaming/model.ts";
 import { createDreamEnv, FAUX_REF } from "../harness/dreaming.ts";
 
 test("createDreamingModel throws when no model is configured", (t) => {
@@ -81,4 +88,118 @@ test("parseJsonReply rejects text without a JSON object", () => {
     for (const bad of ["no json", "[1,2]", "{broken", '"string"', ""]) {
         assert.throws(() => parseJsonReply(bad), /no JSON object/u, bad);
     }
+});
+
+function usage(input: number): CompletionResult["usage"] {
+    return {
+        calls: 1,
+        input,
+        output: input,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2 * input,
+        cost: input,
+    };
+}
+
+function fakeModel(
+    replies: Array<CompletionResult | Error>,
+): DreamingModel & { prompts: string[] } {
+    const prompts: string[] = [];
+    return {
+        ref: "fake/model",
+        prompts,
+        async complete(_system, user) {
+            prompts.push(user);
+            const reply = replies[Math.min(prompts.length - 1, replies.length - 1)]!;
+            if (reply instanceof Error) throw reply;
+            return reply;
+        },
+    };
+}
+
+test("completeAndParse repairs a format failure once with the validation error", async () => {
+    const model = fakeModel([
+        { text: '{"broken":', usage: usage(3) },
+        { text: '{"ok":true}', usage: usage(5) },
+    ]);
+    const accumulated = emptyUsage();
+    let calls = 0;
+
+    const actual = await completeAndParse({
+        model,
+        system: "system",
+        user: "original prompt",
+        usage: accumulated,
+        onCall: () => calls++,
+        parse: (text) => parseJsonReply(text),
+    });
+
+    assert.deepEqual(actual.value, { ok: true });
+    assert.equal(actual.attempts, 2);
+    assert.equal(calls, 2);
+    assert.equal(model.prompts.length, 2);
+    assert.equal(model.prompts[0], "original prompt");
+    assert.ok(model.prompts[1]!.startsWith("original prompt\n\n<format_repair>\n"));
+    assert.match(model.prompts[1]!, /no JSON object/u);
+    assert.match(model.prompts[1]!, /<\/format_repair>$/u);
+    assert.deepEqual(actual.usage, { ...usage(3 + 5), calls: 2 });
+    assert.deepEqual(accumulated, { ...usage(3 + 5), calls: 2 });
+});
+
+test("completeAndParse does not retry a transport failure", async () => {
+    const model = fakeModel([new Error("provider down")]);
+
+    await assert.rejects(
+        completeAndParse({
+            model,
+            system: "system",
+            user: "prompt",
+            parse: (text) => parseJsonReply(text),
+        }),
+        /provider down/u,
+    );
+    assert.equal(model.prompts.length, 1);
+});
+
+test("completeAndParse stops after the format retry budget and throws the last parse error", async () => {
+    const model = fakeModel([
+        { text: "first invalid", usage: usage(2) },
+        { text: "second invalid", usage: usage(7) },
+    ]);
+    const accumulated = emptyUsage();
+
+    await assert.rejects(
+        completeAndParse({
+            model,
+            system: "system",
+            user: "prompt",
+            usage: accumulated,
+            parse: (text) => {
+                if (text === "second invalid") throw new Error("second failure");
+                return parseJsonReply(text);
+            },
+        }),
+        /second failure/u,
+    );
+    assert.equal(model.prompts.length, 2);
+    assert.deepEqual(accumulated, { ...usage(2 + 7), calls: 2 });
+});
+
+test("completeAndParse honours maxFormatRetries zero", async () => {
+    const model = fakeModel([{ text: "invalid", usage: usage(1) }]);
+
+    await assert.rejects(
+        completeAndParse({
+            model,
+            system: "system",
+            user: "prompt",
+            maxFormatRetries: 0,
+            parse: () => {
+                throw new Error("rejected");
+            },
+        }),
+        /rejected/u,
+    );
+    assert.equal(model.prompts.length, 1);
 });

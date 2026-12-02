@@ -20,10 +20,12 @@ export interface DreamingConfig {
     thinking: Thinking;
     /** A session is eligible after this many hours without a content change. */
     idleHours: number;
-    /** Pass budget: at most this many sessions in one pass. */
+    /** Pass budget: at most this many sessions (and Analyzer windows) in one pass. */
     maxSessionsPerPass: number;
-    /** Pass budget: at most this many characters of events from one session in one pass. */
+    /** Pass budget: at most this many characters of events per Analyzer window of one session. */
     maxCharsPerSession: number;
+    /** Pass budget: at most this many consecutive Analyzer windows batched per long session in one pass. */
+    maxWindowsPerSession: number;
     /** Retry stop point: failed passes per session revision before the revision waits for a change. */
     maxAttempts: number;
     /** Analyzer calls that run at the same time. */
@@ -87,6 +89,7 @@ export function defaultConfig(
             idleHours: 6,
             maxSessionsPerPass: 8,
             maxCharsPerSession: 80_000,
+            maxWindowsPerSession: 4,
             maxAttempts: 3,
             concurrency: 3,
             scanMinutes: 10,
@@ -149,6 +152,7 @@ export function normalizeConfig(raw: unknown, home: string = homedir()): MemoryC
             idleHours: num(d.idleHours, dd.idleHours, 0),
             maxSessionsPerPass: int(d.maxSessionsPerPass, dd.maxSessionsPerPass, 1, 100),
             maxCharsPerSession: int(d.maxCharsPerSession, dd.maxCharsPerSession, 1000),
+            maxWindowsPerSession: int(d.maxWindowsPerSession, dd.maxWindowsPerSession, 1, 16),
             maxAttempts: int(d.maxAttempts, dd.maxAttempts, 1, 100),
             concurrency: int(d.concurrency, dd.concurrency, 1, 16),
             scanMinutes: num(d.scanMinutes, dd.scanMinutes, 1),

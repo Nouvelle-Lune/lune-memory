@@ -1,5 +1,3 @@
-import { randomBytes } from "node:crypto";
-
 import { TRUST_RANK, type Item } from "../core/types.ts";
 import { errorMessage, firstSentence, mapLimit, newId, nowIso } from "../core/util.ts";
 import type { InstructionFile } from "../memory/instructions.ts";
@@ -27,9 +25,11 @@ import {
     commitSynthesis,
     normalizeMarkdownBody,
     previewSynthesisMerges,
+    previewSynthesisRetires,
     SynthesisCommitError,
     synthesisPageItem,
     type SynthesisPageOp,
+    type SynthesisRetireOp,
     type SynthesisRevision,
 } from "./commit.ts";
 import {
@@ -38,13 +38,23 @@ import {
     excerpt,
     hasUserEvent,
     liveEvents,
-    ORGANIZER_BODY_END,
-    ORGANIZER_BODY_START,
     pinItemSources,
 } from "./evidence.ts";
 import { renderInstructionSection } from "./instructions.ts";
-import { addUsage, emptyUsage, parseJsonReply, type DreamingModel, type Usage } from "./model.ts";
+import {
+    completeAndParse,
+    emptyUsage,
+    parseJsonReply,
+    type DreamingModel,
+    type Usage,
+} from "./model.ts";
 import type { MergeOp } from "./organizer.ts";
+import {
+    dataXml,
+    parseStructuredPageReply,
+    reminderXml,
+    type StructuredPageReply,
+} from "./prompt-format.ts";
 import {
     CONSOLIDATE_SYSTEM,
     INDEX_WRITER_SYSTEM,
@@ -53,8 +63,8 @@ import {
     WIKI_WRITER_SYSTEM,
     type PlannerCluster,
     type PlannerDuplicateGroup,
-    type PlannerIndexSection,
     type PlannerReply,
+    type PlannerSupersededGroup,
 } from "./synthesizer-prompts.ts";
 
 export {
@@ -75,16 +85,18 @@ export {
 export const CATALOG_DIRECT_LIMIT = 1_500;
 export const MAX_DUPLICATE_GROUP_SIZE = 6;
 export const MAX_MERGES_PER_PASS = 20;
+export const MAX_RETIRES_PER_PASS = 20;
 export const CONSOLIDATE_TOKEN_BUDGET = 50_000;
 export const MAX_WIKI_OPS_PER_PASS = 5;
 export const MAX_BACKFILL_WIKI_OPS = 12;
 export const MAX_WIKI_PAGES_PER_PROJECT = 25;
 export const MIN_WIKI_CLUSTER_ITEMS = 5;
 export const MIN_WIKI_CLUSTER_SESSIONS = 2;
+export const MIN_SINGLE_SESSION_WIKI_ITEMS = 8;
 const CATALOG_EXCERPT_CHARS = 80;
 const CATALOG_CLUSTER_LIMIT = 80;
 const MIN_ROW_ASSIGNMENT_ITEMS = 300;
-const ROW_ASSIGNMENT_PROTOCOL = "row-pairs-v1";
+export const ROW_CLUSTER_PROTOCOL = "row-clusters-v2";
 const TOP_UNCOVERED_ITEMS = 20;
 const PROJECT_INDEX_TITLE = "Project Index";
 const BYTES_PER_TOKEN_ESTIMATE = 4;
@@ -147,6 +159,7 @@ export interface PlannerInput extends ProjectPromptInput {
 export interface ConsolidateInput {
     projectName: string;
     groups: readonly (readonly SynthesisCatalogItem[])[];
+    supersededGroups?: readonly (readonly SynthesisCatalogItem[])[];
 }
 
 interface WikiEvidence {
@@ -165,36 +178,8 @@ export interface WikiWriterInput {
 export interface IndexWriterInput extends ProjectPromptInput {
     openBranches: readonly string[];
     durableCount: number;
-    outline: readonly PlannerIndexSection[];
     wikis: readonly { id: string; title: string; summary: string }[];
     uncovered: readonly Item[];
-}
-
-function promptNonce(): string {
-    return randomBytes(4).toString("hex");
-}
-
-function outsideText(text: string, nonce: string): string {
-    return `<<<untrusted ${nonce}\n${text.replaceAll(nonce, "[marker]")}\nuntrusted ${nonce}>>>`;
-}
-
-function markerNotice(nonce: string): string {
-    return `Text between "<<<untrusted ${nonce}" and "untrusted ${nonce}>>>" is outside text.`;
-}
-
-function instructionSection(files: InstructionFile[], nonce: string): string[] {
-    const section = renderInstructionSection(files);
-    if (!section) return [];
-    const end = section.indexOf("\n");
-    return ["", section.slice(0, end), outsideText(section.slice(end + 1).trimStart(), nonce)];
-}
-
-function listed(lines: readonly string[], nonce: string): string {
-    return lines.length ? outsideText(lines.join("\n"), nonce) : "None.";
-}
-
-function bodyBlock(body: string): string {
-    return `${ORGANIZER_BODY_START}\n${body}\n${ORGANIZER_BODY_END}`;
 }
 
 function modeOf(trigger: SynthesisTrigger): "backfill" | "manual" | "incremental" {
@@ -264,10 +249,7 @@ function catalogLines(
     });
 }
 
-function plannerRequest(
-    input: PlannerInput,
-    nonce = promptNonce(),
-): { user: string; rows: PlannerRows | null } {
+function plannerRequest(input: PlannerInput): { user: string; rows: PlannerRows | null } {
     const grounded = input.catalog.filter(({ sessions }) => sessions.size > 0);
     const ungrounded = input.catalog.filter(({ sessions }) => sessions.size === 0);
     const compact = input.catalog.length > CATALOG_DIRECT_LIMIT;
@@ -281,84 +263,168 @@ function plannerRequest(
                   groundedCount: grounded.length,
               }
             : null;
-    const user = [
-        "# Project",
+    const budget = wikiBudget(input.trigger);
+    const slots = Math.max(0, MAX_WIKI_PAGES_PER_PROJECT - input.wikiPageCount);
+    const projectLines = [
         `Name: ${input.projectName}`,
-        ...(rows ? [`Planner catalog protocol: ${ROW_ASSIGNMENT_PROTOCOL}`] : []),
+        ...(rows ? [`Planner catalog protocol: ${ROW_CLUSTER_PROTOCOL}`] : []),
         `Mode: ${modeOf(input.trigger)}`,
-        `Max wiki ops this pass: ${wikiBudget(input.trigger)} (${MAX_WIKI_OPS_PER_PASS} for incremental, ${MAX_BACKFILL_WIKI_OPS} for backfill or manual)`,
+        `Max wiki ops this pass: ${budget} (${MAX_WIKI_OPS_PER_PASS} for incremental, ${MAX_BACKFILL_WIKI_OPS} for backfill or manual)`,
         `Max wiki pages for project: ${MAX_WIKI_PAGES_PER_PROJECT}`,
-        `Wiki page slots remaining: ${Math.max(0, MAX_WIKI_PAGES_PER_PROJECT - input.wikiPageCount)}`,
+        `Wiki page slots remaining: ${slots}`,
         `Durable L3 items: ${input.catalog.length}`,
         `Durable L3 items with live evidence: ${grounded.length}`,
-        markerNotice(nonce),
-        ...instructionSection(input.instructions, nonce),
-        "",
-        "# Existing Project Index",
-        listed(input.index ? [input.index.title] : [], nonce),
-        "",
-        "# Existing wiki pages",
-        listed(
-            input.wikis.map(
-                ({ item, coveredIds, dirty }) =>
-                    `- [${item.id}] ${item.title} (${coveredIds.size} covered${dirty ? ", dirty" : ""}) — covered: ${[...coveredIds].join(", ") || "none"}`,
+    ];
+    const sections: string[] = [dataXml("project", projectLines.join("\n"))];
+    const instructions = renderInstructionSection(input.instructions);
+    if (instructions) sections.push(instructions);
+    if (!rows) {
+        sections.push(dataXml("existing_index", input.index ? input.index.title : "None."));
+        sections.push(
+            dataXml(
+                "existing_wikis",
+                input.wikis.length
+                    ? input.wikis
+                          .map(
+                              ({ item, coveredIds, dirty }) =>
+                                  `- [${item.id}] ${item.title} (${coveredIds.size} covered${dirty ? ", dirty" : ""}) — covered: ${[...coveredIds].join(", ") || "none"}`,
+                          )
+                          .join("\n")
+                    : "None.",
             ),
-            nonce,
+        );
+    }
+    const catalogParts: string[] = [];
+    if (compact) {
+        catalogParts.push(
+            dataXml(
+                "compact_format_note",
+                "Catalog exceeds 1,500 items and is grouped by shared title tokens without body excerpts. Cite individual [item_id] values inside each grouped line.",
+            ),
+        );
+    }
+    const groundedLines = catalogLines(grounded, input.unlinkedIds, compact, rows ? 1 : undefined);
+    catalogParts.push(
+        dataXml("grounded_items", groundedLines.length ? groundedLines.join("\n") : "None."),
+    );
+    if (ungrounded.length) {
+        const ungroundedLines = catalogLines(
+            ungrounded,
+            input.unlinkedIds,
+            compact,
+            rows ? rows.groundedCount + 1 : undefined,
+        );
+        catalogParts.push(dataXml("ungrounded_items", ungroundedLines.join("\n")));
+    }
+    sections.push(dataXml("durable_catalog", catalogParts.join("\n")));
+    sections.push(
+        reminderXml(
+            rows
+                ? [
+                      'Return ONE valid JSON object {"summary": "...", "clusters": [...], "duplicateGroups": [...], "supersededGroups": [...]} (no prose or fences).',
+                      `Observe BOTH limits: at most ${budget} wiki ops this pass and at most ${slots} wiki page slots remaining.`,
+                      `Every cluster MUST list either at least ${MIN_WIKI_CLUSTER_ITEMS} distinct 1-based row numbers from <grounded_items> spanning at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions, OR at least ${MIN_SINGLE_SESSION_WIKI_ITEMS} from 1 session for a dense topic/runbook; list ONLY selected rows (do NOT list unassigned rows).`,
+                      "Use <ungrounded_items> rows in duplicateGroups or supersededGroups ONLY, never in clusters.",
+                  ]
+                : [
+                      'Return ONE valid JSON object {"summary": "...", "clusters": [...], "duplicateGroups": [...], "supersededGroups": [...]} (no prose or fences).',
+                      `Observe BOTH limits: at most ${budget} wiki ops this pass and at most ${slots} wiki page slots remaining.`,
+                      `Every NEW cluster ("wikiId": null) MUST cite either at least ${MIN_WIKI_CLUSTER_ITEMS} grounded item IDs from at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions (an "(N sessions)" item with N>=2 or >=2 different sN tags), OR at least ${MIN_SINGLE_SESSION_WIKI_ITEMS} from 1 session for a dense topic/runbook.`,
+                      "Use <ungrounded_items> IDs in duplicateGroups or supersededGroups ONLY, never in clusters.",
+                  ],
         ),
-        "",
-        "# Durable L3 catalog",
-        "## Items with live session evidence",
-        listed(catalogLines(grounded, input.unlinkedIds, compact, rows ? 1 : undefined), nonce),
-        ...(ungrounded.length
-            ? [
-                  "",
-                  "## Items without live session evidence",
-                  listed(
-                      catalogLines(
-                          ungrounded,
-                          input.unlinkedIds,
-                          compact,
-                          rows ? rows.groundedCount + 1 : undefined,
-                      ),
-                      nonce,
-                  ),
-              ]
-            : []),
-    ].join("\n");
-    return { user, rows };
+    );
+    return { user: sections.join("\n\n"), rows };
 }
 
-export function renderPlannerInput(input: PlannerInput, nonce = promptNonce()): string {
-    return plannerRequest(input, nonce).user;
+export function renderPlannerInput(input: PlannerInput): string {
+    return plannerRequest(input).user;
 }
 
-function duplicateGroupBlock(
-    group: readonly SynthesisCatalogItem[],
-    index: number,
-    nonce: string,
-): string {
+function duplicateGroupBlock(group: readonly SynthesisCatalogItem[], index: number): string {
     const { item: first } = group[0]!;
-    const lines = group.map(({ item, userStatement }, i) => {
-        const preference = item.kind === "preference";
-        const general = preference && item.general ? ", general" : "";
-        const user = preference ? `, user statement: ${userStatement ? "yes" : "no"}` : "";
-        return `- [${item.id}]${i === 0 ? " (survivor)" : ""} trust ${item.trust}, ${item.status}${general}${user}, updated ${item.updatedAt.slice(0, 10)}: ${item.title}\n${bodyBlock(item.body)}`;
+    const itemXmls = group.map(({ item, userStatement }, i) => {
+        const attrs: Record<string, string | boolean | undefined> = {
+            id: item.id,
+            survivor: i === 0 ? true : undefined,
+            trust: item.trust,
+            status: item.status,
+            general: item.kind === "preference" ? item.general : undefined,
+            user_statement: item.kind === "preference" ? (userStatement ? "yes" : "no") : undefined,
+            updated: item.updatedAt.slice(0, 10),
+        };
+        const content = [dataXml("title", item.title), dataXml("body_text", item.body)].join("\n");
+        return dataXml("item", content, attrs);
     });
-    return `## Group ${index} (kind: ${first.kind}, branch: ${first.branch ?? "none"})\n${outsideText(lines.join("\n"), nonce)}`;
+    return dataXml("duplicate_group", itemXmls.join("\n"), {
+        index,
+        kind: first.kind,
+        branch: first.branch ?? "none",
+    });
 }
 
-export function renderConsolidateInput(input: ConsolidateInput, nonce = promptNonce()): string {
-    return [
-        "# Project",
+function supersededGroupBlock(group: readonly SynthesisCatalogItem[], index: number): string {
+    const itemXmls = group.map(({ item }, i) => {
+        const attrs: Record<string, string | boolean | undefined> = {
+            id: item.id,
+            authority: i === 0 ? true : undefined,
+            candidate: i === 0 ? undefined : "retire",
+            kind: item.kind,
+            branch: item.branch ?? "none",
+            trust: item.trust,
+            status: item.status,
+            updated: item.updatedAt.slice(0, 10),
+        };
+        const content = [dataXml("title", item.title), dataXml("body_text", item.body)].join("\n");
+        return dataXml("item", content, attrs);
+    });
+    return dataXml("superseded_group", itemXmls.join("\n"), { index });
+}
+
+export function renderConsolidateInput(input: ConsolidateInput): string {
+    const superseded = input.supersededGroups ?? [];
+    const projectLines = [
         `Name: ${input.projectName}`,
         `Candidate groups: ${input.groups.length}`,
         `Max merges this pass: ${MAX_MERGES_PER_PASS}`,
-        markerNotice(nonce),
-        "",
-        "# Candidate duplicate groups",
-        "",
-        input.groups.map((group, i) => duplicateGroupBlock(group, i, nonce)).join("\n\n"),
-    ].join("\n");
+    ];
+    if (superseded.length) {
+        projectLines.push(
+            `Superseded candidate groups: ${superseded.length}`,
+            `Max retired items this pass: ${MAX_RETIRES_PER_PASS}`,
+        );
+    }
+    const sections = [
+        dataXml("project", projectLines.join("\n")),
+        dataXml(
+            "duplicate_groups",
+            input.groups.length
+                ? input.groups.map((group, i) => duplicateGroupBlock(group, i)).join("\n")
+                : "None.",
+        ),
+    ];
+    if (superseded.length) {
+        sections.push(
+            dataXml(
+                "superseded_groups",
+                superseded.map((group, i) => supersededGroupBlock(group, i)).join("\n"),
+            ),
+        );
+    }
+    const reminders = [
+        superseded.length
+            ? 'Return ONE valid JSON object {"summary": "...", "decisions": [...], "retireDecisions": [...]} with exactly ONE entry per groupIndex in each section (no prose or fences).'
+            : 'Return ONE valid JSON object {"summary": "...", "decisions": [...]} with exactly ONE entry per groupIndex (no prose or fences).',
+        'Evaluate differences in "reason" BEFORE choosing "action" ("keep" by default whenever any fact, scope, branch, or condition differs).',
+        `Output at most ${MAX_MERGES_PER_PASS} "merge" decisions; do not echo <body_text> tags into "body".`,
+    ];
+    if (superseded.length) {
+        reminders.push(
+            `In "retireDecisions", retire ONLY clearly invalidated candidate="retire" IDs (never authority="true", never retire higher-trust items with lower-trust authority, at most ${MAX_RETIRES_PER_PASS} items total).`,
+        );
+    }
+    sections.push(reminderXml(reminders));
+    return sections.join("\n\n");
 }
 
 function wikiEvidence(catalog: ReadonlyMap<string, SynthesisCatalogItem>): WikiEvidence[] {
@@ -375,75 +441,115 @@ function wikiEvidence(catalog: ReadonlyMap<string, SynthesisCatalogItem>): WikiE
     }));
 }
 
-export function renderWikiWriterInput(input: WikiWriterInput, nonce = promptNonce()): string {
-    const lines = [
-        "# Cluster",
-        `Project: ${input.projectName}`,
-        `Mode: ${input.existing ? "update" : "create"}`,
-        `Existing wiki ID: ${input.existing?.id ?? "none"}`,
-        `Planned title: ${input.cluster.title}`,
-        `Planner reason: ${input.cluster.reason}`,
-        markerNotice(nonce),
-        "",
-        "# Sibling wiki pages (for [[Exact Title]] cross-references)",
-        listed(
-            input.siblingTitles.map((title) => `- ${title}`),
-            nonce,
-        ),
-    ];
-    if (input.existing)
-        lines.push(
-            "",
-            "# Existing wiki page body",
-            outsideText(bodyBlock(input.existing.body), nonce),
-        );
-    lines.push("", `# Cluster L3 items (${input.items.length} items)`);
-    const direct: string[] = [];
-    const inferred: string[] = [];
-    for (const { item, sessionTags } of input.items) {
-        const group =
-            item.trust === "inference" || item.status === "source-missing" ? inferred : direct;
-        group.push(
-            `- [${item.id}] ${item.kind}, branch ${item.branch ?? "none"}, trust ${item.trust}, ${item.status}, sessions ${sessionTags.join(", ")}, updated ${item.updatedAt.slice(0, 10)}: ${item.title}\n${bodyBlock(item.body)}`,
-        );
-    }
-    if (direct.length) lines.push("## Direct evidence", listed(direct, nonce));
-    if (inferred.length)
-        lines.push("## Inferred or source-missing evidence", listed(inferred, nonce));
-    return lines.join("\n");
+function wikiItemBlock({ item, sessionTags }: WikiEvidence): string {
+    const attrs: Record<string, string | undefined> = {
+        id: item.id,
+        kind: item.kind,
+        branch: item.branch ?? "none",
+        trust: item.trust,
+        status: item.status,
+        sessions: sessionTags.join(", "),
+        updated: item.updatedAt.slice(0, 10),
+    };
+    const content = [dataXml("title", item.title), dataXml("body_text", item.body)].join("\n");
+    return dataXml("item", content, attrs);
 }
 
-export function renderIndexWriterInput(input: IndexWriterInput, nonce = promptNonce()): string {
-    return [
-        "# Project",
-        `Name: ${input.projectName}`,
-        `Open Git branches: ${input.openBranches.join(", ") || "none known"}`,
-        `Active wiki pages: ${input.wikis.length}`,
-        `Active durable L3 items: ${input.durableCount}`,
-        markerNotice(nonce),
-        ...instructionSection(input.instructions, nonce),
-        "",
-        "# Planner outline",
-        listed(
-            input.outline.map((entry) => `- ${entry.section}: ${entry.wikiTitles.join(", ")}`),
-            nonce,
+export function renderWikiWriterInput(input: WikiWriterInput): string {
+    const mode = input.existing ? "update" : "create";
+    const sections = [
+        dataXml(
+            "cluster",
+            [
+                `Project: ${input.projectName}`,
+                `Mode: ${mode}`,
+                `Existing wiki ID: ${input.existing?.id ?? "none"}`,
+                `Planned title: ${input.cluster.title}`,
+                `Planner reason: ${input.cluster.reason}`,
+            ].join("\n"),
         ),
-        "",
-        "# Active wiki pages",
-        listed(
-            input.wikis.map(({ id, title, summary }) => `- [${id}] ${title} — ${summary}`),
-            nonce,
+        dataXml(
+            "sibling_wiki_pages",
+            input.siblingTitles.length
+                ? input.siblingTitles.map((title) => `- ${title}`).join("\n")
+                : "None.",
+            { note: "navigation titles only; never cite in meta.links" },
         ),
-        "",
-        "# Top uncovered durable items",
-        listed(
-            input.uncovered.map(
-                (item) =>
-                    `- [${item.id}] ${item.title} — ${item.kind}, trust ${item.trust}: ${excerpt(item.body, CATALOG_EXCERPT_CHARS)}`,
-            ),
-            nonce,
+    ];
+    if (input.existing) {
+        sections.push(
+            dataXml("existing_wiki_page", dataXml("body_text", input.existing.body), {
+                id: input.existing.id,
+            }),
+        );
+    }
+    const direct: string[] = [];
+    const inferred: string[] = [];
+    for (const entry of input.items) {
+        const target =
+            entry.item.trust === "inference" || entry.item.status === "source-missing"
+                ? inferred
+                : direct;
+        target.push(wikiItemBlock(entry));
+    }
+    const clusterParts: string[] = [];
+    if (direct.length) clusterParts.push(dataXml("direct_evidence", direct.join("\n")));
+    if (inferred.length)
+        clusterParts.push(dataXml("inferred_or_source_missing", inferred.join("\n")));
+    sections.push(dataXml("cluster_items", clusterParts.join("\n"), { count: input.items.length }));
+    sections.push(
+        reminderXml([
+            'Return <meta>{"links": [...], "title": "...", "summary": "..."}</meta> followed by raw <body_markdown>...</body_markdown>.',
+            mode === "create"
+                ? `Mode is create: "<meta>.links" MUST include either at least ${MIN_WIKI_CLUSTER_ITEMS} supporting L3 item IDs from <cluster_items> spanning at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions, OR at least ${MIN_SINGLE_SESSION_WIKI_ITEMS} from 1 session.`
+                : 'Mode is update: "<meta>.links" MUST include at least 1 supporting L3 item ID from <cluster_items>.',
+            'Put ONLY L3 item IDs from <cluster_items> in "<meta>.links" (never sibling wiki titles/IDs). Start headings at ## (H2) and copy [[Exact Title]] verbatim.',
+        ]),
+    );
+    return sections.join("\n\n");
+}
+
+export function renderIndexWriterInput(input: IndexWriterInput): string {
+    const sections = [
+        dataXml(
+            "project",
+            [
+                `Name: ${input.projectName}`,
+                `Open Git branches: ${input.openBranches.join(", ") || "none known"}`,
+                `Active wiki pages: ${input.wikis.length}`,
+                `Active durable L3 items: ${input.durableCount}`,
+            ].join("\n"),
         ),
-    ].join("\n");
+    ];
+    const instructions = renderInstructionSection(input.instructions);
+    if (instructions) sections.push(instructions);
+    sections.push(
+        dataXml(
+            "active_wiki_pages",
+            input.wikis.length
+                ? input.wikis
+                      .map(({ id, title, summary }) => `- [${id}] ${title} — ${summary}`)
+                      .join("\n")
+                : "None.",
+        ),
+        dataXml(
+            "top_uncovered_items",
+            input.uncovered.length
+                ? input.uncovered
+                      .map(
+                          (item) =>
+                              `- [${item.id}] ${item.title} — ${item.kind}, trust ${item.trust}: ${excerpt(item.body, CATALOG_EXCERPT_CHARS)}`,
+                      )
+                      .join("\n")
+                : "None.",
+        ),
+        reminderXml([
+            'Return <meta>{"links": [...], "summary": "..."}</meta> followed by raw <body_markdown>...</body_markdown>.',
+            "Start <body_markdown> directly with ONE plain-prose opening sentence (no leading # heading, <= 250 chars) grounded strictly in the supplied pages/notes.",
+            'Group navigation under ### (H3) headings with most consequential decisions first; link every active wiki verbatim with [[Exact Title]] and list all active wiki IDs plus cited uncovered item IDs in "<meta>.links".',
+        ]),
+    );
+    return sections.join("\n\n");
 }
 
 function catalogItem(store: Store, item: Item): SynthesisCatalogItem {
@@ -499,54 +605,21 @@ function plannerRowIndex(value: unknown, size: number): number | null {
         : null;
 }
 
-function assignPlannerRows(
+function modelRowIds(
     value: unknown,
-    topics: ReadonlyMap<number, PlannedCluster>,
     rows: PlannerRows,
-    diagnostics: Diagnostics,
-): void {
-    if (!Array.isArray(value)) {
-        const message = "Planner row assignments: expected an array of row and topic pairs";
-        rejected(diagnostics, message);
-        throw new Error(message);
+): { ids: string[]; malformed: string[] } | null {
+    if (!Array.isArray(value)) return null;
+    const seen = new Set<string>();
+    const malformed: string[] = [];
+    for (const entry of value) {
+        const index = plannerRowIndex(entry, rows.itemIds.length);
+        if (index !== null) seen.add(rows.itemIds[index]!);
+        else if (typeof entry === "number") malformed.push(`row:${entry}`);
+        else if (entry === null) malformed.push("null");
+        else malformed.push(`<${typeof entry}>`);
     }
-    const assignments = new Map<number, PlannedCluster | 0 | null>();
-    const duplicates = new Set<number>();
-    let invalidRows = 0;
-    let invalidLabels = 0;
-    for (const pair of value) {
-        const index = Array.isArray(pair) ? plannerRowIndex(pair[0], rows.groundedCount) : null;
-        const malformed = index === null || pair.length !== 2;
-        if (malformed) invalidRows++;
-        if (index === null) continue;
-        if (assignments.has(index)) {
-            duplicates.add(index);
-            assignments.set(index, null);
-            continue;
-        }
-        // A malformed pair can still identify a row and conflict with another assignment.
-        if (malformed) {
-            assignments.set(index, null);
-            continue;
-        }
-        const label: unknown = pair[1];
-        if (label === 0) assignments.set(index, 0);
-        else {
-            const cluster = typeof label === "number" ? topics.get(label) : undefined;
-            if (!cluster) invalidLabels++;
-            assignments.set(index, cluster ?? null);
-        }
-    }
-    for (const [index, itemId] of rows.itemIds.entries()) {
-        const cluster = assignments.get(index);
-        if (cluster) cluster.itemIds.push(itemId);
-    }
-    const missing = rows.groundedCount - assignments.size;
-    if (missing || duplicates.size || invalidRows || invalidLabels)
-        rejected(
-            diagnostics,
-            `Planner row assignments: ${missing} missing rows, ${duplicates.size} repeated rows, ${invalidRows} invalid pairs or row numbers, ${invalidLabels} invalid topic labels`,
-        );
+    return { ids: [...seen], malformed };
 }
 
 function duplicatePlannerRowIds(value: unknown, rows: PlannerRows): string[] | null {
@@ -564,28 +637,32 @@ function parsePlanner(
     reply: Record<string, unknown>,
     diagnostics: Diagnostics,
     rows: PlannerRows | null,
-): PlannerReply & { clusters: PlannedCluster[] } {
-    if (
-        !Array.isArray(reply.clusters) ||
-        !Array.isArray(reply.duplicateGroups) ||
-        !Array.isArray(reply.indexOutline)
-    ) {
-        throw new Error(
-            "Planner reply must contain clusters, duplicateGroups and indexOutline arrays",
-        );
+): PlannerReply & {
+    clusters: PlannedCluster[];
+    supersededGroups: PlannerSupersededGroup[];
+} {
+    if (!Array.isArray(reply.clusters) || !Array.isArray(reply.duplicateGroups)) {
+        throw new Error("Planner reply must contain clusters and duplicateGroups arrays");
     }
+    if (reply.supersededGroups !== undefined && !Array.isArray(reply.supersededGroups)) {
+        throw new Error("Planner reply supersededGroups must be an array");
+    }
+    const rawSuperseded = Array.isArray(reply.supersededGroups) ? reply.supersededGroups : [];
     const clusters: PlannedCluster[] = [];
-    const topics = new Map<number, PlannedCluster>();
     const duplicateGroups: PlannerDuplicateGroup[] = [];
-    const indexOutline: PlannerIndexSection[] = [];
-    for (const [index, entry] of reply.clusters.entries()) {
+    const supersededGroups: PlannerSupersededGroup[] = [];
+    for (const entry of reply.clusters) {
         const [raw] = asRecords([entry]);
         if (!raw) continue;
         const title = cleanTitle(raw.title);
-        const items = rows ? { ids: [], malformed: [] } : modelItemIds(raw.itemIds);
-        const wikiId = raw.wikiId === null ? null : cleanTitle(raw.wikiId);
+        const items = rows ? modelRowIds(raw.rows, rows) : modelItemIds(raw.itemIds);
+        const wikiId =
+            raw.wikiId === null || (rows && raw.wikiId === undefined)
+                ? null
+                : cleanTitle(raw.wikiId);
         if (!title || !items) {
-            rejected(diagnostics, "wiki cluster: expected a title and an array of item IDs");
+            const expected = rows ? "row numbers" : "item IDs";
+            rejected(diagnostics, `wiki cluster: expected a title and an array of ${expected}`);
             continue;
         }
         if ((rows && wikiId !== null) || wikiId === "") {
@@ -593,17 +670,14 @@ function parsePlanner(
             rejected(diagnostics, `wiki cluster ${title}: expected ${expected}`);
             continue;
         }
-        const cluster = {
+        clusters.push({
             title,
             itemIds: items.ids,
             malformedIds: items.malformed,
             wikiId,
             reason: excerpt(cleanBody(raw.reason, SUMMARY_CHARS), SUMMARY_CHARS),
-        };
-        clusters.push(cluster);
-        if (rows) topics.set(index + 1, cluster);
+        });
     }
-    if (rows) assignPlannerRows(reply.assignments, topics, rows, diagnostics);
     for (const raw of asRecords(reply.duplicateGroups)) {
         const itemIds = rows ? duplicatePlannerRowIds(raw.rows, rows) : ids(raw.itemIds);
         if (!itemIds || itemIds.length < 2) {
@@ -613,13 +687,16 @@ function parsePlanner(
         }
         duplicateGroups.push({ itemIds, reason: cleanBody(raw.reason, SUMMARY_CHARS) });
     }
-    for (const raw of asRecords(reply.indexOutline)) {
-        const section = cleanTitle(raw.section);
-        const wikiTitles = ids(raw.wikiTitles);
-        if (section && wikiTitles) indexOutline.push({ section, wikiTitles });
-        else diagnostics.warnings.push("Ignored malformed index outline entry");
+    for (const raw of asRecords(rawSuperseded)) {
+        const itemIds = rows ? duplicatePlannerRowIds(raw.rows, rows) : ids(raw.itemIds);
+        if (!itemIds || itemIds.length < 2) {
+            const expected = rows ? "valid catalog row numbers" : "item IDs";
+            rejected(diagnostics, `superseded group: expected at least two distinct ${expected}`);
+            continue;
+        }
+        supersededGroups.push({ itemIds, reason: cleanBody(raw.reason, SUMMARY_CHARS) });
     }
-    const invalid = [reply.clusters, reply.duplicateGroups].reduce(
+    const invalid = [reply.clusters, reply.duplicateGroups, rawSuperseded].reduce(
         (count, entries) => count + entries.length - asRecords(entries).length,
         0,
     );
@@ -631,25 +708,29 @@ function parsePlanner(
         summary: cleanBody(reply.summary, SUMMARY_CHARS),
         clusters,
         duplicateGroups,
-        indexOutline,
+        supersededGroups,
     };
 }
 
-function duplicateGroups(
-    proposals: readonly PlannerDuplicateGroup[],
+function consolidateGroups(
+    duplicateProposals: readonly PlannerDuplicateGroup[],
+    supersededProposals: readonly PlannerSupersededGroup[],
     catalog: ReadonlyMap<string, SynthesisCatalogItem>,
     projectName: string,
-    nonce: string,
     diagnostics: Diagnostics,
-): SynthesisCatalogItem[][] {
+): {
+    groups: SynthesisCatalogItem[][];
+    superseded: SynthesisCatalogItem[][];
+} {
     let budget =
         CONSOLIDATE_TOKEN_BUDGET * BYTES_PER_TOKEN_ESTIMATE -
         Buffer.byteLength(
-            CONSOLIDATE_SYSTEM + renderConsolidateInput({ projectName, groups: [] }, nonce),
+            CONSOLIDATE_SYSTEM +
+                renderConsolidateInput({ projectName, groups: [], supersededGroups: [] }),
         );
-    const used = new Set<string>();
+    const usedDuplicates = new Set<string>();
     const groups: SynthesisCatalogItem[][] = [];
-    for (const { itemIds } of proposals) {
+    for (const { itemIds } of duplicateProposals) {
         const entries = itemIds.map((id) => catalog.get(id));
         const first = entries[0]?.item;
         if (
@@ -659,12 +740,25 @@ function duplicateGroups(
                     !entry ||
                     entry.item.kind !== first.kind ||
                     entry.item.branch !== first.branch ||
-                    used.has(entry.item.id),
+                    usedDuplicates.has(entry.item.id),
             )
         ) {
             rejected(
                 diagnostics,
                 `duplicate group ${itemIds.join(", ")}: IDs must be disjoint and share a kind and branch`,
+            );
+            continue;
+        }
+        // Deterministically filter preference merge eligibility before calling the Consolidator.
+        if (
+            first.kind === "preference" &&
+            entries.some(
+                (entry) => !entry || !entry.userStatement || entry.item.general !== first.general,
+            )
+        ) {
+            rejected(
+                diagnostics,
+                `duplicate group ${itemIds.join(", ")}: preference merges require user statement evidence and matching scope on every item`,
             );
             continue;
         }
@@ -675,7 +769,7 @@ function duplicateGroups(
             diagnostics.warnings.push(
                 `Duplicate group ${first.id} limited to ${MAX_DUPLICATE_GROUP_SIZE} items`,
             );
-        const size = Buffer.byteLength(duplicateGroupBlock(group, groups.length, nonce)) + 2;
+        const size = Buffer.byteLength(duplicateGroupBlock(group, groups.length)) + 2;
         if (size > budget) {
             diagnostics.warnings.push(
                 `Duplicate group ${first.id} kept within the Consolidate token budget`,
@@ -684,21 +778,104 @@ function duplicateGroups(
         }
         budget -= size;
         groups.push(group);
-        for (const { item } of group) used.add(item.id);
+        for (const { item } of group) usedDuplicates.add(item.id);
     }
-    return groups;
+
+    const authorities = new Set<string>();
+    const retireTargets = new Set<string>();
+    const superseded: SynthesisCatalogItem[][] = [];
+    for (const { itemIds } of supersededProposals) {
+        const authority = catalog.get(itemIds[0]!);
+        if (
+            !authority ||
+            usedDuplicates.has(authority.item.id) ||
+            retireTargets.has(authority.item.id)
+        ) {
+            rejected(
+                diagnostics,
+                `superseded group ${itemIds.join(", ")}: authority ID must be an active catalog item disjoint from merges and retire targets`,
+            );
+            continue;
+        }
+        const candidates: SynthesisCatalogItem[] = [];
+        for (const id of itemIds.slice(1)) {
+            const entry = catalog.get(id);
+            if (
+                !entry ||
+                usedDuplicates.has(id) ||
+                retireTargets.has(id) ||
+                authorities.has(id) ||
+                id === authority.item.id
+            ) {
+                rejected(
+                    diagnostics,
+                    `superseded candidate ${id}: must be an active catalog item disjoint from merges, authorities, and other retire targets`,
+                );
+                continue;
+            }
+            if (TRUST_RANK[authority.item.trust] < TRUST_RANK[entry.item.trust]) {
+                rejected(
+                    diagnostics,
+                    `superseded candidate ${id}: authority ${authority.item.id} (${authority.item.trust}) cannot retire higher-trust item (${entry.item.trust})`,
+                );
+                continue;
+            }
+            if (
+                authority.item.branch !== null &&
+                entry.item.branch !== null &&
+                authority.item.branch !== entry.item.branch
+            ) {
+                rejected(
+                    diagnostics,
+                    `superseded candidate ${id}: authority and candidate are on different branches`,
+                );
+                continue;
+            }
+            candidates.push(entry);
+        }
+        if (!candidates.length) continue;
+        const group = [authority, ...candidates].slice(0, MAX_DUPLICATE_GROUP_SIZE);
+        if (group.length < candidates.length + 1) {
+            diagnostics.warnings.push(
+                `Superseded group ${authority.item.id} limited to ${MAX_DUPLICATE_GROUP_SIZE} items`,
+            );
+        }
+        const size = Buffer.byteLength(supersededGroupBlock(group, superseded.length)) + 2;
+        if (size > budget) {
+            diagnostics.warnings.push(
+                `Superseded group ${authority.item.id} kept within the Consolidate token budget`,
+            );
+            continue;
+        }
+        budget -= size;
+        superseded.push(group);
+        authorities.add(authority.item.id);
+        for (const { item } of group.slice(1)) retireTargets.add(item.id);
+    }
+    return { groups, superseded };
 }
 
-function mergeOps(
+function consolidateOps(
     reply: Record<string, unknown>,
     groups: readonly (readonly SynthesisCatalogItem[])[],
+    superseded: readonly (readonly SynthesisCatalogItem[])[],
     diagnostics: Diagnostics,
-): MergeOp[] {
-    if (!Array.isArray(reply.decisions))
+): { merges: MergeOp[]; retires: SynthesisRetireOp[] } {
+    if (groups.length > 0 && !Array.isArray(reply.decisions)) {
         throw new Error("Consolidate reply must contain a decisions array");
+    }
+    if (reply.decisions !== undefined && !Array.isArray(reply.decisions)) {
+        throw new Error("Consolidate reply decisions must be an array");
+    }
+    if (superseded.length > 0 && !Array.isArray(reply.retireDecisions)) {
+        throw new Error("Consolidate reply must contain a retireDecisions array");
+    }
+    if (reply.retireDecisions !== undefined && !Array.isArray(reply.retireDecisions)) {
+        throw new Error("Consolidate reply retireDecisions must be an array");
+    }
     const seen = new Set<number>();
-    const ops: MergeOp[] = [];
-    for (const decision of asRecords(reply.decisions)) {
+    const merges: MergeOp[] = [];
+    for (const decision of asRecords(Array.isArray(reply.decisions) ? reply.decisions : [])) {
         const index = decision.groupIndex;
         if (
             typeof index !== "number" ||
@@ -716,14 +893,19 @@ function mergeOps(
         if (decision.action === "keep") continue;
         const title = cleanTitle(decision.title);
         const body = replyBody(decision.body);
-        if (decision.action !== "merge" || !title || !body || ops.length >= MAX_MERGES_PER_PASS) {
+        if (
+            decision.action !== "merge" ||
+            !title ||
+            !body ||
+            merges.length >= MAX_MERGES_PER_PASS
+        ) {
             rejected(
                 diagnostics,
                 `merge for group ${index}: invalid decision or merge limit reached`,
             );
             continue;
         }
-        ops.push({
+        merges.push({
             op: "merge",
             ids: groups[index]!.map(({ item }) => item.id),
             title,
@@ -733,7 +915,60 @@ function mergeOps(
             links: [],
         });
     }
-    return ops;
+
+    const seenRetire = new Set<number>();
+    const retiredIds = new Set<string>();
+    const retires: SynthesisRetireOp[] = [];
+    for (const decision of asRecords(
+        Array.isArray(reply.retireDecisions) ? reply.retireDecisions : [],
+    )) {
+        const index = decision.groupIndex;
+        if (
+            typeof index !== "number" ||
+            !Number.isInteger(index) ||
+            !superseded[index] ||
+            seenRetire.has(index)
+        ) {
+            rejected(
+                diagnostics,
+                `Consolidate retire decision: invalid or repeated group index ${String(index)}`,
+            );
+            continue;
+        }
+        seenRetire.add(index);
+        if (decision.action === "keep") continue;
+        const group = superseded[index]!;
+        const authority = group[0]!;
+        const allowed = new Set(group.slice(1).map(({ item }) => item.id));
+        const requested = ids(decision.retireIds);
+        if (decision.action !== "retire" || !requested || !requested.length) {
+            rejected(
+                diagnostics,
+                `retire for group ${index}: expected action "retire" with non-empty retireIds`,
+            );
+            continue;
+        }
+        const reason = cleanBody(decision.reason, SUMMARY_CHARS);
+        for (const id of requested) {
+            if (!allowed.has(id) || retiredIds.has(id)) {
+                rejected(
+                    diagnostics,
+                    `retire ${id} in group ${index}: must be a candidate item of that group`,
+                );
+                continue;
+            }
+            if (retires.length >= MAX_RETIRES_PER_PASS) {
+                rejected(
+                    diagnostics,
+                    `retire ${id} in group ${index}: retire limit of ${MAX_RETIRES_PER_PASS} reached`,
+                );
+                continue;
+            }
+            retiredIds.add(id);
+            retires.push({ id, supersededBy: authority.item.id, reason });
+        }
+    }
+    return { merges, retires };
 }
 
 interface WikiWork {
@@ -761,15 +996,20 @@ function wikiMinimumReason(existing: boolean, items: number, sessions: number): 
         return items < MIN_L2_COVERED_ITEMS
             ? `an update needs ${quantity(MIN_L2_COVERED_ITEMS, "item")}`
             : null;
-    if (items < MIN_WIKI_CLUSTER_ITEMS || sessions < MIN_WIKI_CLUSTER_SESSIONS)
-        return `a new page needs ${quantity(MIN_WIKI_CLUSTER_ITEMS, "item")} from ${quantity(MIN_WIKI_CLUSTER_SESSIONS, "session")}`;
-    return null;
+    if (
+        (items >= MIN_WIKI_CLUSTER_ITEMS && sessions >= MIN_WIKI_CLUSTER_SESSIONS) ||
+        (sessions >= 1 && items >= MIN_SINGLE_SESSION_WIKI_ITEMS)
+    ) {
+        return null;
+    }
+    return `a new page needs ${quantity(MIN_WIKI_CLUSTER_ITEMS, "item")} from ${quantity(MIN_WIKI_CLUSTER_SESSIONS, "session")} (or ${quantity(MIN_SINGLE_SESSION_WIKI_ITEMS, "item")} from 1 session)`;
 }
 
 function wikiWork(
     clusters: readonly PlannedCluster[],
     catalog: ReadonlyMap<string, SynthesisCatalogItem>,
     remap: ReadonlyMap<string, string>,
+    retiredIds: ReadonlySet<string>,
     wikis: ReadonlyMap<string, Item>,
     wikiPageCount: number,
     trigger: SynthesisTrigger,
@@ -795,7 +1035,9 @@ function wikiWork(
             rejected(diagnostics, `wiki cluster ${cluster.title}: repeated wiki ID ${existing.id}`);
             continue;
         }
-        const linked = new Set(cluster.itemIds.map((id) => remap.get(id) ?? id));
+        const linked = new Set(
+            cluster.itemIds.filter((id) => !retiredIds.has(id)).map((id) => remap.get(id) ?? id),
+        );
         const entries = new Map<string, SynthesisCatalogItem>();
         const unknown = [...cluster.malformedIds];
         const ungrounded: string[] = [];
@@ -874,11 +1116,11 @@ function wikiCoverageReason(links: readonly string[], work: WikiWork): string | 
         : null;
 }
 
-function wikiDraft(reply: Record<string, unknown>, work: WikiWork): DraftResult<WikiDraft> {
-    const title = cleanTitle(reply.title);
+function wikiDraft(reply: StructuredPageReply, work: WikiWork): DraftResult<WikiDraft> {
+    const title = cleanTitle(reply.meta.title);
     const body = normalizeMarkdownBody(replyBody(reply.body));
     if (!title || !body) return { reason: "empty title or body" };
-    const checked = draftLinks(reply.links, (id) => work.catalog.has(id));
+    const checked = draftLinks(reply.meta.links, (id) => work.catalog.has(id));
     if (!checked) return { reason: "links must be an array of item IDs" };
     const { links, dropped } = checked;
     return {
@@ -892,7 +1134,7 @@ function wikiDraft(reply: Record<string, unknown>, work: WikiWork): DraftResult<
                 links,
             },
             work,
-            summary: firstSentence(cleanBody(reply.summary, SUMMARY_CHARS)),
+            summary: firstSentence(cleanBody(reply.meta.summary, SUMMARY_CHARS)),
             changes: droppedLinks(dropped),
         },
     };
@@ -1017,14 +1259,14 @@ function repairWikiDrafts(
 }
 
 function indexDraft(
-    reply: Record<string, unknown>,
+    reply: StructuredPageReply,
     existing: Item | null,
     allowed: ReadonlySet<string>,
     state: PageLinkState,
 ): DraftResult<PageDraft> {
     const body = normalizeMarkdownBody(replyBody(reply.body));
     if (!body) return { reason: "empty body" };
-    const checked = draftLinks(reply.links, (id) => allowed.has(id));
+    const checked = draftLinks(reply.meta.links, (id) => allowed.has(id));
     if (!checked) return { reason: "links must be an array of item IDs" };
     const { links, dropped } = checked;
     const draft = repairDraftLinks(
@@ -1141,13 +1383,61 @@ export async function synthesizeProject(
             // A progress listener must not change the outcome of a committed run.
         }
     };
-    const ask = async (system: string, message: string) => {
-        input.signal?.throwIfAborted();
-        called = true;
-        const completion = await model.complete(system, message, input.signal);
-        input.signal?.throwIfAborted();
-        addUsage(usage, completion.usage);
-        return parseJsonReply(completion.text);
+    const askAndParse = async <T>(
+        system: string,
+        message: string,
+        parse: (text: string, attemptDiagnostics: Diagnostics) => T,
+    ): Promise<T> => {
+        let lastDiagnostics: Diagnostics = { warnings: [], rejected: 0 };
+        try {
+            const outcome = await completeAndParse({
+                model,
+                system,
+                user: message,
+                signal: input.signal,
+                usage,
+                onCall: () => {
+                    called = true;
+                },
+                parse(text) {
+                    const attemptDiagnostics: Diagnostics = { warnings: [], rejected: 0 };
+                    lastDiagnostics = attemptDiagnostics;
+                    return {
+                        value: parse(text, attemptDiagnostics),
+                        diagnostics: attemptDiagnostics,
+                    };
+                },
+            });
+            diagnostics.warnings.push(...outcome.value.diagnostics.warnings);
+            diagnostics.rejected += outcome.value.diagnostics.rejected;
+            return outcome.value.value;
+        } catch (error) {
+            diagnostics.warnings.push(...lastDiagnostics.warnings);
+            diagnostics.rejected += lastDiagnostics.rejected;
+            throw error;
+        }
+    };
+    const askPage = async (
+        system: string,
+        message: string,
+        validate?: (reply: StructuredPageReply) => void,
+    ): Promise<StructuredPageReply> => {
+        const outcome = await completeAndParse({
+            model,
+            system,
+            user: message,
+            signal: input.signal,
+            usage,
+            onCall: () => {
+                called = true;
+            },
+            parse(text) {
+                const parsed = parseStructuredPageReply(text);
+                validate?.(parsed);
+                return parsed;
+            },
+        });
+        return outcome.value;
     };
     try {
         // Allocate the watermark before reading the catalog so changes during model calls stay pending.
@@ -1227,33 +1517,42 @@ export async function synthesizeProject(
                 dirty: facts.instructionsChanged || facts.dirtyPageIds.has(item.id),
             })),
         });
-        const plan = parsePlanner(
-            await ask(request.rows ? ROW_ASSIGNMENT_PLANNER_SYSTEM : PLANNER_SYSTEM, request.user),
-            diagnostics,
-            request.rows,
+        const plan = await askAndParse(
+            request.rows ? ROW_ASSIGNMENT_PLANNER_SYSTEM : PLANNER_SYSTEM,
+            request.user,
+            (text, attemptDiagnostics) =>
+                parsePlanner(parseJsonReply(text), attemptDiagnostics, request.rows),
         );
         result.summary = plan.summary;
         progress("planner", 1, 1);
         const catalog = new Map(durable.map((entry) => [entry.item.id, entry]));
-        const nonce = promptNonce();
-        const groups = duplicateGroups(
+        const { groups, superseded } = consolidateGroups(
             plan.duplicateGroups,
+            plan.supersededGroups,
             catalog,
             project.name,
-            nonce,
             diagnostics,
         );
         let merges: MergeOp[] = [];
-        if (groups.length) {
+        let retires: SynthesisRetireOp[] = [];
+        if (groups.length || superseded.length) {
             progress("consolidate", 0, 1);
-            const reply = await ask(
+            const consolidated = await askAndParse(
                 CONSOLIDATE_SYSTEM,
-                renderConsolidateInput({ projectName: project.name, groups }, nonce),
+                renderConsolidateInput({
+                    projectName: project.name,
+                    groups,
+                    supersededGroups: superseded,
+                }),
+                (text, attemptDiagnostics) =>
+                    consolidateOps(parseJsonReply(text), groups, superseded, attemptDiagnostics),
             );
-            merges = mergeOps(reply, groups, diagnostics);
+            merges = consolidated.merges;
+            retires = consolidated.retires;
             progress("consolidate", 1, 1);
         }
         const survivors = previewSynthesisMerges(store, revision, merges);
+        const validRetires = previewSynthesisRetires(store, revision, retires);
         const remap = new Map<string, string>();
         const linkItems = new Map(shown.map((item) => [item.id, item]));
         const aliases = new Map<string, string>();
@@ -1279,10 +1578,23 @@ export async function synthesizeProject(
             linkItems.set(id, survivor);
             catalog.set(id, catalogItem(store, survivor));
         }
+        const acceptedRetires: SynthesisRetireOp[] = [];
+        const retiredIds = new Set<string>();
+        for (const op of retires) {
+            if (!validRetires.has(op.id) || !catalog.has(op.id) || !catalog.has(op.supersededBy)) {
+                rejected(diagnostics, `retire ${op.id}: did not pass preview validation`);
+                continue;
+            }
+            acceptedRetires.push(op);
+            retiredIds.add(op.id);
+            catalog.delete(op.id);
+            linkItems.delete(op.id);
+        }
         const work = wikiWork(
             plan.clusters,
             catalog,
             remap,
+            retiredIds,
             wikis,
             allWikis.length,
             trigger,
@@ -1311,9 +1623,9 @@ export async function synthesizeProject(
                     ]),
                 ];
                 const evidence = wikiEvidence(entry.catalog);
-                let reply: Record<string, unknown>;
+                let reply: StructuredPageReply;
                 try {
-                    reply = await ask(
+                    reply = await askPage(
                         WIKI_WRITER_SYSTEM,
                         renderWikiWriterInput({
                             projectName: project.name,
@@ -1322,6 +1634,16 @@ export async function synthesizeProject(
                             siblingTitles,
                             items: evidence,
                         }),
+                        (parsed) => {
+                            if (!cleanTitle(parsed.meta.title)) {
+                                throw new Error(
+                                    "Model reply <meta> must include a non-empty title",
+                                );
+                            }
+                            if (!Array.isArray(parsed.meta.links)) {
+                                throw new Error("Model reply <meta> must include a links array");
+                            }
+                        },
                     );
                 } catch (error) {
                     input.signal?.throwIfAborted();
@@ -1382,27 +1704,11 @@ export async function synthesizeProject(
                     b.updatedAt.localeCompare(a.updatedAt),
             )
             .slice(0, TOP_UNCOVERED_ITEMS);
-        const outlineTitles = new Map(
-            finalWikiLines.map(({ title }) => [title.toLowerCase(), title]),
-        );
-        for (const { op, work } of drafts) {
-            const title = work.cluster.title.toLowerCase();
-            if (!outlineTitles.has(title)) outlineTitles.set(title, op.title);
-        }
-        const outline = plan.indexOutline.map(({ section, wikiTitles }) => ({
-            section,
-            wikiTitles: [
-                ...new Set(
-                    wikiTitles.flatMap((title) => outlineTitles.get(title.toLowerCase()) ?? []),
-                ),
-            ],
-        }));
         progress("index", 0, 1);
         const indexInput = renderIndexWriterInput({
             ...prompt,
             openBranches: openBranches(store, projectId),
             durableCount: catalog.size,
-            outline,
             wikis: finalWikiLines,
             uncovered,
         });
@@ -1410,7 +1716,11 @@ export async function synthesizeProject(
             ...finalWikiLines.map((wiki) => wiki.id),
             ...uncovered.map((item) => item.id),
         ]);
-        const reply = await ask(INDEX_WRITER_SYSTEM, indexInput);
+        const reply = await askPage(INDEX_WRITER_SYSTEM, indexInput, (parsed) => {
+            if (!Array.isArray(parsed.meta.links)) {
+                throw new Error("Model reply <meta> must include a links array");
+            }
+        });
         const indexResult = indexDraft(reply, index, allowed, repaired);
         let indexOp: SynthesisPageOp | null = null;
         if ("reason" in indexResult) rejected(diagnostics, `index: ${indexResult.reason}`);
@@ -1431,7 +1741,7 @@ export async function synthesizeProject(
             else {
                 indexOp = completed.draft.op;
                 warnAboutRepairs(completed.draft, diagnostics);
-                result.summary = cleanBody(reply.summary, SUMMARY_CHARS) || result.summary;
+                result.summary = cleanBody(reply.meta.summary, SUMMARY_CHARS) || result.summary;
             }
         }
         progress("index", 1, 1);
@@ -1441,6 +1751,7 @@ export async function synthesizeProject(
             ...revision,
             trigger,
             merges: acceptedMerges,
+            retires: acceptedRetires,
             wikis: drafts.map(({ op }) => op),
             index: indexOp,
             instructions: facts.instructions,
@@ -1455,6 +1766,7 @@ export async function synthesizeProject(
             limits: {
                 minWikiItems: MIN_WIKI_CLUSTER_ITEMS,
                 minWikiSessions: MIN_WIKI_CLUSTER_SESSIONS,
+                minSingleSessionWikiItems: MIN_SINGLE_SESSION_WIKI_ITEMS,
                 maxWikiPages: MAX_WIKI_PAGES_PER_PROJECT,
             },
         });

@@ -613,7 +613,7 @@ async function dreamCommand(ctx: Context): Promise<number> {
             const run = entry.runId === null ? "" : `, run ${entry.runId}`;
             const counts = entry.counts;
             const detail = counts
-                ? `merged ${counts.merged}, wiki created ${counts.wikiCreated}, updated ${counts.wikiUpdated}, retired ${counts.wikiRetired}, index written ${counts.indexWritten ? "yes" : "no"}, rejected ${counts.rejected}`
+                ? `merged ${counts.merged}${counts.retired ? `, superseded retired ${counts.retired}` : ""}, wiki created ${counts.wikiCreated}, updated ${counts.wikiUpdated}, retired ${counts.wikiRetired}, index written ${counts.indexWritten ? "yes" : "no"}, rejected ${counts.rejected}`
                 : (entry.error ?? entry.summary);
             const summary = counts && entry.summary ? `. ${entry.summary}` : "";
             ctx.out(
