@@ -365,6 +365,12 @@ export interface SynthesisPageOp {
     links: string[];
 }
 
+export interface SynthesisRetireOp {
+    id: string;
+    supersededBy: string;
+    reason: string;
+}
+
 export interface SynthesisRevision {
     projectId: string;
     runId: number;
@@ -376,6 +382,7 @@ export interface SynthesisRevision {
 interface SynthesisCommitInput extends SynthesisRevision {
     trigger: SynthesisTrigger;
     merges: MergeOp[];
+    retires?: SynthesisRetireOp[];
     wikis: SynthesisPageOp[];
     index: SynthesisPageOp | null;
     instructions: InstructionFile[];
@@ -400,6 +407,7 @@ export class SynthesisCommitError extends Error {
 interface SynthesisPageLimits {
     minWikiItems: number;
     minWikiSessions: number;
+    minSingleSessionWikiItems?: number;
     maxWikiPages: number;
 }
 
@@ -1032,6 +1040,51 @@ class ProjectCommit {
         );
     }
 
+    private prepareSynthesisRetire(
+        op: SynthesisRetireOp,
+        seen: ReadonlyMap<string, Item>,
+    ): { target: Item; authority: Item } {
+        if (op.id === op.supersededBy) reject("an item cannot supersede itself");
+        const target = this.target(op.id);
+        const authority = this.target(op.supersededBy);
+        this.checkSynthesisRevision(target, seen);
+        this.checkSynthesisRevision(authority, seen);
+        if (target.status !== "active" || authority.status !== "active") {
+            reject("superseded retirement requires active items");
+        }
+        if (TRUST_RANK[authority.trust] < TRUST_RANK[target.trust]) {
+            reject(
+                `authority ${authority.id} (${authority.trust}) cannot retire higher-trust item ${target.id} (${target.trust})`,
+            );
+        }
+        if (
+            authority.branch !== null &&
+            target.branch !== null &&
+            authority.branch !== target.branch
+        ) {
+            reject("superseded items are on different branches");
+        }
+        return { target, authority };
+    }
+
+    previewSynthesisRetire(op: SynthesisRetireOp, seen: ReadonlyMap<string, Item>): boolean {
+        try {
+            this.prepareSynthesisRetire(op, seen);
+            return true;
+        } catch (error) {
+            if (!(error instanceof Rejected)) throw error;
+            return false;
+        }
+    }
+
+    applySynthesisRetire(op: SynthesisRetireOp, seen: ReadonlyMap<string, Item>): boolean {
+        return this.attempt(`retire ${op.id}`, () => {
+            const { target } = this.prepareSynthesisRetire(op, seen);
+            this.retireItem(target);
+            this.counts.retired++;
+        });
+    }
+
     applySynthesisPage(
         op: SynthesisPageOp,
         seen: ReadonlyMap<string, Item>,
@@ -1076,15 +1129,23 @@ class ProjectCommit {
                 this.pins,
                 (item) => this.checkSynthesisRevision(item, seen),
             );
-            if (
-                op.create &&
-                op.kind === "wiki" &&
-                (evidence.covered < limits.minWikiItems ||
-                    evidence.sessions.size < limits.minWikiSessions)
-            ) {
-                reject(
-                    `a new wiki needs ${limits.minWikiItems} covered L3 items from ${limits.minWikiSessions} sessions`,
-                );
+            if (op.create && op.kind === "wiki") {
+                const multiSessionOk =
+                    evidence.covered >= limits.minWikiItems &&
+                    evidence.sessions.size >= limits.minWikiSessions;
+                const singleSessionOk =
+                    limits.minSingleSessionWikiItems !== undefined &&
+                    evidence.sessions.size >= 1 &&
+                    evidence.covered >= limits.minSingleSessionWikiItems;
+                if (!multiSessionOk && !singleSessionOk) {
+                    const single =
+                        limits.minSingleSessionWikiItems !== undefined
+                            ? ` (or ${limits.minSingleSessionWikiItems} from 1 session)`
+                            : "";
+                    reject(
+                        `a new wiki needs ${limits.minWikiItems} covered L3 items from ${limits.minWikiSessions} sessions${single}`,
+                    );
+                }
             }
             const body = pageBody(op, normalizeMarkdownBody(op.body), lookup);
             if (!body) reject("a page needs a body");
@@ -1323,9 +1384,10 @@ export function markProcessed(
 ): void {
     assertSnapshotOwnership(store, snapshot);
     const { harness, id } = snapshot.session;
-    let held = false;
+    const sessionPrefix = `${harness}:${id}:`;
+    let held = Boolean(hold && [...hold].some((entry) => entry.startsWith(sessionPrefix)));
     for (const [key, { hash, end }] of snapshot.covered) {
-        if (hold?.has(`${harness}:${id}:${key}`)) {
+        if (hold?.has(`${sessionPrefix}${key}`)) {
             held = true;
             continue;
         }
@@ -1394,7 +1456,7 @@ export function markProcessed(
  * transaction. A rejected operation or check becomes a warning.
  */
 export function commitProject(store: Store, input: ProjectCommitInput): CommitResult {
-    const sessions = input.results.map((result) => sessionLabel(result.snapshot));
+    const sessions = [...new Set(input.results.map((result) => sessionLabel(result.snapshot)))];
     return store.tx(() => {
         const project = getProject(store, input.projectId);
         if (!project || project.mergedInto)
@@ -1418,6 +1480,12 @@ export function commitProject(store: Store, input: ProjectCommitInput): CommitRe
         for (const result of input.results) commit.reviewEarlier(result);
         for (const branch of input.closedBranches) commit.closeBranch(branch);
         if (input.instructions) commit.checkInstructions(input.instructions, project);
+        // Preserve reviewOverflow across multiple windows of the same session in one commit.
+        for (const result of input.results) {
+            if (result.snapshot.reviewOverflow) {
+                commit.pendingReview.add(sessionLabel(result.snapshot));
+            }
+        }
         for (const result of input.results) {
             markProcessed(
                 store,
@@ -1464,6 +1532,23 @@ export function previewSynthesisMerges(
     return survivors;
 }
 
+/** Preview which synthesis retire ops pass validation against the current snapshot. */
+export function previewSynthesisRetires(
+    store: Store,
+    input: SynthesisRevision,
+    retires: readonly SynthesisRetireOp[],
+): Set<string> {
+    const commit = new ProjectCommit(store, input.projectId, input.runId, input.now);
+    commit.pinItems(input.itemPins);
+    const accepted = new Set<string>();
+    for (const op of retires) {
+        if (!accepted.has(op.id) && commit.previewSynthesisRetire(op, input.seen)) {
+            accepted.add(op.id);
+        }
+    }
+    return accepted;
+}
+
 /** Apply all item writes of a synthesis in one transaction after the model calls finish. */
 export function commitSynthesis(
     store: Store,
@@ -1498,6 +1583,12 @@ export function commitSynthesis(
             } else {
                 rejectedGroups.set(survivor, merge.ids);
                 aliases.set(merge.title, survivor);
+            }
+        }
+        const retiredIds: string[] = [];
+        for (const op of input.retires ?? []) {
+            if (commit.applySynthesisRetire(op, input.seen)) {
+                retiredIds.push(op.id);
             }
         }
         const shown = new Map(
@@ -1600,6 +1691,7 @@ export function commitSynthesis(
         }
         const counts: SynthesisCounts = {
             merged: commit.counts.merged,
+            ...(commit.counts.retired > 0 ? { retired: commit.counts.retired } : {}),
             wikiCreated,
             wikiUpdated: wikiUpdated + wikiLinksUpdated,
             wikiRetired: 0,
@@ -1610,6 +1702,9 @@ export function commitSynthesis(
             rejected: input.rejected + commit.counts.rejected,
         };
         const pending = new Set(input.pendingPageIds);
+        for (const page of l2Referencers(store, retiredIds)) {
+            if (page.projectId === project.id && page.kind === "wiki") pending.add(page.id);
+        }
         for (const id of acceptedWikis) pending.delete(id);
         if (input.index && indexAccepted) pending.delete(input.index.id);
         else {
@@ -1649,7 +1744,12 @@ export interface FailureInput {
  * the attempt limit waits for a change of its source.
  */
 export function recordFailure(store: Store, input: FailureInput): number {
-    const sessions = input.snapshots.map(sessionLabel);
+    const uniqueSnapshots = [
+        ...new Map(
+            input.snapshots.map((snapshot) => [sessionLabel(snapshot), snapshot] as const),
+        ).values(),
+    ];
+    const sessions = uniqueSnapshots.map(sessionLabel);
     return store.tx(() => {
         const runId = startRun(store, {
             pass: input.pass,
@@ -1666,7 +1766,7 @@ export function recordFailure(store: Store, input: FailureInput): number {
             warnings: input.warnings ?? [],
             sessions,
         });
-        for (const snapshot of input.snapshots) {
+        for (const snapshot of uniqueSnapshots) {
             const current = getSession(store, snapshot.session.harness, snapshot.session.id);
             if (
                 !current ||

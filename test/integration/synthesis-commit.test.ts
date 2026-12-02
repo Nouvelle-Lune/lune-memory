@@ -3,8 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
+import { commitSynthesis } from "../../src/dreaming/commit.ts";
+import { emptyUsage } from "../../src/dreaming/model.ts";
 import { itemFileName, regenerateProjection } from "../../src/memory/projection.ts";
-import { createDreamEnv, type DreamEnv } from "../harness/dreaming.ts";
+import { pinItemSources } from "../../src/memory/evidence.ts";
+import { listItems, startRun } from "../../src/store/rows.ts";
+import { createDreamEnv, NOW, type DreamEnv } from "../harness/dreaming.ts";
 import {
     addGroundedItems,
     addPage,
@@ -302,5 +306,181 @@ describe("commitSynthesis: wikilink targets", () => {
                 "Rejected index: a wiki draft in its input did not pass validation",
             ),
         );
+    });
+});
+
+describe("commitSynthesis: supersession retires and single-session wiki tier", () => {
+    it("commits valid retires, marks referencing wikis pending, and rejects unsafe retires", (t) => {
+        const env = setup(t);
+        const [d1, d2] = addGroundedItems(env, 2);
+        const ref = eventRef("s-d1");
+        env.addItem({
+            id: "auth-user",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "User authority",
+            body: "Drops old lesson.",
+            trust: "user",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "old-tool",
+            kind: "lesson",
+            projectId: PROJECT,
+            title: "Old tool lesson",
+            body: "Obsolete.",
+            trust: "tool",
+            sources: [eventRef("s-d2")],
+        });
+        env.addItem({
+            id: "low-inf",
+            kind: "decision",
+            projectId: PROJECT,
+            title: "Inference authority",
+            body: "Claims to override.",
+            trust: "inference",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "branch-a",
+            kind: "decision",
+            projectId: PROJECT,
+            branch: "feat/a",
+            title: "Branch A",
+            body: "A.",
+            trust: "user",
+            sources: [ref],
+        });
+        env.addItem({
+            id: "branch-b",
+            kind: "lesson",
+            projectId: PROJECT,
+            branch: "feat/b",
+            title: "Branch B",
+            body: "B.",
+            trust: "tool",
+            sources: [ref],
+        });
+        addPage(env, "wiki", "w-ref", [d1!, d2!, "old-tool"]);
+
+        const items = listItems(env.store, {
+            scope: "project",
+            projectId: PROJECT,
+            status: ["active", "source-missing"],
+        });
+        const runId = startRun(env.store, {
+            kind: "synthesis",
+            projectId: PROJECT,
+            trigger: "manual",
+            now: NOW,
+        });
+        const result = commitSynthesis(env.store, {
+            projectId: PROJECT,
+            runId,
+            now: NOW,
+            seen: new Map(items.map((item) => [item.id, item])),
+            itemPins: pinItemSources(env.store, items),
+            trigger: "manual",
+            merges: [],
+            retires: [
+                { id: "old-tool", supersededBy: "auth-user", reason: "Valid cross-kind retire." },
+                { id: "auth-user", supersededBy: "auth-user", reason: "Self retire." },
+                { id: "d1", supersededBy: "low-inf", reason: "Lower-trust authority." },
+                { id: "branch-b", supersededBy: "branch-a", reason: "Cross-branch retire." },
+            ],
+            wikis: [],
+            index: pageOp("index", "ix", [d1!]),
+            instructions: [],
+            summary: "test retires",
+            warnings: [],
+            rejected: 0,
+            usage: emptyUsage(),
+            limits: {
+                minWikiItems: 5,
+                minWikiSessions: 2,
+                minSingleSessionWikiItems: 8,
+                maxWikiPages: 25,
+            },
+            finishedAt: NOW,
+        });
+
+        assert.equal(result.counts.retired, 1);
+        assert.equal(itemOf(env, "old-tool").status, "retired");
+        assert.equal(itemOf(env, "auth-user").status, "active");
+        assert.equal(itemOf(env, "d1").status, "active");
+        assert.equal(itemOf(env, "branch-b").status, "active");
+        assert.ok(result.warnings.some((w) => w.includes("cannot supersede itself")));
+        assert.ok(result.warnings.some((w) => w.includes("cannot retire higher-trust item")));
+        assert.ok(result.warnings.some((w) => w.includes("different branches")));
+        const pending = JSON.parse(
+            env.store.getMeta(`synthesis_pending:${runId}`) ?? "[]",
+        ) as string[];
+        assert.ok(pending.includes("w-ref"));
+    });
+
+    it("enforces minSingleSessionWikiItems at commit time", (t) => {
+        const env = setup(t);
+        env.addSession({
+            id: "s-one",
+            projectId: PROJECT,
+            events: [{ processed: true, text: "Dense." }],
+        });
+        const ids = Array.from({ length: 8 }, (_, index) => {
+            const id = `ss-${index + 1}`;
+            env.addItem({
+                id,
+                kind: "decision",
+                projectId: PROJECT,
+                title: `Item ${id}`,
+                body: `Body ${id}.`,
+                sources: [eventRef("s-one")],
+            });
+            return id;
+        });
+
+        const runWith = (wikiId: string, links: string[]) => {
+            const items = listItems(env.store, {
+                scope: "project",
+                projectId: PROJECT,
+                status: ["active", "source-missing"],
+            });
+            const runId = startRun(env.store, {
+                kind: "synthesis",
+                projectId: PROJECT,
+                trigger: "manual",
+                now: NOW,
+            });
+            return commitSynthesis(env.store, {
+                projectId: PROJECT,
+                runId,
+                now: NOW,
+                seen: new Map(items.map((item) => [item.id, item])),
+                itemPins: pinItemSources(env.store, items),
+                trigger: "manual",
+                merges: [],
+                wikis: [pageOp("wiki", wikiId, links)],
+                index: null,
+                instructions: [],
+                summary: "single session test",
+                warnings: [],
+                rejected: 0,
+                usage: emptyUsage(),
+                limits: {
+                    minWikiItems: 5,
+                    minWikiSessions: 2,
+                    minSingleSessionWikiItems: 8,
+                    maxWikiPages: 25,
+                },
+                finishedAt: NOW,
+            });
+        };
+
+        assert.throws(
+            () => runWith("w-seven", ids.slice(0, 7)),
+            /No synthesis page passed validation/u,
+        );
+        const eight = runWith("w-eight", ids);
+        assert.equal(eight.counts.wikiCreated, 1);
+        assert.equal(itemOf(env, "w-eight").status, "active");
     });
 });

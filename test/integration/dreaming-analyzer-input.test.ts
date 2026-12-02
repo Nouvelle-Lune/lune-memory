@@ -125,7 +125,7 @@ test("a session over budget sends the first part and keeps the rest pending", as
     const budget = 100;
     const firstPart = "x".repeat(budget);
     const remaining = "Text for the next pass.";
-    const env = createDreamEnv(t, { maxCharsPerSession: budget });
+    const env = createDreamEnv(t, { maxCharsPerSession: budget, maxWindowsPerSession: 1 });
     env.addProject("p1", "Project one");
     env.addSession({ id: "s1", projectId: "p1", events: [{ text: firstPart + remaining }] });
     emptyScript(env);

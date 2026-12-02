@@ -311,3 +311,21 @@ describe("parseAnalyzerReply optional collections", () => {
         );
     });
 });
+
+describe("ANALYZER_SYSTEM guidance", () => {
+    it("includes cohesive procedure, inference suppression, exact counts, and supersession guidance", () => {
+        assert.match(
+            ANALYZER_SYSTEM,
+            /Omit one-off experiment\/evaluation notes.*backed only by "inference"/u,
+        );
+        assert.match(ANALYZER_SYSTEM, /reusable multi-step procedure.*one cohesive "lesson"/u);
+        assert.match(
+            ANALYZER_SYSTEM,
+            /verify exact counts \(e\.g\. total packages vs subset consumers\)/u,
+        );
+        assert.match(
+            ANALYZER_SYSTEM,
+            /state explicitly what it supersedes in "body" so the Organizer can retire obsolete items across kinds/u,
+        );
+    });
+});

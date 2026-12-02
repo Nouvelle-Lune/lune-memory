@@ -260,35 +260,76 @@ function reviewNotes(
     });
 }
 
+/** Advance in-memory event cursors without mutating prior snapshot event rows. */
+function advanceWorkingEvents(
+    events: readonly EventRow[],
+    covered: ReadonlyMap<string, Coverage>,
+): EventRow[] {
+    return events.map((event) => {
+        const cov = covered.get(event.key);
+        if (!cov) return event;
+        return cov.end === null
+            ? { ...event, processedHash: cov.hash, processedChars: null }
+            : { ...event, processedChars: cov.end };
+    });
+}
+
+/** Build up to `maxWindows` consecutive fixed views of one session revision. */
+export function snapshotSessionWindows(
+    store: Store,
+    session: SessionRow,
+    config: Pick<DreamingConfig, "maxCharsPerSession">,
+    maxWindows = 1,
+): SessionSnapshot[] {
+    const limit = Math.max(1, Math.floor(maxWindows));
+    const projectId = session.projectId ? liveProjectId(store, session.projectId) : null;
+    let workingEvents = listEvents(store, session.harness, session.id);
+    const earlier = earlierItems(store, session);
+    const ownershipRevision = store.getMeta(sessionOwnershipKey(session));
+    const snapshots: SessionSnapshot[] = [];
+
+    for (let index = 0; index < limit; index++) {
+        const selected = selectEvents(workingEvents, config.maxCharsPerSession);
+        if (index > 0 && selected.covered.size === 0) break;
+        if (index === 0) {
+            const shown = new Set(selected.events.map((entry) => entry.event.key));
+            for (const event of earlier.context) {
+                if (shown.has(event.key)) continue;
+                selected.events.push({
+                    event,
+                    role: "context",
+                    ...truncate(event.text, REVIEW_CHARS),
+                });
+            }
+            selected.events.sort((a, b) => a.event.seq - b.event.seq);
+        }
+        const notes = reviewNotes(store, session, projectId, selected.events);
+        snapshots.push({
+            session,
+            projectId,
+            revision: session.revision,
+            ownershipRevision,
+            events: selected.events,
+            covered: selected.covered,
+            complete: selected.complete,
+            notes,
+            earlier: earlier.items,
+            itemPins: pinItemSources(store, [...notes, ...earlier.items]),
+            review: index === 0 ? earlier.review : new Set(),
+            reviewOverflow: index === 0 ? earlier.overflow : false,
+        });
+        if (selected.complete) break;
+        workingEvents = advanceWorkingEvents(workingEvents, selected.covered);
+    }
+
+    return snapshots;
+}
+
 /** Build the fixed view of one session revision. */
 export function snapshotSession(
     store: Store,
     session: SessionRow,
     config: Pick<DreamingConfig, "maxCharsPerSession">,
 ): SessionSnapshot {
-    const projectId = session.projectId ? liveProjectId(store, session.projectId) : null;
-    const events = listEvents(store, session.harness, session.id);
-    const selected = selectEvents(events, config.maxCharsPerSession);
-    const earlier = earlierItems(store, session);
-    const shown = new Set(selected.events.map((entry) => entry.event.key));
-    for (const event of earlier.context) {
-        if (shown.has(event.key)) continue;
-        selected.events.push({ event, role: "context", ...truncate(event.text, REVIEW_CHARS) });
-    }
-    selected.events.sort((a, b) => a.event.seq - b.event.seq);
-    const notes = reviewNotes(store, session, projectId, selected.events);
-    return {
-        session,
-        projectId,
-        revision: session.revision,
-        ownershipRevision: store.getMeta(sessionOwnershipKey(session)),
-        events: selected.events,
-        covered: selected.covered,
-        complete: selected.complete,
-        notes,
-        earlier: earlier.items,
-        itemPins: pinItemSources(store, [...notes, ...earlier.items]),
-        review: earlier.review,
-        reviewOverflow: earlier.overflow,
-    };
+    return snapshotSessionWindows(store, session, config, 1)[0]!;
 }

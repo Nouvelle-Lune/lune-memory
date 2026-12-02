@@ -7,6 +7,7 @@ import { listEvents, liveProjectId, sessionFromRow } from "../store/rows.ts";
 export {
     isPending,
     snapshotSession,
+    snapshotSessionWindows,
     type Coverage,
     type SessionSnapshot,
     type SnapshotEvent,

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { findEligible, markTrivial } from "../../src/dreaming/eligibility.ts";
+import {
+    findEligible,
+    markTrivial,
+    snapshotSessionWindows,
+} from "../../src/dreaming/eligibility.ts";
 import { getSession } from "../../src/store/rows.ts";
 import { createDreamEnv, NOW, type DreamEnv } from "../harness/dreaming.ts";
 
@@ -365,4 +369,73 @@ test("an item whose cited events are all instruction events goes to review", (t)
 
     assert.deepEqual(labels(actual), ["s1"]);
     assert.deepEqual(actual.eligible[0] && [...actual.eligible[0].review], ["i1"]);
+});
+
+test("snapshotSessionWindows builds sequential non-mutating windows and puts review only on window 0", (t) => {
+    const env = createDreamEnv(t, { maxCharsPerSession: 100 });
+    env.addProject("p1", "Project");
+    const longEvent = "a".repeat(120) + "b".repeat(120) + "c".repeat(20);
+    env.addSession({
+        id: "long-split",
+        projectId: "p1",
+        revision: 2,
+        processedRevision: 1,
+        events: [
+            { role: "user", text: longEvent },
+            { role: "assistant", text: "Follow-up answer." },
+        ],
+    });
+    env.store.run("UPDATE sessions SET review_revision = 2 WHERE id = 'long-split'");
+    for (let i = 0; i < 45; i++) {
+        env.addItem({
+            id: `rev-${i}`,
+            kind: "decision",
+            title: `Review ${i}`,
+            body: "Body.",
+            projectId: "p1",
+            sources: [
+                {
+                    kind: "event",
+                    harness: "claude",
+                    sessionId: "long-split",
+                    eventKey: `gone-${i}`,
+                },
+            ],
+        });
+    }
+
+    const session = getSession(env.store, "claude", "long-split")!;
+    const windows = snapshotSessionWindows(env.store, session, { maxCharsPerSession: 100 }, 5);
+
+    assert.equal(windows.length, 4);
+    assert.deepEqual(
+        windows.map((w) => w.complete),
+        [false, false, false, true],
+    );
+    assert.deepEqual(
+        windows.slice(0, 3).map((w) => w.covered.get("long-split-k1")?.end),
+        [100, 200, null],
+    );
+    assert.equal(windows[3]?.covered.get("long-split-k1"), undefined);
+    assert.equal(windows[3]?.covered.get("long-split-k2")?.end, null);
+    // Earlier snapshots' underlying event rows must not be mutated by later windows.
+    assert.equal(windows[0]?.events[0]?.event.processedChars, null);
+    assert.equal(windows[0]?.events[0]?.event.processedHash, null);
+    assert.equal(windows[1]?.events[0]?.event.processedChars, 100);
+    assert.equal(windows[2]?.events[0]?.event.processedChars, 200);
+    // Lead-in context appears on window 3 for event k1 once k1 has completed.
+    assert.deepEqual(
+        windows[3]?.events.map((entry) => [entry.event.key, entry.role]),
+        [
+            ["long-split-k1", "context"],
+            ["long-split-k2", "new"],
+        ],
+    );
+    // Review and reviewOverflow appear only on window 0.
+    assert.equal(windows[0]?.review.size, 40);
+    assert.equal(windows[0]?.reviewOverflow, true);
+    for (const later of windows.slice(1)) {
+        assert.equal(later.review.size, 0);
+        assert.equal(later.reviewOverflow, false);
+    }
 });

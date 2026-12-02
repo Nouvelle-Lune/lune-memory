@@ -43,6 +43,7 @@ describe("config", () => {
             assert.equal(actual.harnesses.claude.root, join("/home/u", ".claude", "projects"));
             assert.equal(actual.harnesses.codex.root, join("/home/u", ".codex", "sessions"));
             assert.equal(actual.harnesses.claude.enabled, false);
+            assert.equal(actual.dreaming.maxWindowsPerSession, 4);
         });
 
         it("follows CLAUDE_CONFIG_DIR and CODEX_HOME", () => {
@@ -85,6 +86,7 @@ describe("config", () => {
                         idleHours: "6",
                         historyDays: 0,
                         maxRetries: 4.7,
+                        maxWindowsPerSession: 99,
                     },
                     harnesses: { claude: { enabled: true, root: "   " }, pi: { enabled: "x" } },
                 },
@@ -102,9 +104,36 @@ describe("config", () => {
             // 0 is a valid history limit and means no limit.
             assert.equal(actual.dreaming.historyDays, 0);
             assert.equal(actual.dreaming.maxRetries, 4);
+            assert.equal(actual.dreaming.maxWindowsPerSession, base.dreaming.maxWindowsPerSession);
             assert.equal(actual.harnesses.claude.enabled, true);
             assert.equal(actual.harnesses.claude.root, base.harnesses.claude.root);
             assert.equal(actual.harnesses.pi.enabled, false);
+        });
+
+        it("clamps and normalizes dreaming.maxWindowsPerSession across bounds 1..16", () => {
+            const base = defaultConfig(dir).dreaming.maxWindowsPerSession;
+            assert.equal(
+                normalizeConfig({ dreaming: { maxWindowsPerSession: 1 } }, dir).dreaming
+                    .maxWindowsPerSession,
+                1,
+            );
+            assert.equal(
+                normalizeConfig({ dreaming: { maxWindowsPerSession: 16 } }, dir).dreaming
+                    .maxWindowsPerSession,
+                16,
+            );
+            assert.equal(
+                normalizeConfig({ dreaming: { maxWindowsPerSession: 6.9 } }, dir).dreaming
+                    .maxWindowsPerSession,
+                6,
+            );
+            for (const invalid of [0, -2, 17, "4", null, Number.NaN]) {
+                assert.equal(
+                    normalizeConfig({ dreaming: { maxWindowsPerSession: invalid } }, dir).dreaming
+                        .maxWindowsPerSession,
+                    base,
+                );
+            }
         });
 
         it("expands ~ in a harness root with the given home", () => {

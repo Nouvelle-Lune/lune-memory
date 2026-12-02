@@ -25,9 +25,11 @@ import {
     commitSynthesis,
     normalizeMarkdownBody,
     previewSynthesisMerges,
+    previewSynthesisRetires,
     SynthesisCommitError,
     synthesisPageItem,
     type SynthesisPageOp,
+    type SynthesisRetireOp,
     type SynthesisRevision,
 } from "./commit.ts";
 import {
@@ -62,6 +64,7 @@ import {
     type PlannerCluster,
     type PlannerDuplicateGroup,
     type PlannerReply,
+    type PlannerSupersededGroup,
 } from "./synthesizer-prompts.ts";
 
 export {
@@ -82,12 +85,14 @@ export {
 export const CATALOG_DIRECT_LIMIT = 1_500;
 export const MAX_DUPLICATE_GROUP_SIZE = 6;
 export const MAX_MERGES_PER_PASS = 20;
+export const MAX_RETIRES_PER_PASS = 20;
 export const CONSOLIDATE_TOKEN_BUDGET = 50_000;
 export const MAX_WIKI_OPS_PER_PASS = 5;
 export const MAX_BACKFILL_WIKI_OPS = 12;
 export const MAX_WIKI_PAGES_PER_PROJECT = 25;
 export const MIN_WIKI_CLUSTER_ITEMS = 5;
 export const MIN_WIKI_CLUSTER_SESSIONS = 2;
+export const MIN_SINGLE_SESSION_WIKI_ITEMS = 8;
 const CATALOG_EXCERPT_CHARS = 80;
 const CATALOG_CLUSTER_LIMIT = 80;
 const MIN_ROW_ASSIGNMENT_ITEMS = 300;
@@ -154,6 +159,7 @@ export interface PlannerInput extends ProjectPromptInput {
 export interface ConsolidateInput {
     projectName: string;
     groups: readonly (readonly SynthesisCatalogItem[])[];
+    supersededGroups?: readonly (readonly SynthesisCatalogItem[])[];
 }
 
 interface WikiEvidence {
@@ -315,16 +321,16 @@ function plannerRequest(input: PlannerInput): { user: string; rows: PlannerRows 
         reminderXml(
             rows
                 ? [
-                      'Return ONE valid JSON object {"summary": "...", "clusters": [...], "duplicateGroups": [...]} (no prose or fences).',
+                      'Return ONE valid JSON object {"summary": "...", "clusters": [...], "duplicateGroups": [...], "supersededGroups": [...]} (no prose or fences).',
                       `Observe BOTH limits: at most ${budget} wiki ops this pass and at most ${slots} wiki page slots remaining.`,
-                      `Every cluster MUST list at least ${MIN_WIKI_CLUSTER_ITEMS} distinct 1-based row numbers from <grounded_items> spanning at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions; list ONLY selected rows (do NOT list unassigned rows).`,
-                      "Use <ungrounded_items> rows in duplicateGroups ONLY, never in clusters.",
+                      `Every cluster MUST list either at least ${MIN_WIKI_CLUSTER_ITEMS} distinct 1-based row numbers from <grounded_items> spanning at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions, OR at least ${MIN_SINGLE_SESSION_WIKI_ITEMS} from 1 session for a dense topic/runbook; list ONLY selected rows (do NOT list unassigned rows).`,
+                      "Use <ungrounded_items> rows in duplicateGroups or supersededGroups ONLY, never in clusters.",
                   ]
                 : [
-                      'Return ONE valid JSON object {"summary": "...", "clusters": [...], "duplicateGroups": [...]} (no prose or fences).',
+                      'Return ONE valid JSON object {"summary": "...", "clusters": [...], "duplicateGroups": [...], "supersededGroups": [...]} (no prose or fences).',
                       `Observe BOTH limits: at most ${budget} wiki ops this pass and at most ${slots} wiki page slots remaining.`,
-                      `Every NEW cluster ("wikiId": null) MUST cite at least ${MIN_WIKI_CLUSTER_ITEMS} grounded item IDs from at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions (either an "(N sessions)" item with N>=2 or items with >=2 different sN tags).`,
-                      "Use <ungrounded_items> IDs in duplicateGroups ONLY, never in clusters.",
+                      `Every NEW cluster ("wikiId": null) MUST cite either at least ${MIN_WIKI_CLUSTER_ITEMS} grounded item IDs from at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions (an "(N sessions)" item with N>=2 or >=2 different sN tags), OR at least ${MIN_SINGLE_SESSION_WIKI_ITEMS} from 1 session for a dense topic/runbook.`,
+                      "Use <ungrounded_items> IDs in duplicateGroups or supersededGroups ONLY, never in clusters.",
                   ],
         ),
     );
@@ -357,28 +363,68 @@ function duplicateGroupBlock(group: readonly SynthesisCatalogItem[], index: numb
     });
 }
 
+function supersededGroupBlock(group: readonly SynthesisCatalogItem[], index: number): string {
+    const itemXmls = group.map(({ item }, i) => {
+        const attrs: Record<string, string | boolean | undefined> = {
+            id: item.id,
+            authority: i === 0 ? true : undefined,
+            candidate: i === 0 ? undefined : "retire",
+            kind: item.kind,
+            branch: item.branch ?? "none",
+            trust: item.trust,
+            status: item.status,
+            updated: item.updatedAt.slice(0, 10),
+        };
+        const content = [dataXml("title", item.title), dataXml("body_text", item.body)].join("\n");
+        return dataXml("item", content, attrs);
+    });
+    return dataXml("superseded_group", itemXmls.join("\n"), { index });
+}
+
 export function renderConsolidateInput(input: ConsolidateInput): string {
-    return [
-        dataXml(
-            "project",
-            [
-                `Name: ${input.projectName}`,
-                `Candidate groups: ${input.groups.length}`,
-                `Max merges this pass: ${MAX_MERGES_PER_PASS}`,
-            ].join("\n"),
-        ),
+    const superseded = input.supersededGroups ?? [];
+    const projectLines = [
+        `Name: ${input.projectName}`,
+        `Candidate groups: ${input.groups.length}`,
+        `Max merges this pass: ${MAX_MERGES_PER_PASS}`,
+    ];
+    if (superseded.length) {
+        projectLines.push(
+            `Superseded candidate groups: ${superseded.length}`,
+            `Max retired items this pass: ${MAX_RETIRES_PER_PASS}`,
+        );
+    }
+    const sections = [
+        dataXml("project", projectLines.join("\n")),
         dataXml(
             "duplicate_groups",
             input.groups.length
                 ? input.groups.map((group, i) => duplicateGroupBlock(group, i)).join("\n")
                 : "None.",
         ),
-        reminderXml([
-            'Return ONE valid JSON object {"summary": "...", "decisions": [...]} with exactly ONE entry per groupIndex (no prose or fences).',
-            'Evaluate differences in "reason" BEFORE choosing "action" ("keep" by default whenever any fact, scope, branch, or condition differs).',
-            `Output at most ${MAX_MERGES_PER_PASS} "merge" decisions; do not echo <body_text> tags into "body".`,
-        ]),
-    ].join("\n\n");
+    ];
+    if (superseded.length) {
+        sections.push(
+            dataXml(
+                "superseded_groups",
+                superseded.map((group, i) => supersededGroupBlock(group, i)).join("\n"),
+            ),
+        );
+    }
+    const reminders = [
+        superseded.length
+            ? 'Return ONE valid JSON object {"summary": "...", "decisions": [...], "retireDecisions": [...]} with exactly ONE entry per groupIndex in each section (no prose or fences).'
+            : 'Return ONE valid JSON object {"summary": "...", "decisions": [...]} with exactly ONE entry per groupIndex (no prose or fences).',
+        'Evaluate differences in "reason" BEFORE choosing "action" ("keep" by default whenever any fact, scope, branch, or condition differs).',
+        `Output at most ${MAX_MERGES_PER_PASS} "merge" decisions; do not echo <body_text> tags into "body".`,
+    ];
+    if (superseded.length) {
+        reminders.push(
+            `In "retireDecisions", retire ONLY clearly invalidated candidate="retire" IDs (never authority="true", never retire higher-trust items with lower-trust authority, at most ${MAX_RETIRES_PER_PASS} items total).`,
+        );
+    }
+    sections.push(reminderXml(reminders));
+    return sections.join("\n\n");
 }
 
 function wikiEvidence(catalog: ReadonlyMap<string, SynthesisCatalogItem>): WikiEvidence[] {
@@ -455,7 +501,7 @@ export function renderWikiWriterInput(input: WikiWriterInput): string {
         reminderXml([
             'Return <meta>{"links": [...], "title": "...", "summary": "..."}</meta> followed by raw <body_markdown>...</body_markdown>.',
             mode === "create"
-                ? `Mode is create: "<meta>.links" MUST include at least ${MIN_WIKI_CLUSTER_ITEMS} supporting L3 item IDs from <cluster_items> spanning at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions.`
+                ? `Mode is create: "<meta>.links" MUST include either at least ${MIN_WIKI_CLUSTER_ITEMS} supporting L3 item IDs from <cluster_items> spanning at least ${MIN_WIKI_CLUSTER_SESSIONS} distinct sessions, OR at least ${MIN_SINGLE_SESSION_WIKI_ITEMS} from 1 session.`
                 : 'Mode is update: "<meta>.links" MUST include at least 1 supporting L3 item ID from <cluster_items>.',
             'Put ONLY L3 item IDs from <cluster_items> in "<meta>.links" (never sibling wiki titles/IDs). Start headings at ## (H2) and copy [[Exact Title]] verbatim.',
         ]),
@@ -591,12 +637,20 @@ function parsePlanner(
     reply: Record<string, unknown>,
     diagnostics: Diagnostics,
     rows: PlannerRows | null,
-): PlannerReply & { clusters: PlannedCluster[] } {
+): PlannerReply & {
+    clusters: PlannedCluster[];
+    supersededGroups: PlannerSupersededGroup[];
+} {
     if (!Array.isArray(reply.clusters) || !Array.isArray(reply.duplicateGroups)) {
         throw new Error("Planner reply must contain clusters and duplicateGroups arrays");
     }
+    if (reply.supersededGroups !== undefined && !Array.isArray(reply.supersededGroups)) {
+        throw new Error("Planner reply supersededGroups must be an array");
+    }
+    const rawSuperseded = Array.isArray(reply.supersededGroups) ? reply.supersededGroups : [];
     const clusters: PlannedCluster[] = [];
     const duplicateGroups: PlannerDuplicateGroup[] = [];
+    const supersededGroups: PlannerSupersededGroup[] = [];
     for (const entry of reply.clusters) {
         const [raw] = asRecords([entry]);
         if (!raw) continue;
@@ -633,7 +687,16 @@ function parsePlanner(
         }
         duplicateGroups.push({ itemIds, reason: cleanBody(raw.reason, SUMMARY_CHARS) });
     }
-    const invalid = [reply.clusters, reply.duplicateGroups].reduce(
+    for (const raw of asRecords(rawSuperseded)) {
+        const itemIds = rows ? duplicatePlannerRowIds(raw.rows, rows) : ids(raw.itemIds);
+        if (!itemIds || itemIds.length < 2) {
+            const expected = rows ? "valid catalog row numbers" : "item IDs";
+            rejected(diagnostics, `superseded group: expected at least two distinct ${expected}`);
+            continue;
+        }
+        supersededGroups.push({ itemIds, reason: cleanBody(raw.reason, SUMMARY_CHARS) });
+    }
+    const invalid = [reply.clusters, reply.duplicateGroups, rawSuperseded].reduce(
         (count, entries) => count + entries.length - asRecords(entries).length,
         0,
     );
@@ -645,21 +708,29 @@ function parsePlanner(
         summary: cleanBody(reply.summary, SUMMARY_CHARS),
         clusters,
         duplicateGroups,
+        supersededGroups,
     };
 }
 
-function duplicateGroups(
-    proposals: readonly PlannerDuplicateGroup[],
+function consolidateGroups(
+    duplicateProposals: readonly PlannerDuplicateGroup[],
+    supersededProposals: readonly PlannerSupersededGroup[],
     catalog: ReadonlyMap<string, SynthesisCatalogItem>,
     projectName: string,
     diagnostics: Diagnostics,
-): SynthesisCatalogItem[][] {
+): {
+    groups: SynthesisCatalogItem[][];
+    superseded: SynthesisCatalogItem[][];
+} {
     let budget =
         CONSOLIDATE_TOKEN_BUDGET * BYTES_PER_TOKEN_ESTIMATE -
-        Buffer.byteLength(CONSOLIDATE_SYSTEM + renderConsolidateInput({ projectName, groups: [] }));
-    const used = new Set<string>();
+        Buffer.byteLength(
+            CONSOLIDATE_SYSTEM +
+                renderConsolidateInput({ projectName, groups: [], supersededGroups: [] }),
+        );
+    const usedDuplicates = new Set<string>();
     const groups: SynthesisCatalogItem[][] = [];
-    for (const { itemIds } of proposals) {
+    for (const { itemIds } of duplicateProposals) {
         const entries = itemIds.map((id) => catalog.get(id));
         const first = entries[0]?.item;
         if (
@@ -669,7 +740,7 @@ function duplicateGroups(
                     !entry ||
                     entry.item.kind !== first.kind ||
                     entry.item.branch !== first.branch ||
-                    used.has(entry.item.id),
+                    usedDuplicates.has(entry.item.id),
             )
         ) {
             rejected(
@@ -707,21 +778,104 @@ function duplicateGroups(
         }
         budget -= size;
         groups.push(group);
-        for (const { item } of group) used.add(item.id);
+        for (const { item } of group) usedDuplicates.add(item.id);
     }
-    return groups;
+
+    const authorities = new Set<string>();
+    const retireTargets = new Set<string>();
+    const superseded: SynthesisCatalogItem[][] = [];
+    for (const { itemIds } of supersededProposals) {
+        const authority = catalog.get(itemIds[0]!);
+        if (
+            !authority ||
+            usedDuplicates.has(authority.item.id) ||
+            retireTargets.has(authority.item.id)
+        ) {
+            rejected(
+                diagnostics,
+                `superseded group ${itemIds.join(", ")}: authority ID must be an active catalog item disjoint from merges and retire targets`,
+            );
+            continue;
+        }
+        const candidates: SynthesisCatalogItem[] = [];
+        for (const id of itemIds.slice(1)) {
+            const entry = catalog.get(id);
+            if (
+                !entry ||
+                usedDuplicates.has(id) ||
+                retireTargets.has(id) ||
+                authorities.has(id) ||
+                id === authority.item.id
+            ) {
+                rejected(
+                    diagnostics,
+                    `superseded candidate ${id}: must be an active catalog item disjoint from merges, authorities, and other retire targets`,
+                );
+                continue;
+            }
+            if (TRUST_RANK[authority.item.trust] < TRUST_RANK[entry.item.trust]) {
+                rejected(
+                    diagnostics,
+                    `superseded candidate ${id}: authority ${authority.item.id} (${authority.item.trust}) cannot retire higher-trust item (${entry.item.trust})`,
+                );
+                continue;
+            }
+            if (
+                authority.item.branch !== null &&
+                entry.item.branch !== null &&
+                authority.item.branch !== entry.item.branch
+            ) {
+                rejected(
+                    diagnostics,
+                    `superseded candidate ${id}: authority and candidate are on different branches`,
+                );
+                continue;
+            }
+            candidates.push(entry);
+        }
+        if (!candidates.length) continue;
+        const group = [authority, ...candidates].slice(0, MAX_DUPLICATE_GROUP_SIZE);
+        if (group.length < candidates.length + 1) {
+            diagnostics.warnings.push(
+                `Superseded group ${authority.item.id} limited to ${MAX_DUPLICATE_GROUP_SIZE} items`,
+            );
+        }
+        const size = Buffer.byteLength(supersededGroupBlock(group, superseded.length)) + 2;
+        if (size > budget) {
+            diagnostics.warnings.push(
+                `Superseded group ${authority.item.id} kept within the Consolidate token budget`,
+            );
+            continue;
+        }
+        budget -= size;
+        superseded.push(group);
+        authorities.add(authority.item.id);
+        for (const { item } of group.slice(1)) retireTargets.add(item.id);
+    }
+    return { groups, superseded };
 }
 
-function mergeOps(
+function consolidateOps(
     reply: Record<string, unknown>,
     groups: readonly (readonly SynthesisCatalogItem[])[],
+    superseded: readonly (readonly SynthesisCatalogItem[])[],
     diagnostics: Diagnostics,
-): MergeOp[] {
-    if (!Array.isArray(reply.decisions))
+): { merges: MergeOp[]; retires: SynthesisRetireOp[] } {
+    if (groups.length > 0 && !Array.isArray(reply.decisions)) {
         throw new Error("Consolidate reply must contain a decisions array");
+    }
+    if (reply.decisions !== undefined && !Array.isArray(reply.decisions)) {
+        throw new Error("Consolidate reply decisions must be an array");
+    }
+    if (superseded.length > 0 && !Array.isArray(reply.retireDecisions)) {
+        throw new Error("Consolidate reply must contain a retireDecisions array");
+    }
+    if (reply.retireDecisions !== undefined && !Array.isArray(reply.retireDecisions)) {
+        throw new Error("Consolidate reply retireDecisions must be an array");
+    }
     const seen = new Set<number>();
-    const ops: MergeOp[] = [];
-    for (const decision of asRecords(reply.decisions)) {
+    const merges: MergeOp[] = [];
+    for (const decision of asRecords(Array.isArray(reply.decisions) ? reply.decisions : [])) {
         const index = decision.groupIndex;
         if (
             typeof index !== "number" ||
@@ -739,14 +893,19 @@ function mergeOps(
         if (decision.action === "keep") continue;
         const title = cleanTitle(decision.title);
         const body = replyBody(decision.body);
-        if (decision.action !== "merge" || !title || !body || ops.length >= MAX_MERGES_PER_PASS) {
+        if (
+            decision.action !== "merge" ||
+            !title ||
+            !body ||
+            merges.length >= MAX_MERGES_PER_PASS
+        ) {
             rejected(
                 diagnostics,
                 `merge for group ${index}: invalid decision or merge limit reached`,
             );
             continue;
         }
-        ops.push({
+        merges.push({
             op: "merge",
             ids: groups[index]!.map(({ item }) => item.id),
             title,
@@ -756,7 +915,60 @@ function mergeOps(
             links: [],
         });
     }
-    return ops;
+
+    const seenRetire = new Set<number>();
+    const retiredIds = new Set<string>();
+    const retires: SynthesisRetireOp[] = [];
+    for (const decision of asRecords(
+        Array.isArray(reply.retireDecisions) ? reply.retireDecisions : [],
+    )) {
+        const index = decision.groupIndex;
+        if (
+            typeof index !== "number" ||
+            !Number.isInteger(index) ||
+            !superseded[index] ||
+            seenRetire.has(index)
+        ) {
+            rejected(
+                diagnostics,
+                `Consolidate retire decision: invalid or repeated group index ${String(index)}`,
+            );
+            continue;
+        }
+        seenRetire.add(index);
+        if (decision.action === "keep") continue;
+        const group = superseded[index]!;
+        const authority = group[0]!;
+        const allowed = new Set(group.slice(1).map(({ item }) => item.id));
+        const requested = ids(decision.retireIds);
+        if (decision.action !== "retire" || !requested || !requested.length) {
+            rejected(
+                diagnostics,
+                `retire for group ${index}: expected action "retire" with non-empty retireIds`,
+            );
+            continue;
+        }
+        const reason = cleanBody(decision.reason, SUMMARY_CHARS);
+        for (const id of requested) {
+            if (!allowed.has(id) || retiredIds.has(id)) {
+                rejected(
+                    diagnostics,
+                    `retire ${id} in group ${index}: must be a candidate item of that group`,
+                );
+                continue;
+            }
+            if (retires.length >= MAX_RETIRES_PER_PASS) {
+                rejected(
+                    diagnostics,
+                    `retire ${id} in group ${index}: retire limit of ${MAX_RETIRES_PER_PASS} reached`,
+                );
+                continue;
+            }
+            retiredIds.add(id);
+            retires.push({ id, supersededBy: authority.item.id, reason });
+        }
+    }
+    return { merges, retires };
 }
 
 interface WikiWork {
@@ -784,15 +996,20 @@ function wikiMinimumReason(existing: boolean, items: number, sessions: number): 
         return items < MIN_L2_COVERED_ITEMS
             ? `an update needs ${quantity(MIN_L2_COVERED_ITEMS, "item")}`
             : null;
-    if (items < MIN_WIKI_CLUSTER_ITEMS || sessions < MIN_WIKI_CLUSTER_SESSIONS)
-        return `a new page needs ${quantity(MIN_WIKI_CLUSTER_ITEMS, "item")} from ${quantity(MIN_WIKI_CLUSTER_SESSIONS, "session")}`;
-    return null;
+    if (
+        (items >= MIN_WIKI_CLUSTER_ITEMS && sessions >= MIN_WIKI_CLUSTER_SESSIONS) ||
+        (sessions >= 1 && items >= MIN_SINGLE_SESSION_WIKI_ITEMS)
+    ) {
+        return null;
+    }
+    return `a new page needs ${quantity(MIN_WIKI_CLUSTER_ITEMS, "item")} from ${quantity(MIN_WIKI_CLUSTER_SESSIONS, "session")} (or ${quantity(MIN_SINGLE_SESSION_WIKI_ITEMS, "item")} from 1 session)`;
 }
 
 function wikiWork(
     clusters: readonly PlannedCluster[],
     catalog: ReadonlyMap<string, SynthesisCatalogItem>,
     remap: ReadonlyMap<string, string>,
+    retiredIds: ReadonlySet<string>,
     wikis: ReadonlyMap<string, Item>,
     wikiPageCount: number,
     trigger: SynthesisTrigger,
@@ -818,7 +1035,9 @@ function wikiWork(
             rejected(diagnostics, `wiki cluster ${cluster.title}: repeated wiki ID ${existing.id}`);
             continue;
         }
-        const linked = new Set(cluster.itemIds.map((id) => remap.get(id) ?? id));
+        const linked = new Set(
+            cluster.itemIds.filter((id) => !retiredIds.has(id)).map((id) => remap.get(id) ?? id),
+        );
         const entries = new Map<string, SynthesisCatalogItem>();
         const unknown = [...cluster.malformedIds];
         const ungrounded: string[] = [];
@@ -1307,19 +1526,33 @@ export async function synthesizeProject(
         result.summary = plan.summary;
         progress("planner", 1, 1);
         const catalog = new Map(durable.map((entry) => [entry.item.id, entry]));
-        const groups = duplicateGroups(plan.duplicateGroups, catalog, project.name, diagnostics);
+        const { groups, superseded } = consolidateGroups(
+            plan.duplicateGroups,
+            plan.supersededGroups,
+            catalog,
+            project.name,
+            diagnostics,
+        );
         let merges: MergeOp[] = [];
-        if (groups.length) {
+        let retires: SynthesisRetireOp[] = [];
+        if (groups.length || superseded.length) {
             progress("consolidate", 0, 1);
-            merges = await askAndParse(
+            const consolidated = await askAndParse(
                 CONSOLIDATE_SYSTEM,
-                renderConsolidateInput({ projectName: project.name, groups }),
+                renderConsolidateInput({
+                    projectName: project.name,
+                    groups,
+                    supersededGroups: superseded,
+                }),
                 (text, attemptDiagnostics) =>
-                    mergeOps(parseJsonReply(text), groups, attemptDiagnostics),
+                    consolidateOps(parseJsonReply(text), groups, superseded, attemptDiagnostics),
             );
+            merges = consolidated.merges;
+            retires = consolidated.retires;
             progress("consolidate", 1, 1);
         }
         const survivors = previewSynthesisMerges(store, revision, merges);
+        const validRetires = previewSynthesisRetires(store, revision, retires);
         const remap = new Map<string, string>();
         const linkItems = new Map(shown.map((item) => [item.id, item]));
         const aliases = new Map<string, string>();
@@ -1345,10 +1578,23 @@ export async function synthesizeProject(
             linkItems.set(id, survivor);
             catalog.set(id, catalogItem(store, survivor));
         }
+        const acceptedRetires: SynthesisRetireOp[] = [];
+        const retiredIds = new Set<string>();
+        for (const op of retires) {
+            if (!validRetires.has(op.id) || !catalog.has(op.id) || !catalog.has(op.supersededBy)) {
+                rejected(diagnostics, `retire ${op.id}: did not pass preview validation`);
+                continue;
+            }
+            acceptedRetires.push(op);
+            retiredIds.add(op.id);
+            catalog.delete(op.id);
+            linkItems.delete(op.id);
+        }
         const work = wikiWork(
             plan.clusters,
             catalog,
             remap,
+            retiredIds,
             wikis,
             allWikis.length,
             trigger,
@@ -1505,6 +1751,7 @@ export async function synthesizeProject(
             ...revision,
             trigger,
             merges: acceptedMerges,
+            retires: acceptedRetires,
             wikis: drafts.map(({ op }) => op),
             index: indexOp,
             instructions: facts.instructions,
@@ -1519,6 +1766,7 @@ export async function synthesizeProject(
             limits: {
                 minWikiItems: MIN_WIKI_CLUSTER_ITEMS,
                 minWikiSessions: MIN_WIKI_CLUSTER_SESSIONS,
+                minSingleSessionWikiItems: MIN_SINGLE_SESSION_WIKI_ITEMS,
                 maxWikiPages: MAX_WIKI_PAGES_PER_PROJECT,
             },
         });

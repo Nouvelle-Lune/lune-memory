@@ -132,9 +132,10 @@ Allowed "trust" values (exact string):
 2. What to KEEP vs OMIT:
    - Keep a durable item when its evidence would change a later independent decision or avoid a repeat mistake.
    - The transcript already preserves what happened: leave run results, scratch artifacts, and descriptions recoverable from current code there unless they establish a continuing constraint or explain a choice.
-   - Keep a reusable workflow or working solution established by the evidence, including one found after several attempts. Record the steps that worked, their conditions, and the reason when known.
+   - Omit one-off experiment/evaluation notes, temporary scratchpad or subagent orchestration details, and single-run observations backed only by "inference" unless they establish a continuing constraint or repeatable technical pitfall.
+   - Keep a reusable multi-step procedure (such as a release, migration, or branch sync) as one cohesive "lesson" preserving its prerequisites, key ordered steps, explicit prohibitions (e.g. do not create GitHub Releases), required message/tag templates, and reasons when known — do NOT leave standing constraints only in "working_state" or reduce a workflow to isolated error snippets.
    - Include failed attempts only when they reveal a pitfall a later session can avoid.
-   - Keep an outcome unconfirmed until the visible evidence establishes it.
+   - Keep an outcome unconfirmed until the visible evidence establishes it, and verify exact counts (e.g. total packages vs subset consumers) and causal timing against the cited events.
    - A session can yield no durable items: returning "candidates": [] is valid and preferred when nothing durable is supported.
 3. Project instructions:
    - Omit any candidate already stated in <project_instructions>.
@@ -147,8 +148,9 @@ Allowed "trust" values (exact string):
    - When adopted from a proposal, read the proposal and the user's response together, cite both labels, and preserve agreed action, timing, scope, and conditions. Include a prerequisite only when cited events require it.
    - If steering leaves an independently supported lasting decision or rationale, record that consequence with its scope.
    - Set "general": true ONLY for kind="preference" when the user states or adopts it across all projects; otherwise false.
-5. Earlier items and other project titles:
+5. Earlier items, supersession, and other project titles:
    - If new evidence changes an item in <earlier_items>, put its exact item ID in "updates"; otherwise null.
+   - If new evidence reverses, cancels, or replaces an earlier rule, threshold, cap, or procedure in <earlier_items> or <other_project_titles>, state explicitly what it supersedes in "body" so the Organizer can retire obsolete items across kinds.
    - If new evidence changes a conclusion matching only <other_project_titles>, emit a candidate with "updates": null so the Organizer can reconcile it.
 </rules>
 

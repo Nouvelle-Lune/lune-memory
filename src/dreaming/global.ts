@@ -1039,7 +1039,7 @@ function commitGlobal(
     store: Store,
     input: GlobalCommitInput,
 ): { runId: number; counts: GlobalCounts; warnings: string[] } {
-    const sessions = input.results.map((result) => sessionLabel(result.snapshot));
+    const sessions = [...new Set(input.results.map((result) => sessionLabel(result.snapshot)))];
     return store.tx(() => {
         for (const result of input.results) assertSnapshotOwnership(store, result.snapshot);
         const retrySince = lastGlobalRun(store);
@@ -1073,7 +1073,9 @@ function commitGlobal(
             const reviewed = reviewEarlier(store, result, runId, input.now);
             commit.counts.retired += reviewed.retired;
             commit.warnings.push(...reviewed.warnings);
-            if (reviewed.pending) commit.pendingReview.add(sessionLabel(result.snapshot));
+            if (reviewed.pending || result.snapshot.reviewOverflow) {
+                commit.pendingReview.add(sessionLabel(result.snapshot));
+            }
         }
         for (const op of input.ops) commit.apply(op);
         for (const result of input.results) {

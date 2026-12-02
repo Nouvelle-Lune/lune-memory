@@ -51,7 +51,7 @@ export {
 } from "../memory/organizer-window.ts";
 
 const ITEM_CHARS = 300;
-const EVENT_CHARS = 400;
+const EVENT_CHARS = 1000;
 
 /** Canonical L3 item kinds that the Organizer can create. Agent notes keep `note`. */
 const CREATE_KINDS: Record<string, ItemKind> = {
@@ -182,12 +182,13 @@ Never confuse these three reference arrays:
    - Use "user" for what the user states or clearly accepts outside untrusted blocks, "tool" for what tool output demonstrates, and "inference" for assistant claims or conclusions.
    - The backend clamps unsupported trust and rejects any "preference" whose evidence contains no trusted user statement or user answer.
 3. Verify candidates against cited events:
-   - Check each candidate's kind, title, body, action, timing, scope, and conditions against its cited events, reading a proposal with the user's response to it.
+   - Check each candidate's kind, title, body, action, timing, scope, counts (total vs subset), and conditions against its cited events, reading a proposal with the user's response to it.
    - Revise the candidate to fit the evidence or omit it. Keep any independently useful consequence.
-   - Keep verified steps and conditions from a successful workflow or fix when they guide future work, including its reason or a pitfall when supported by cited evidence. Leave completed run details and implementation inventories in the transcript; put actionable temporary context in the branch working state.
+   - Keep verified multi-step workflows (prerequisites, key steps, explicit prohibitions, required message/tag templates, and supported pitfalls) in a cohesive durable "lesson" rather than leaving standing constraints only in "working_state" or isolated error fragments. Leave completed run details, implementation inventories, and low-value one-off experiment/orchestration observations backed only by "inference" in the transcript; put actionable temporary context in the branch working state.
    - For "preference" candidates, read the cited user message first: keep ONLY if the user's own words explicitly establish a standing rule for future sessions. If the Analyzer extrapolated a general rule from turn-level steering or a current-task interruption, omit the preference (or move actionable handoff context to "working_state").
-4. Deduplication and conflicts:
+4. Deduplication, supersession, and conflicts:
    - Use a candidate's "updates" ID when changing that item; update or merge equivalent existing items instead of creating duplicates.
+   - Supersession check (cross-kind): Whenever a new or updated "decision" or "preference" reverses, drops, or replaces an earlier rule, threshold, cap, or procedure, scan <current_items> across ALL kinds ("decision", "lesson", "open_item", "fact", "preference") and emit "retire" (or "update") for any existing item whose premise or check is now obsolete. Do NOT leave an overturned gate or cap active alongside the decision that cancelled it.
    - When results conflict and evidence does not show which one is right, keep both views and say that the item is not verified; do not pick a side.
 5. Working state and branch lifecycle:
    - Use event order and verified outcomes to establish current state. An event pending analysis may describe work from before an outcome already recorded; keep the later verified outcome until the evidence shows a correction or subsequent change.
@@ -320,11 +321,22 @@ function renderInput(
     const sessionLines: string[] = [];
     if (hasUntrusted) sessionLines.push(untrustedNotice(nonce));
     const backendHandled: string[] = [];
+    const sessionTotals = new Map<string, number>();
+    for (const result of input.results) {
+        const key = `${result.snapshot.session.harness}:${result.snapshot.session.id}`;
+        sessionTotals.set(key, (sessionTotals.get(key) ?? 0) + 1);
+    }
+    const sessionSeen = new Map<string, number>();
     input.results.forEach((result, index) => {
         const s = `s${index + 1}`;
         const session = result.snapshot.session;
+        const sessionKey = `${session.harness}:${session.id}`;
+        const totalWindows = sessionTotals.get(sessionKey) ?? 1;
+        const windowIndex = (sessionSeen.get(sessionKey) ?? 0) + 1;
+        sessionSeen.set(sessionKey, windowIndex);
+        const windowSuffix = totalWindows > 1 ? `, window ${windowIndex}/${totalWindows}` : "";
         const block: string[] = [
-            `## ${s}: ${session.harness} session ${session.id}, branch ${session.branch ?? "unknown"}`,
+            `## ${s}: ${session.harness} session ${session.id}, branch ${session.branch ?? "unknown"}${windowSuffix}`,
         ];
         if (result.summary) block.push(`Summary: ${result.summary}`);
         if (!result.snapshot.complete)
@@ -389,6 +401,7 @@ function renderInput(
             'Return ONE valid JSON object {"summary": "...", "ops": [...]} (use [] when nothing changes; no prose or fences).',
             'Never touch L2 "index" or "wiki" items, global preferences, or provisional notes.',
             'Put session refs ("sN.eM"/"sN.cK") in "evidence", moved project item IDs in "from", and related/exception IDs in "links".',
+            "When a new decision/preference overturns an earlier rule, gate, or cap, retire obsolete items across ALL kinds in <current_items>.",
             'Verify every "preference" against cited user words; omit turn-level steering and anything already covered by <project_instructions>.',
         ]),
     );

@@ -199,7 +199,7 @@ describe("synthesizeProject: semantic validation after unlimited bodies", () => 
         assert.equal(rejected.length, 1);
         assert.match(
             rejected[0]!,
-            /^Rejected wiki Decisions: covers 4 items from 4 sessions; a new page needs 5 items from 2 sessions$/u,
+            /^Rejected wiki Decisions: covers 4 items from 4 sessions; a new page needs 5 items from 2 sessions \(or 8 items from 1 session\)$/u,
         );
         assert.deepEqual(env.store.all("SELECT id FROM items WHERE kind = 'wiki'"), []);
     });

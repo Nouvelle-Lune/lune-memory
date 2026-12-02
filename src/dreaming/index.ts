@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
-import type { MemoryConfig } from "../core/config.ts";
+import type { DreamingConfig, MemoryConfig } from "../core/config.ts";
 import type { MemoryPaths } from "../core/paths.ts";
 import type { Project } from "../core/types.ts";
 import { errorMessage, mapLimit, newId, nowIso, takePidLock } from "../core/util.ts";
@@ -28,7 +28,12 @@ import {
     type CommitCounts,
     type InstructionReview,
 } from "./commit.ts";
-import { findEligible, markTrivial, type SessionSnapshot } from "./eligibility.ts";
+import {
+    findEligible,
+    markTrivial,
+    snapshotSessionWindows,
+    type SessionSnapshot,
+} from "./eligibility.ts";
 import { addPins, pinItemSources, type EventPins } from "./evidence.ts";
 import { globalWork, runGlobalPass, workOptions, type GlobalPassResult } from "./global.ts";
 import { checkInstructionFiles } from "./instruction-check.ts";
@@ -389,12 +394,13 @@ async function runLocked(
     };
     if (needModel) ensureModel();
 
+    const snapshots = expandSnapshots(store, found.eligible, config.dreaming);
     const itemProjects = new Set([
         ...work.keys(),
-        ...found.eligible.flatMap((snapshot) => (snapshot.projectId ? [snapshot.projectId] : [])),
+        ...snapshots.flatMap((snapshot) => (snapshot.projectId ? [snapshot.projectId] : [])),
     ]);
     const itemPins = new Map<string, string | null>();
-    for (const snapshot of found.eligible) addPins(itemPins, snapshot.itemPins);
+    for (const snapshot of snapshots) addPins(itemPins, snapshot.itemPins);
     addPins(
         itemPins,
         pinItemSources(store, [
@@ -406,15 +412,18 @@ async function runLocked(
                     status: SHOWN_STATUSES,
                 }),
             ),
-            ...found.eligible.flatMap((snapshot) => [...snapshot.notes, ...snapshot.earlier]),
+            ...snapshots.flatMap((snapshot) => [...snapshot.notes, ...snapshot.earlier]),
         ]),
     );
 
     // Without a model, only closed branches with nothing left on them can close.
     const results: AnalyzerResult[] = [];
-    if (model && found.eligible.length) {
+    if (model && snapshots.length) {
         const inputs: AnalyzerInput[] = [];
-        for (const snapshot of found.eligible) {
+        const failedInstructions = new Set<string>();
+        for (const snapshot of snapshots) {
+            const label = sessionLabel(snapshot);
+            if (failedInstructions.has(label)) continue;
             const files = snapshot.projectId
                 ? projectInstructions(store, instructions, snapshot.projectId)
                 : [];
@@ -423,7 +432,7 @@ async function runLocked(
                 continue;
             }
             // Without the instruction text, the Analyzer could record what the files say.
-            const label = sessionLabel(snapshot);
+            failedInstructions.add(label);
             summary.failedSessions.push(label);
             emit("session_analyzed", { session: label, ok: false });
             recordFailure(store, {
@@ -451,47 +460,71 @@ async function runLocked(
     }
     const modelRef = model?.ref ?? null;
     const globalResults: AnalyzerResult[] = [];
+    const resultsBySession = new Map<string, AnalyzerResult[]>();
     for (const result of results) {
         addUsage(summary.usage, result.usage);
         const label = sessionLabel(result.snapshot);
-        emit("session_analyzed", { session: label, ok: !result.error });
-        if (result.error) {
+        const list = resultsBySession.get(label) ?? [];
+        list.push(result);
+        resultsBySession.set(label, list);
+    }
+    for (const [label, sessionResults] of resultsBySession) {
+        const kept: AnalyzerResult[] = [];
+        let firstFailure: AnalyzerResult | null = null;
+        for (const result of sessionResults) {
+            if (result.error) {
+                firstFailure = result;
+                break;
+            }
+            kept.push(result);
+        }
+        emit("session_analyzed", { session: label, ok: kept.length > 0 });
+        if (kept.length === 0 && firstFailure) {
+            const sessionUsage = emptyUsage();
+            for (const result of sessionResults) addUsage(sessionUsage, result.usage);
             summary.failedSessions.push(label);
             recordFailure(store, {
                 pass,
-                kind: result.snapshot.projectId ? "project" : "global",
-                projectId: result.snapshot.projectId,
+                kind: firstFailure.snapshot.projectId ? "project" : "global",
+                projectId: firstFailure.snapshot.projectId,
                 trigger,
                 model: modelRef,
-                snapshots: [result.snapshot],
-                error: `Analyzer: ${result.error}`,
-                usage: result.usage,
-                warnings: result.warnings,
+                snapshots: [firstFailure.snapshot],
+                error: `Analyzer: ${firstFailure.error}`,
+                usage: sessionUsage,
+                warnings: firstFailure.warnings,
             });
             continue;
         }
-        if (result.snapshot.projectId) {
-            projectWork(result.snapshot.projectId).results.push(result);
-            const notes = result.snapshot.notes.filter((note) => note.scope === "global");
-            if (notes.length) {
-                globalResults.push({
-                    ...result,
-                    snapshot: {
-                        ...result.snapshot,
-                        notes,
-                        review: new Set(),
-                        reviewOverflow: false,
-                    },
-                    candidates: result.candidates.filter(
-                        (candidate) => candidate.kind === "preference" && candidate.general,
-                    ),
-                    unsupported: [],
-                    noteReviews: result.noteReviews.filter((review) =>
-                        notes.some((note) => note.id === review.noteId),
-                    ),
-                });
-            }
-        } else globalResults.push(result);
+        if (firstFailure) {
+            summary.warnings.push(
+                `Session ${label} window ${kept.length + 1} failed: ${firstFailure.error}; committing earlier windows`,
+            );
+        }
+        for (const result of kept) {
+            if (result.snapshot.projectId) {
+                projectWork(result.snapshot.projectId).results.push(result);
+                const notes = result.snapshot.notes.filter((note) => note.scope === "global");
+                if (notes.length) {
+                    globalResults.push({
+                        ...result,
+                        snapshot: {
+                            ...result.snapshot,
+                            notes,
+                            review: new Set(),
+                            reviewOverflow: false,
+                        },
+                        candidates: result.candidates.filter(
+                            (candidate) => candidate.kind === "preference" && candidate.general,
+                        ),
+                        unsupported: [],
+                        noteReviews: result.noteReviews.filter((review) =>
+                            notes.some((note) => note.id === review.noteId),
+                        ),
+                    });
+                }
+            } else globalResults.push(result);
+        }
     }
 
     const projects = [...work.values()].filter((entry) => model || !needsModel(entry));
@@ -640,6 +673,43 @@ async function runLocked(
     }
 }
 
+/**
+ * Batch up to `maxWindowsPerSession` consecutive windows for long incomplete sessions using unused
+ * pass slots (`maxSessionsPerPass`), allocating extra slots round-robin so no session is starved.
+ */
+function expandSnapshots(
+    store: Store,
+    initial: SessionSnapshot[],
+    config: Pick<
+        DreamingConfig,
+        "maxCharsPerSession" | "maxSessionsPerPass" | "maxWindowsPerSession"
+    >,
+): SessionSnapshot[] {
+    const maxPerSession = Math.max(1, config.maxWindowsPerSession);
+    let slotsLeft = Math.max(0, config.maxSessionsPerPass - initial.length);
+    if (maxPerSession <= 1 || slotsLeft === 0 || !initial.some((snapshot) => !snapshot.complete)) {
+        return initial;
+    }
+    const chains = initial.map((snapshot) =>
+        snapshot.complete
+            ? [snapshot]
+            : snapshotSessionWindows(store, snapshot.session, config, maxPerSession),
+    );
+    const counts = chains.map(() => 1);
+    let progressed = true;
+    while (slotsLeft > 0 && progressed) {
+        progressed = false;
+        for (let i = 0; i < chains.length && slotsLeft > 0; i++) {
+            if (counts[i]! < chains[i]!.length) {
+                counts[i]!++;
+                slotsLeft--;
+                progressed = true;
+            }
+        }
+    }
+    return chains.flatMap((chain, i) => chain.slice(0, counts[i]!));
+}
+
 /** Share the model limit across projects whose wiki writers also run in parallel. */
 function limitSynthesisCalls(model: DreamingModel, limit: number): DreamingModel {
     let free = limit;
@@ -742,7 +812,7 @@ async function runProject(
     work: ProjectWork,
     context: ProjectContext,
 ): Promise<ProjectOutcome> {
-    const sessions = work.results.map((result) => sessionLabel(result.snapshot));
+    const sessions = [...new Set(work.results.map((result) => sessionLabel(result.snapshot)))];
     // The run row records the analyzer, Organizer and instruction check usage of its sessions.
     const usage = emptyUsage();
     const modelUsage = emptyUsage();
