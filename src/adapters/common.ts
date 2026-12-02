@@ -30,7 +30,7 @@ const MEMORY_TOOL_NAMES = new Set([
 ]);
 
 /** Last segment of a tool name. MCP clients add a prefix such as `mcp__lune-memory__`. */
-function lastNameSegment(name: string): string {
+export function lastNameSegment(name: string): string {
     const segments = name.split(/__|[.:/]/u);
     return segments[segments.length - 1] ?? name;
 }

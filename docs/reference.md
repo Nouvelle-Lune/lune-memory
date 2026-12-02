@@ -479,8 +479,15 @@ and `null` for records predating this field. Later imports preserve that history
 The import goes on during a pass. A pass commits an event as processed only when its hash is the
 hash that the model saw, so an event that changed during the pass stays unprocessed for the next
 pass. An import that removes or moves events during a pass also stops the pass from marking the
-next event processed. An event that is longer than the session budget is analyzed in parts over
-several passes.
+next event processed.
+
+Pi, Claude Code, Codex, and Antigravity each apply a deterministic projection to new Analyzer
+events. Large tool output keeps its beginning, diagnostic lines, and end. Large file reads and
+edit payloads keep bounded excerpts, and a compaction summary is shortened when earlier session
+events are available. The projection strips terminal noise, shortens routine tool confirmations,
+and folds repeated untrusted output within the same window. L4 transcripts retain the full text.
+User messages, assistant messages, structured user answers, and compaction summaries without earlier
+evidence retain their full text across as many windows as needed.
 
 ### Evidence
 

@@ -1,4 +1,4 @@
-import type { EventRole, Harness } from "../core/types.ts";
+import type { EventRole, EventRow, Harness } from "../core/types.ts";
 
 /** One event of unified Session Evidence. */
 export interface EvidenceEvent {
@@ -84,6 +84,24 @@ export interface ParseContext {
     memoryPath?: MemoryPathTest;
 }
 
+export interface ProjectedEventView {
+    /** Analyzer snapshot text. L4 keeps the full event. */
+    text: string;
+    /** True when the projection changes the stored text. */
+    truncated: boolean;
+    /** True when this view covers the event in one window, without a raw-text cursor. */
+    complete: boolean;
+}
+
+export interface EventProjectionContext {
+    /** All events for this session, in sequence order. */
+    allEvents: readonly EventRow[];
+    /** Index of the projected event in allEvents. */
+    index: number;
+    /** Per-event character cap, bounded by the window budget for its first event. */
+    perEventLimit: number;
+}
+
 export interface HarnessAdapter {
     harness: Harness;
     /** List candidate session files below `root`. Read-only. */
@@ -94,6 +112,7 @@ export interface HarnessAdapter {
      * critical record has an unknown format.
      */
     parse(path: string, text: string, context?: ParseContext): SessionEvidence | null;
+    projectEvent(event: EventRow, context: EventProjectionContext): ProjectedEventView;
     /**
      * Real paths of the instruction files that the harness loads when a session starts in `cwd`:
      * its global files, the files of `cwd` and its parent folders, and the files that these

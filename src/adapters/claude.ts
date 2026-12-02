@@ -22,6 +22,7 @@ import {
     rejectUnknownTextBlock,
     str,
 } from "./common.ts";
+import { projectClaudeEvent } from "./claude/projection.ts";
 import {
     AdapterFormatError,
     type EvidenceEvent,
@@ -882,6 +883,7 @@ function parentEntry(
 
 export const claudeAdapter: HarnessAdapter = {
     harness: "claude",
+    projectEvent: projectClaudeEvent,
     discover(root: string) {
         // Only `<root>/<project>/<session>.jsonl`. Deeper files are subagent traces.
         return findJsonlFiles("claude", root, 1)

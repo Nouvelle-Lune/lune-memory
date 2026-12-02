@@ -25,6 +25,7 @@ import {
     rejectUnknownTextBlock,
     str,
 } from "./common.ts";
+import { projectCodexEvent } from "./codex/projection.ts";
 import {
     AdapterFormatError,
     type EvidenceEvent,
@@ -676,6 +677,7 @@ function parseCodexSession(
 
 export const codexAdapter: HarnessAdapter = {
     harness: "codex",
+    projectEvent: projectCodexEvent,
     discover(root: string) {
         // `<root>/YYYY/MM/DD/rollout-*.jsonl[.zst]`. Depth 4 also covers one more directory level.
         return findJsonlFiles("codex", root, 4, true)

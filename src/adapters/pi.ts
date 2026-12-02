@@ -23,6 +23,7 @@ import {
     rejectUnknownTextBlock,
     str,
 } from "./common.ts";
+import { projectPiEvent } from "./pi/projection.ts";
 import { AdapterFormatError } from "./types.ts";
 import type {
     EvidenceEvent,
@@ -105,6 +106,7 @@ interface ParseState {
 
 export const piAdapter: HarnessAdapter = {
     harness: "pi",
+    projectEvent: projectPiEvent,
     discover(root) {
         return findJsonlFiles("pi", root, SESSION_DEPTH);
     },
