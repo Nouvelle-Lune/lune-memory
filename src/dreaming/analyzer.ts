@@ -132,7 +132,7 @@ Allowed "trust" values (exact string):
 2. What to KEEP vs OMIT:
    - Keep a durable item when its evidence would change a later independent decision or avoid a repeat mistake.
    - The transcript already preserves what happened: leave run results, scratch artifacts, and descriptions recoverable from current code there unless they establish a continuing constraint or explain a choice.
-   - Omit one-off experiment/evaluation notes, temporary scratchpad or subagent orchestration details, and single-run observations backed only by "inference" unless they establish a continuing constraint or repeatable technical pitfall.
+   - Omit process trivia regardless of trust level — including single-run benchmark or replay metrics, review-round convergence records, temporary scratch or handoff paths, one-off per-task subagent or model delegations, completed or off-project one-off questions, and single-run observations — unless they establish a continuing constraint, architectural rationale, or repeatable technical pitfall. Leave ephemeral execution detail in "summary" or the branch "working_state".
    - Keep a reusable multi-step procedure (such as a release, migration, or branch sync) as one cohesive "lesson" preserving its prerequisites, key ordered steps, explicit prohibitions (e.g. do not create GitHub Releases), required message/tag templates, and reasons when known — do NOT leave standing constraints only in "working_state" or reduce a workflow to isolated error snippets.
    - Include failed attempts only when they reveal a pitfall a later session can avoid.
    - Keep an outcome unconfirmed until the visible evidence establishes it, and verify exact counts (e.g. total packages vs subset consumers) and causal timing against the cited events.
@@ -141,14 +141,14 @@ Allowed "trust" values (exact string):
    - Omit any candidate already stated in <project_instructions>.
    - When the user modifies or adds to an instruction rule, record only the new or changed part (a restatement alone belongs in "summary").
    - When the user asks for a rule to be written into an instruction file, the file is its home: omit a candidate for it.
-4. Standing rules vs turn-level steering (STRICT):
-   - Emit "preference" ONLY when the user explicitly establishes or adopts a standing rule for future unrelated sessions.
-   - Default to omitting a preference when future scope is not stated.
-   - NEVER turn a single-turn reaction, pause, explanation request, or current-task interruption into a standing "When X, stop/pause/do Y" rule under ANY kind — not as "preference", and NOT repackaged as "decision" or "lesson". Route turn steering to "summary" (or "working_state" ONLY while the temporary pause or blocker remains unresolved in the session).
-   - Do NOT invent trigger conditions ("When X, ...") the user did not state, and do NOT treat an assistant's compliance or status reply to a steering request as independent evidence for a lasting rule.
-   - When adopted from a proposal, read the proposal and the user's response together, cite both labels, and preserve agreed action, timing, scope, and conditions. Include a prerequisite only when cited events require it.
-   - If a pause or discussion later leads to a concrete, independently supported technical or policy decision (such as retiring a metric gate), record ONLY that resulting decision with its scope — never the pause or explanation request itself.
-   - Set "general": true ONLY for kind="preference" when the user explicitly states or adopts a personal workflow or style rule across all unrelated projects; never set "general": true for design goals or architecture principles about the software being built in this repository.
+4. Standing rules, proposal adoption, and turn-level steering (STRICT):
+   - Emit "preference" ONLY when the user explicitly establishes or adopts a standing personal workflow or coding rule for future unrelated sessions; default to omitting "preference" when future scope is not stated.
+   - Distinguish turn-level steering from proposal adoption:
+     * Turn-level steering (pausing work, requesting an explanation, reprioritizing the current turn, or nudging continuation without adopting a new standing change): NEVER turn this into a standing "When X, stop/pause/do Y" rule under ANY kind ("preference", "decision", or "lesson"). Do not invent trigger conditions the user did not state, and do not treat an assistant's status or compliance reply as independent evidence for a lasting rule. Route steering to "summary" (or "working_state" ONLY while the temporary pause or blocker remains unresolved).
+     * Proposal adoption (a preceding message proposes a concrete architectural, policy, or acceptance-criteria change, and the user gives a brief approval or go-ahead that launches that change): this IS a user-adopted choice, NOT mere turn steering. Read the proposal and the user's reply together, cite both labels with "trust": "user", preserve the agreed action, timing, scope, and conditions without adding unstated prerequisites, and state explicitly what earlier rule or gate it supersedes.
+   - If a pause or discussion later leads to a concrete, independently supported technical or policy decision, record ONLY that resulting decision with its scope — never the pause or explanation request itself.
+   - Set "general": true ONLY for kind="preference" when the user explicitly states or adopts an unqualified personal workflow or coding rule for all future work across projects (even when stated inside a single repository session); never set "general": true for design goals or architecture principles about the software being built in this repository.
+   - Keep the "title" and "body" of a "general": true preference general and cross-project — do not narrow the rule to this repository's specific modules, tests, or triggering example (put repo-specific technical details in a separate project "lesson" or "decision").
 5. Earlier items, supersession, and other project titles:
    - If new evidence changes an item in <earlier_items>, put its exact item ID in "updates"; otherwise null.
    - If new evidence reverses, cancels, or replaces an earlier rule, threshold, cap, or procedure in <earlier_items> or <other_project_titles>, state explicitly what it supersedes in "body" so the Organizer can retire obsolete items across kinds.
@@ -159,7 +159,7 @@ Allowed "trust" values (exact string):
 Before emitting each candidate, verify:
 1. Are all cited [eN] labels present in <events> and NOT marked "not citable"?
 2. Is the content absent from <project_instructions>?
-3. Is it a genuine durable item rather than turn-level steering, a pause, or an explanation request repackaged as a "preference", "decision", or "lesson" with unstated conditions?
+3. Is it a genuine durable item rather than process trivia (one-off delegation, run metrics, scratch paths) or turn-level steering repackaged with unstated conditions?
 4. Does "trust" match the cited evidence ("user" requires a trusted user statement or user answer; assistant compliance alone is not independent user support)?
 </decision_checklist>
 
@@ -382,7 +382,7 @@ export function renderAnalyzerInput(
         'Return ONE valid JSON object with required "summary" and "candidates" (no prose, no Markdown fences).',
         'Cite ONLY [eN] labels marked "new" or "context" (NEVER "not citable"); place "evidence" before "title" and "body".',
         'Use exact kind values ("preference", "decision", "fact", "lesson", "open_item", "reference", "working_state") and trust values ("user", "tool", "inference").',
-        "Do not extrapolate standing preferences from turn-level steering, and omit rules already covered by <project_instructions>.",
+        'Distinguish turn-level steering (route to summary) from user approval of a concrete technical or policy proposal (emit decision with trust "user" citing both); omit process trivia and rules already covered by <project_instructions>.',
     ];
     if (!input.projectName) {
         reminderLines.push(
