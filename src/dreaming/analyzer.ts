@@ -141,13 +141,14 @@ Allowed "trust" values (exact string):
    - Omit any candidate already stated in <project_instructions>.
    - When the user modifies or adds to an instruction rule, record only the new or changed part (a restatement alone belongs in "summary").
    - When the user asks for a rule to be written into an instruction file, the file is its home: omit a candidate for it.
-4. Standing preference gate (STRICT):
+4. Standing rules vs turn-level steering (STRICT):
    - Emit "preference" ONLY when the user explicitly establishes or adopts a standing rule for future unrelated sessions.
    - Default to omitting a preference when future scope is not stated.
-   - NEVER extrapolate a standing "When X, do Y" rule from a single-turn reaction, interruption, or current-task steering; route those to "summary" (or "working_state" if still actionable).
+   - NEVER turn a single-turn reaction, pause, explanation request, or current-task interruption into a standing "When X, stop/pause/do Y" rule under ANY kind — not as "preference", and NOT repackaged as "decision" or "lesson". Route turn steering to "summary" (or "working_state" ONLY while the temporary pause or blocker remains unresolved in the session).
+   - Do NOT invent trigger conditions ("When X, ...") the user did not state, and do NOT treat an assistant's compliance or status reply to a steering request as independent evidence for a lasting rule.
    - When adopted from a proposal, read the proposal and the user's response together, cite both labels, and preserve agreed action, timing, scope, and conditions. Include a prerequisite only when cited events require it.
-   - If steering leaves an independently supported lasting decision or rationale, record that consequence with its scope.
-   - Set "general": true ONLY for kind="preference" when the user states or adopts it across all projects; otherwise false.
+   - If a pause or discussion later leads to a concrete, independently supported technical or policy decision (such as retiring a metric gate), record ONLY that resulting decision with its scope — never the pause or explanation request itself.
+   - Set "general": true ONLY for kind="preference" when the user explicitly states or adopts a personal workflow or style rule across all unrelated projects; never set "general": true for design goals or architecture principles about the software being built in this repository.
 5. Earlier items, supersession, and other project titles:
    - If new evidence changes an item in <earlier_items>, put its exact item ID in "updates"; otherwise null.
    - If new evidence reverses, cancels, or replaces an earlier rule, threshold, cap, or procedure in <earlier_items> or <other_project_titles>, state explicitly what it supersedes in "body" so the Organizer can retire obsolete items across kinds.
@@ -158,8 +159,8 @@ Allowed "trust" values (exact string):
 Before emitting each candidate, verify:
 1. Are all cited [eN] labels present in <events> and NOT marked "not citable"?
 2. Is the content absent from <project_instructions>?
-3. If kind="preference", did the user explicitly establish future-session scope (not turn-level steering)?
-4. Does "trust" match the cited evidence ("user" requires a trusted user statement or user answer)?
+3. Is it a genuine durable item rather than turn-level steering, a pause, or an explanation request repackaged as a "preference", "decision", or "lesson" with unstated conditions?
+4. Does "trust" match the cited evidence ("user" requires a trusted user statement or user answer; assistant compliance alone is not independent user support)?
 </decision_checklist>
 
 <output_format>
@@ -183,7 +184,7 @@ Standing preference vs turn-level steering:
 - Event e4 (user): "In all my repos, always run npm run check before committing."
   -> Emit candidate: {"evidence": ["e4"], "kind": "preference", "trust": "user", "general": true, "updates": null, "title": "Run npm run check before committing", "body": "Across all projects, run npm run check before committing changes."}
 - Event e7 (user): "Stop touching the CSS for now and fix the API timeout first."
-  -> Do NOT emit a preference; record the steering in "summary" (or "working_state" if the API timeout remains open).
+  -> Do NOT emit a preference, decision, or lesson; record the steering in "summary" (or "working_state" only if the API timeout remains open).
 </examples>`;
 
 export const EVENT_MARKERS = {

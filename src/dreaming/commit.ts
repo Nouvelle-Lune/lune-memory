@@ -809,6 +809,17 @@ class ProjectCommit {
         if (known) reject(`"${op.title}" was extracted before as ${String(known.item_id)}`);
         const duplicate = this.duplicateOf(op.kind, hash, []);
         if (duplicate) reject(`"${op.title}" duplicates ${duplicate.id}`);
+        let general = false;
+        if (op.kind === "preference" && op.general) {
+            const generalSupported = op.generalSupported === true;
+            if (!generalSupported) {
+                this.warnings.push(
+                    `preference "${op.title}" downgraded to project scope: general scope requires a general preference candidate`,
+                );
+            } else {
+                general = hasUserEvent(events);
+            }
+        }
         const item: Item = {
             id: newId("i"),
             scope: "project",
@@ -820,7 +831,7 @@ class ProjectCommit {
             trust: clampTrust(op.trust, events, op.kind),
             status: "active",
             origin: "dreaming",
-            general: op.kind === "preference" && op.general && hasUserEvent(events),
+            general,
             writerHarness: null,
             writerSession: null,
             idemKey: key,
@@ -871,6 +882,16 @@ class ProjectCommit {
         if (general !== before.general && !hasUserEvent(this.evidence(cited, before.kind))) {
             reject(
                 `changing the scope of preference ${before.id} needs a live user statement in its update evidence`,
+            );
+        }
+        if (
+            before.kind === "preference" &&
+            general &&
+            !before.general &&
+            op.generalSupported !== true
+        ) {
+            reject(
+                `widening preference ${before.id} to general scope requires a general preference candidate`,
             );
         }
         const title = op.title ?? before.title;
