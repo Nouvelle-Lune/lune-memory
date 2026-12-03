@@ -444,7 +444,7 @@ A session takes part in a pass when it has unprocessed events and no change for 
 
 1. Fixes a snapshot of each eligible session, up to `maxSessionsPerPass` sessions and
    `maxCharsPerSession` characters per window. Unused pass slots expand long incomplete sessions
-   round-robin up to `maxWindowsPerSession` consecutive windows so one Organizer pass reconciles
+   round-robin up to `maxWindowsPerSession` consecutive windows so one Organizer batch reconciles
    them together. Other sessions wait for the next pass.
 2. Runs the Analyzer for each session window, `concurrency` at a time. It sees the new events, a
    short lead-in, any notes and earlier items to review, the shared instruction files of the
@@ -456,8 +456,10 @@ A session takes part in a pass when it has unprocessed events and no change for 
    affected input available to retry. The Organizer sees up to 300 items, the Analyzer results
    (with up to 1,000 characters per cited event) and shared instruction files, and returns changes
    to notes, branch state, and cross-kind retirements of superseded items. The backend checks each
-   change and its evidence. When an instruction file changed, an
-   [instruction check](#instruction-files) follows.
+   change and its evidence. Large multi-session projects run in sequential Organizer batches,
+   with a soft limit of 30 candidates or 90,000 estimated characters per batch. Each session's
+   windows stay together, and each batch sees the items committed by earlier batches. When an
+   instruction file changed, an [instruction check](#instruction-files) runs in the final batch.
 4. Runs the global pass. It keeps up to 400 preferences that apply in every project.
 5. Runs project synthesis when due. The planner selects cross-session topic clusters (at least 5
    items across 2 sessions) or dense single-session workflow/topic clusters (at least 8 items from
@@ -466,11 +468,11 @@ A session takes part in a pass when it has unprocessed events and no change for 
    notes without creating a wiki page.
 6. Writes a new Markdown generation after a project, global, or synthesis pass commits.
 
-Each project commits its changes in its own transaction, with its own run. The global pass
-commits after the projects, in a separate run. When one of them fails, the others stay
-committed and the pass ends `partial`. Each change records the run, so `revert <run>` restores
-the items of the run. A restored item stays in the project that it is in now, so a revert after
-a `split` does not move it back. A failed session gets another attempt in the next pass, up to
+Each project batch and the global pass commit in separate transactions and record separate
+runs. If a batch fails, earlier batches stay committed and the remaining sessions wait to retry.
+A pass with a successful commit and a failure ends `partial`. Each change records its run, so
+`revert <run>` restores the items of the run. A restored item stays in its current project, even
+when the run predates a `split`. A failed session gets another attempt in the next pass, up to
 `maxAttempts` for each revision. Use `dream --force <harness>:<session-id>` to retry a stopped
 revision. The session list and event detail expose `initialArchiveOnly` for the first import:
 `true` when the history window sent it straight to L4, `false` when ordinary processing applied,
@@ -600,7 +602,7 @@ run of the project fail, so that the memory does not record what the files say.
 
 The database stores the text and the hash of each shared file as of its last check. A pass
 without a session list compares the shared files of each project with this text. When a file
-changed, an instruction check runs in the project run, after the Organizer:
+changed, an instruction check runs in the final project batch, after the Organizer:
 
 1. It marks the lines that are new or changed since the last check. A line that moved counts as
    unchanged. On the first check of a file, every line counts as new.
@@ -624,7 +626,7 @@ changed, an instruction check runs in the project run, after the Organizer:
    `Instruction files changed after the instruction check read them: no check was applied, and the next pass checks the files again`.
    When the files cannot be read at this time, the project run fails.
 
-An item that the Organizer changed in the same pass, or that changed after the call saw it,
+An item that the Organizer changed in the same transaction, or that changed after the call saw it,
 stays. Every finding that does not retire an item is a warning of the project run, for example
 `Item i-… contradicts AGENTS.md:6 (not retired: first check of the file)`. A retirement is a
 warning too, such as `Retired i-…: covered by AGENTS.md:7`. `lune-memory runs --json` shows the
@@ -651,10 +653,14 @@ keywords, negation patterns or word overlap. A promotion needs a model judgment 
 backed by trusted user evidence, or trusted user evidence in two or more projects. The backend
 checks the sources, references, scopes and evidence revisions before committing the result.
 
-The Organizer can change the scope of an existing preference when the update cites a live
-user statement. A preference that now applies across projects can be promoted in the same
-Dreaming pass. A global update keeps the project preferences it cites in `from` active,
-including any project exceptions.
+Creating or widening a project preference with cross-project scope requires agreement between
+the Analyzer and Organizer. The Organizer must cite a general preference candidate or one of
+its events. A scope change also requires a live user statement in the update evidence. The
+project run warns when none of a general preference candidate's events appear in an Organizer
+operation or a global note review that keeps or corrects the note.
+
+A preference marked as cross-project can be promoted in the same Dreaming pass. A global update
+keeps the project preferences it cites in `from` active, including any project exceptions.
 
 When global preferences exist, new trusted user statements from eligible sessions outside a
 project go to the global model. It can keep the preferences unchanged, update them or retire
@@ -666,10 +672,6 @@ A global note becomes active only when the global pass keeps or corrects it with
 cited by that review. Its supplied source list alone does not complete a review. Global Notes
 still reach review when their writer's folder is registered as a project. Without such a review
 a Note stays provisional, and a retract review retires it.
-
-The backend does not read the words of a statement. When a model flags a project-only statement
-such as "for this project" as general, and cites a trusted user event, the promotion passes. The
-check for the model is the evidence it cites, not a word list.
 
 A global pass that fails `maxAttempts` times in a row waits for new input: a project preference
 that changed after the last failure, or new results. `dream --force` ignores this limit.

@@ -313,11 +313,9 @@ describe("parseAnalyzerReply optional collections", () => {
 });
 
 describe("ANALYZER_SYSTEM guidance", () => {
-    it("includes cohesive procedure, inference suppression, exact counts, and supersession guidance", () => {
-        assert.match(
-            ANALYZER_SYSTEM,
-            /Omit one-off experiment\/evaluation notes.*backed only by "inference"/u,
-        );
+    it("includes cohesive procedure, process trivia suppression, exact counts, and supersession guidance", () => {
+        assert.match(ANALYZER_SYSTEM, /omit process trivia regardless of trust/iu);
+        assert.doesNotMatch(ANALYZER_SYSTEM, /backed only by "inference"/u);
         assert.match(ANALYZER_SYSTEM, /reusable multi-step procedure.*one cohesive "lesson"/u);
         assert.match(
             ANALYZER_SYSTEM,

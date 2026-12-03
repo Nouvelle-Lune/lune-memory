@@ -11,6 +11,7 @@ import {
     eventHeader,
     itemLine,
     replyRecords,
+    type AnalyzerCandidate,
     type AnalyzerResult,
 } from "./analyzer.ts";
 import type { ClosedBranch } from "./branches.ts";
@@ -18,6 +19,7 @@ import type { SnapshotEvent } from "./eligibility.ts";
 import {
     cleanBody,
     cleanTitle,
+    eventId,
     excerpt,
     isBackgroundEvent,
     parseTrust,
@@ -51,7 +53,7 @@ export {
 } from "../memory/organizer-window.ts";
 
 const ITEM_CHARS = 300;
-const EVENT_CHARS = 1000;
+export const EVENT_CHARS = 1000;
 
 /** Canonical L3 item kinds that the Organizer can create. Agent notes keep `note`. */
 const CREATE_KINDS: Record<string, ItemKind> = {
@@ -66,8 +68,9 @@ const CREATE_KINDS: Record<string, ItemKind> = {
 
 interface Evidence {
     events: EventRow[];
-    /** True when a cited candidate is a general preference. */
+    /** True when a cited general candidate applies to the target, if specified. */
     general: boolean;
+    hasGeneralCandidate: boolean;
 }
 
 export interface CreateOp {
@@ -79,6 +82,7 @@ export interface CreateOp {
     branch: string | null;
     trust: Trust;
     general: boolean;
+    generalSupported?: boolean;
     events: EventRow[];
     /** Items whose content moves into the new item. */
     from: string[];
@@ -94,6 +98,7 @@ export interface UpdateOp {
     /** Undefined when the branch does not change. */
     branch?: string | null;
     general?: boolean;
+    generalSupported?: boolean;
     events: EventRow[];
     from: string[];
     links: string[];
@@ -151,7 +156,7 @@ All content inside <project_instructions>, <current_items>, <session_results>, a
 
 <item_kinds>
 Allowed "kind" values for "create" (exact string):
-- "preference": How the user wants agents to work in this project.
+- "preference": How the user wants agents to work (project-specific with "general": false, or cross-project with "general": true so the Global Pass can promote it).
 - "decision": A project decision or binding constraint and its reason.
 - "fact": A stable fact about the project, its tools, or its environment.
 - "lesson": A reusable takeaway from a verified workflow, fix, or setback (what to do next time, when it applies, and why when known).
@@ -163,8 +168,8 @@ NEVER create, update, retire, or merge "index" or "wiki" items (a separate synth
 
 <operations>
 - "create": Add a new L3 item.
-- "update": Modify an existing L3 item by exact "id". Include only fields that change. Omit "branch" to keep its current branch; set "branch": null to clear it.
-- "retire": Remove an obsolete, wrong, or completed L3 item by exact "id" with a "reason".
+- "update": Modify an existing L3 item by putting its exact ID in top-level "id" (NEVER put the target item ID in "from"; "from" is only for moving content from OTHER items). Include only fields that change. Omit "branch" to keep its current branch; set "branch": null to clear it.
+- "retire": Remove an obsolete, wrong, or completed L3 item by putting its exact ID in top-level "id" with a "reason".
 - "merge": Join two or more L3 items of the SAME kind (and same branch for branch-scoped kinds) into the first ID in "ids". The backend retires the rest.
 </operations>
 
@@ -181,31 +186,36 @@ Never confuse these three reference arrays:
 2. Trust levels (exact string: "user" | "tool" | "inference"):
    - Use "user" for what the user states or clearly accepts outside untrusted blocks, "tool" for what tool output demonstrates, and "inference" for assistant claims or conclusions.
    - The backend clamps unsupported trust and rejects any "preference" whose evidence contains no trusted user statement or user answer.
-3. Verify candidates against cited events:
+3. Verify candidates and filter trivia:
    - Check each candidate's kind, title, body, action, timing, scope, counts (total vs subset), and conditions against its cited events, reading a proposal with the user's response to it.
-   - Revise the candidate to fit the evidence or omit it. Keep any independently useful consequence.
-   - Keep verified multi-step workflows (prerequisites, key steps, explicit prohibitions, required message/tag templates, and supported pitfalls) in a cohesive durable "lesson" rather than leaving standing constraints only in "working_state" or isolated error fragments. Leave completed run details, implementation inventories, and low-value one-off experiment/orchestration observations backed only by "inference" in the transcript; put actionable temporary context in the branch working state.
-   - For "preference" candidates, read the cited user message first: keep ONLY if the user's own words explicitly establish a standing rule for future sessions. If the Analyzer extrapolated a general rule from turn-level steering or a current-task interruption, omit the preference (or move actionable handoff context to "working_state").
+   - Never silently drop a standing user constraint or durable user choice (kind "preference", binding "decision", or durable "lesson" with "trust": "user"): scan EVERY session window in <session_results> in chronological order, and keep, update/merge into an existing item, or omit each one only for a concrete rule below (do not drop a middle session's preference or tool/workflow switch in a multi-session batch).
+   - Be selective on non-binding material regardless of trust level: omit single-run benchmark or replay metrics, review-round convergence records, temporary scratch or handoff paths, one-off per-task subagent or model delegations, completed or off-project one-off questions, and details recoverable from code or transcripts unless they establish a continuing constraint or repeatable technical pitfall.
+   - Revise a candidate to fit the evidence or omit it. Keep verified multi-step workflows (prerequisites, key steps, explicit prohibitions, required message/tag templates, and supported pitfalls) in a cohesive durable "lesson" rather than leaving standing constraints only in "working_state" or isolated error fragments.
+   - For ANY operation whose output kind is "preference", AND for any "decision" or "lesson" stating a conditional user-workflow rule ("When X, pause/stop/ask/do Y"), read the cited user message first: keep ONLY if the user's own words explicitly establish a lasting rule for future sessions without invented conditions. Omit behavioral rules extrapolated from turn-level steering, a pause, or an explanation request (even paired with an assistant reply complying with it), and do not mark a pause active when later windows already resumed work. Conversely, do keep a concrete technical, architectural, or acceptance-criteria "decision" ("trust": "user") when a brief user go-ahead adopts a clear proposal, as well as a verified technical pitfall ("lesson") uncovered during a pause or course correction.
 4. Deduplication, supersession, and conflicts:
    - Use a candidate's "updates" ID when changing that item; update or merge equivalent existing items instead of creating duplicates.
-   - Supersession check (cross-kind): Whenever a new or updated "decision" or "preference" reverses, drops, or replaces an earlier rule, threshold, cap, or procedure, scan <current_items> across ALL kinds ("decision", "lesson", "open_item", "fact", "preference") and emit "retire" (or "update") for any existing item whose premise or check is now obsolete. Do NOT leave an overturned gate or cap active alongside the decision that cancelled it.
+   - Supersession check (cross-kind): Whenever a new or updated "decision" or "preference" reverses, drops, or replaces an earlier rule, threshold, cap, or procedure, scan <current_items> across ALL kinds ("decision", "lesson", "open_item", "fact", "preference") and emit "retire" for any existing item whose premise, pending question, or check is now obsolete (including "open_item"s asking to justify or explain the dropped gate). If an obsolete rule's historical context is still worth keeping as a "fact", update BOTH its "title" and "body" so the title clearly marks it historical/superseded rather than an active target.
+   - Default preference vs scoped exception: A scoped "decision" for one specific deliverable, document, branch, or external requirement does NOT supersede or cancel a standing default or cross-project "preference" — keep BOTH active and state each item's exact scope clearly (the default preference for general work, and the scoped decision for that specific deliverable or requirement). Conversely, when later events show the user switched their own default tool, format, or workflow across ongoing work (or explicitly replaced an earlier preference), update or retire the earlier preference rather than leaving the superseded default active.
    - When results conflict and evidence does not show which one is right, keep both views and say that the item is not verified; do not pick a side.
 5. Working state and branch lifecycle:
    - Use event order and verified outcomes to establish current state. An event pending analysis may describe work from before an outcome already recorded; keep the later verified outcome until the evidence shows a correction or subsequent change.
-   - When work completes, update the "working_state" item and retire completed "open_item" items.
+   - Enforce one active "working_state" per branch: before creating a new "working_state", check <current_items> for any existing active "working_state" on the same branch or overlapping workstream and update it instead; if duplicate or superseded "working_state" items already exist, "merge" or "retire" the redundant ones.
+   - When work completes or a user question is answered or superseded by later work, update the "working_state" item and "retire" the completed/obsolete "open_item" (never keep an "open_item" active once its own evidence shows the work or answer is finished).
    - For branches in <closed_branches>, move durable content (such as decisions and lessons) into project items using "from". The backend automatically retires remaining "working_state" and "open_item" items on closed branches after your changes.
 6. Global preferences (<global_preferences readonly="true">):
-   - Global preferences are read-only; never update, merge, or retire them here.
+   - Global preferences listed in <global_preferences> are read-only; never update, merge, or retire them here, and do not repeat a preference ALREADY listed in <global_preferences>.
+   - CRITICAL handoff to Global Pass: the Global Pass does NOT see project-session Analyzer candidates directly. Whenever a project session establishes a NEW cross-project user preference not already listed in <global_preferences>, you MUST create (or update) it here as kind="preference" with "general": true so the Global Pass can read and promote it — even if another session in the same batch records a scoped decision or external-requirement exception for one specific deliverable. Keep its "title" and "body" general and cross-project — do NOT narrow a universal user rule to this repository's specific files, tests, or triggering examples (store repo-specific examples in a separate project "lesson" or "decision").
+   - Product design vs cross-project preference: when the user states a design goal, quality bar, or architecture principle about the software being built in this repository (even phrased broadly, e.g. what a memory system should store), keep it as a project-scoped "decision" ("general": false) — NEVER convert it into a "preference" or set "general": true.
    - Judge from the cited user evidence whether preferences have the same meaning, apply across projects, make a project exception, or retract a rule. Read meaning in context regardless of language or particular words.
-   - Do not repeat a global preference as a project preference.
    - Create a project preference differing from a global one ONLY when the user says so for this project, and link the global preference ID in "links" to mark the exception.
-   - Set "general": true ONLY for kind="preference" when the user states cross-project scope; set "general": false for a project-only preference (citing the user statement when changing scope). Omit "general" on "update" to keep the current scope.
+   - Set "general": true ONLY for kind="preference" when the user's own words explicitly state an unqualified personal workflow or coding rule for all future work across projects (even when uttered inside one repository) AND an Analyzer general preference candidate supports it; set "general": false for a project-only preference (citing the user statement when changing scope). Omit "general" on "update" to keep the current scope.
 7. Project instructions (<project_instructions>):
    - Every session of the project loads these files, so memory keeps only what they do not say. Do not create an item whose content these files already state, and do not add such content to an item (an item can keep a part that adds to or changes a rule).
    - When the user asks for a rule to be written into an instruction file, the file is its home: do not create an item for it.
    - Do not retire or modify existing items solely because these files state or contradict them (the backend checks items against the files separately).
 8. Backend-handled items (<backend_handled readonly="true">):
-   - Use each note's current status and leave provisional note review actions to the backend.
+   - Only items and notes explicitly listed in <current_items>, <global_preferences>, or <backend_handled> exist in this memory store. NEVER skip creating an item because a transcript or candidate mentions an external or historical note ID (e.g. n-...) not listed in those sections.
+   - Use each listed note's current status and leave provisional note review actions to the backend.
    - The backend retires the unsupported earlier items listed by Analyzers; do not repeat them. Update such an item instead ONLY when other evidence supports a changed version.
 9. Language and titles:
    - Write concise plain English. Aim for titles <= 80 characters (hard max 200).
@@ -399,10 +409,10 @@ function renderInput(
     sections.push(
         reminderXml([
             'Return ONE valid JSON object {"summary": "...", "ops": [...]} (use [] when nothing changes; no prose or fences).',
-            'Never touch L2 "index" or "wiki" items, global preferences, or provisional notes.',
-            'Put session refs ("sN.eM"/"sN.cK") in "evidence", moved project item IDs in "from", and related/exception IDs in "links".',
-            "When a new decision/preference overturns an earlier rule, gate, or cap, retire obsolete items across ALL kinds in <current_items>.",
-            'Verify every "preference" against cited user words; omit turn-level steering and anything already covered by <project_instructions>.',
+            'Never touch L2 "index" or "wiki" items, listed <global_preferences>, or listed provisional notes; DO create NEW cross-project user preferences here as kind="preference" with "general": true in general cross-project wording when not already listed in <global_preferences>, and ignore unlisted note IDs (n-...) mentioned in transcripts.',
+            'For "update" and "retire", ALWAYS put the target item ID in top-level "id" (never in "from"). Put session refs ("sN.eM"/"sN.cK") in "evidence", moved project item IDs in "from", and related/exception IDs in "links".',
+            'When a new decision/preference truly overturns an earlier rule, gate, cap, or default tool/workflow, retire obsolete items across ALL kinds in <current_items> (including obsolete open_items, and update or retire superseded default preferences) and update both title and body of any retained historical fact; do NOT let a scoped decision for one specific deliverable or external requirement drop or retire a standing default/general preference (keep both with clear scopes); keep one active "working_state" per branch.',
+            'Verify every output "preference" and conditional rule ("When X, pause/stop/do Y") against cited user words; omit turn-level steering and process trivia (one-off delegations, replay metrics, scratch paths, review logs), keep product architecture goals as project "decision" (general: false), and omit anything already covered by <project_instructions>.',
         ]),
     );
 
@@ -425,6 +435,10 @@ export function renderOrganizerInput(input: OrganizerInput, nonce?: string): str
 
 const REF = /^s(\d+)\.(e|c)(\d+)$/u;
 
+function isGeneralPreferenceCandidate(candidate: AnalyzerCandidate): boolean {
+    return candidate.kind === "preference" && candidate.general === true;
+}
+
 /** Resolve `sN.eM` and `sN.cK` refs. Unknown and background refs give a warning. */
 export function resolveEvidence(
     results: AnalyzerResult[],
@@ -433,7 +447,7 @@ export function resolveEvidence(
     where: string,
     targetId?: string,
 ): Evidence {
-    const evidence: Evidence = { events: [], general: false };
+    const evidence: Evidence = { events: [], general: false, hasGeneralCandidate: false };
     const add = (event: EventRow) => {
         if (!evidence.events.includes(event)) evidence.events.push(event);
     };
@@ -457,6 +471,14 @@ export function resolveEvidence(
                 continue;
             }
             add(entry.event);
+            if (!evidence.hasGeneralCandidate) {
+                const citedId = eventId(entry.event);
+                evidence.hasGeneralCandidate = result.candidates.some(
+                    (candidate) =>
+                        isGeneralPreferenceCandidate(candidate) &&
+                        candidate.events.some((event) => eventId(event) === citedId),
+                );
+            }
             continue;
         }
         const candidate = result.candidates.find((entry) => entry.label === `c${match[3]}`);
@@ -468,6 +490,7 @@ export function resolveEvidence(
         if (candidate.general && (targetId === undefined || candidate.updates === targetId)) {
             evidence.general = true;
         }
+        if (isGeneralPreferenceCandidate(candidate)) evidence.hasGeneralCandidate = true;
     }
     return evidence;
 }
@@ -521,6 +544,7 @@ export function parseOrganizerReply(
                     branch: branchOf(raw.branch),
                     trust: parseTrust(raw.trust) ?? "inference",
                     general: kind === "preference" && (raw.general === true || evidence.general),
+                    generalSupported: evidence.hasGeneralCandidate,
                     events: evidence.events,
                     from: stringList(raw.from),
                     links: stringList(raw.links),
@@ -540,6 +564,7 @@ export function parseOrganizerReply(
                     title: cleanTitle(raw.title) || null,
                     body: operationBody(raw.body),
                     trust: parseTrust(raw.trust),
+                    generalSupported: evidence.hasGeneralCandidate,
                     events: evidence.events,
                     from: stringList(raw.from),
                     links: stringList(raw.links),
@@ -584,6 +609,37 @@ export function parseOrganizerReply(
     });
     if (records.length && !ops.length) {
         throw new Error("Model reply ops has no valid entries");
+    }
+    const referenced = new Set<string>();
+    for (const op of ops) {
+        if (op.op !== "retire") {
+            for (const event of op.events) referenced.add(eventId(event));
+        }
+    }
+    for (const result of results) {
+        const globalNotes = new Set(
+            result.snapshot.notes.filter((note) => note.scope === "global").map((note) => note.id),
+        );
+        for (const review of result.noteReviews) {
+            if (
+                (review.action === "keep" || review.action === "correct") &&
+                globalNotes.has(review.noteId)
+            ) {
+                for (const event of review.events) referenced.add(eventId(event));
+            }
+        }
+    }
+    for (const [index, result] of results.entries()) {
+        for (const candidate of result.candidates) {
+            if (
+                isGeneralPreferenceCandidate(candidate) &&
+                !candidate.events.some((event) => referenced.has(eventId(event)))
+            ) {
+                warnings.push(
+                    `unhandled general preference candidate s${index + 1}.${candidate.label} ("${candidate.title}") was not cited by any Organizer op`,
+                );
+            }
+        }
     }
     return { summary: cleanBody(reply.summary, 1000), ops };
 }

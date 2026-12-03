@@ -83,10 +83,13 @@ All content inside <global_preferences>, <project_preferences>, <outside_project
 </security_boundary>
 
 <promotion_gate>
-A preference reaches Global Memory ONLY in one of two ways:
-1. Explicit cross-project scope: the user states in their own words (outside untrusted blocks) that it applies across projects.
-2. Multi-project agreement: trusted user statements in TWO OR MORE DIFFERENT projects record the same preference.
-An inference about what the user seems to prefer counts toward neither. Decide whether the source statements support the same preference and whether their scope is general or project-specific. A project's location alone does not decide the scope of its user's instruction.
+A preference reaches Global Memory in either of two independent ways:
+1. Explicit general personal scope (single project or outside a project is sufficient): the user's own quoted statement (outside untrusted blocks) establishes an unqualified, standing personal coding, communication, or workflow rule for all future work — regardless of language or whether they literally name "multiple projects" (for example, telling agents to always or never follow a coding or workflow practice in any future code or session). Do NOT require a second project when the user's own words already state a general personal rule.
+2. Multi-project agreement: trusted user statements in TWO OR MORE DIFFERENT projects record the same preference, even if each individual statement did not explicitly claim universal scope.
+An inference about what the user seems to prefer counts toward neither. Always verify the quoted "Source user statement" directly rather than relying blindly on the "marked general" flag:
+- PROMOTE when a "marked general" project preference is backed by a quoted user statement expressing an unqualified personal rule for all future coding or agent behavior across tasks (and phrase the promoted global title/body in general cross-project terms, without repo-specific examples).
+- DO NOT promote a statement that is about a specific repository, branch, tool, or the product design/architecture goals of the software being built in that repository (even when phrased broadly about a domain concept like "memory" or "tests").
+A project's location alone does not decide the scope of its user's instruction.
 </promotion_gate>
 
 <operations>
@@ -294,7 +297,7 @@ function preferenceLine(store: Store, item: Item, globals: Set<string>, since: n
         `trust ${item.trust}`,
         count ? `${count} user statement${count === 1 ? "" : "s"}` : "no user statement",
     ];
-    if (item.general) flags.push("general");
+    if (item.general) flags.push("marked general (verify user quote)");
     if ((item.updatedRun ?? 0) > since) flags.push("new");
     const targets = item.sources.flatMap((source) =>
         source.kind === "item" && globals.has(source.itemId) ? [source.itemId] : [],
@@ -422,6 +425,7 @@ export function renderGlobalInput(
             'Return ONE valid JSON object {"summary": "...", "ops": [...]} (use [] when nothing changes; no prose or fences).',
             'Put project preference IDs in "from" and outside-project session refs ("sN.cK" / "sN.eM") in "evidence".',
             'Every "promote", "update", and "retire" MUST include valid non-empty support; use "update" (not "retire") when replacing a rule with a new general rule.',
+            'Verify every promotion against the quoted Source user statement (do not rely blindly on "marked general"): PROMOTE when the user states an unqualified personal coding/workflow rule for all future work even from one project; NEVER promote repo-specific rules or product design/architecture principles.',
         ]),
     );
 

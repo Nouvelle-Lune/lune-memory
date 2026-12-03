@@ -34,7 +34,7 @@ import {
     snapshotSessionWindows,
     type SessionSnapshot,
 } from "./eligibility.ts";
-import { addPins, pinItemSources, type EventPins } from "./evidence.ts";
+import { addPins, pinItemSources, uniqueEvents, type EventPins } from "./evidence.ts";
 import { globalWork, runGlobalPass, workOptions, type GlobalPassResult } from "./global.ts";
 import { checkInstructionFiles } from "./instruction-check.ts";
 import {
@@ -55,10 +55,18 @@ import {
     type DreamingModel,
     type Usage,
 } from "./model.ts";
-import { organizeProject, type OrganizerInput, type OrganizerOp } from "./organizer.ts";
+import {
+    EVENT_CHARS,
+    organizeProject,
+    type OrganizerInput,
+    type OrganizerOp,
+} from "./organizer.ts";
 import { synthesizeProject, type SynthesisPassResult } from "./synthesizer.ts";
 
 export type { SynthesisPassResult } from "./synthesizer.ts";
+
+export const MAX_ORGANIZER_CANDIDATES_PER_BATCH = 30;
+export const MAX_ORGANIZER_CHARS_PER_BATCH = 90_000;
 
 export type DreamEventType =
     | "pass_started"
@@ -643,8 +651,9 @@ async function runLocked(
     );
     summary.synthesis.push(...synthesisOutcomes);
 
+    // A later batch can fail after earlier batches have committed.
     const committed =
-        summary.projects.some((entry) => entry.status === "ok") ||
+        summary.projects.some((entry) => entry.counts !== null) ||
         summary.global?.status === "ok" ||
         summary.synthesis.some((entry) => entry.status === "ok");
     if (committed) {
@@ -708,6 +717,64 @@ function expandSnapshots(
         }
     }
     return chains.flatMap((chain, i) => chain.slice(0, counts[i]!));
+}
+
+function organizerResultChars(result: AnalyzerResult): number {
+    const events = uniqueEvents([
+        ...result.candidates.flatMap((candidate) => candidate.events),
+        ...result.conflicts.flatMap((conflict) => conflict.events),
+    ]);
+    return (
+        result.summary.length +
+        result.candidates.reduce(
+            (chars, candidate) => chars + candidate.title.length + candidate.body.length,
+            0,
+        ) +
+        events.reduce((chars, event) => chars + Math.min(event.text.length, EVENT_CHARS), 0)
+    );
+}
+
+export function batchOrganizerResults(
+    results: readonly AnalyzerResult[],
+    limits?: { maxCandidates?: number; maxChars?: number },
+): AnalyzerResult[][] {
+    if (!results.length) return [];
+    const maxCandidates = Math.max(1, limits?.maxCandidates ?? MAX_ORGANIZER_CANDIDATES_PER_BATCH);
+    const maxChars = Math.max(1, limits?.maxChars ?? MAX_ORGANIZER_CHARS_PER_BATCH);
+    const sessions = new Map<string, AnalyzerResult[]>();
+    for (const result of results) {
+        const key = sessionLabel(result.snapshot);
+        const group = sessions.get(key) ?? [];
+        group.push(result);
+        sessions.set(key, group);
+    }
+
+    const batches: AnalyzerResult[][] = [];
+    let batch: AnalyzerResult[] = [];
+    let batchCandidates = 0;
+    let batchChars = 0;
+    for (const group of sessions.values()) {
+        const groupCandidates = group.reduce(
+            (count, result) => count + result.candidates.length,
+            0,
+        );
+        const groupChars = group.reduce((chars, result) => chars + organizerResultChars(result), 0);
+        if (
+            batch.length &&
+            (batchCandidates + groupCandidates > maxCandidates ||
+                batchChars + groupChars > maxChars)
+        ) {
+            batches.push(batch);
+            batch = [];
+            batchCandidates = 0;
+            batchChars = 0;
+        }
+        batch.push(...group);
+        batchCandidates += groupCandidates;
+        batchChars += groupChars;
+    }
+    batches.push(batch);
+    return batches;
 }
 
 /** Share the model limit across projects whose wiki writers also run in parallel. */
@@ -802,15 +869,73 @@ interface ProjectContext {
     instructions: InstructionCache;
 }
 
-/**
- * Organize one project, check its items against the instruction files, and commit both in one
- * transaction. A failure is recorded as a failed run, not thrown.
- */
 async function runProject(
     store: Store,
     model: DreamingModel | null,
     work: ProjectWork,
     context: ProjectContext,
+): Promise<ProjectOutcome> {
+    const batches = batchOrganizerResults(work.results);
+    if (batches.length <= 1) return runProjectBatch(store, model, work, context);
+
+    const result: ProjectPassResult = {
+        projectId: work.projectId,
+        status: "ok",
+        runId: 0,
+        sessions: [...new Set(work.results.map((entry) => sessionLabel(entry.snapshot)))],
+        counts: null,
+        summary: "",
+        warnings: [],
+        error: null,
+    };
+    let called = false;
+    const modelUsage = emptyUsage();
+    const summaries: string[] = [];
+    for (const [index, results] of batches.entries()) {
+        const isLast = index === batches.length - 1;
+        const batchWork: ProjectWork = {
+            projectId: work.projectId,
+            results,
+            closed: isLast ? work.closed : [],
+            hasClosedItems: isLast && work.hasClosedItems,
+            instructionCheck: isLast && work.instructionCheck,
+        };
+        const batch = await runProjectBatch(
+            store,
+            model,
+            batchWork,
+            context,
+            batches.slice(index + 1),
+        );
+        called ||= batch.called;
+        addUsage(modelUsage, batch.usage);
+        result.runId = batch.result.runId;
+        result.warnings.push(...batch.result.warnings);
+        if (batch.result.summary) summaries.push(batch.result.summary);
+        if (batch.result.status === "failed") {
+            result.status = "failed";
+            result.error = batch.result.error;
+            break;
+        }
+        const counts = batch.result.counts!;
+        if (!result.counts) result.counts = counts;
+        else {
+            for (const key of Object.keys(counts) as (keyof CommitCounts)[]) {
+                result.counts[key] += counts[key];
+            }
+        }
+    }
+    result.summary = summaries.join("\n\n");
+    return { result, called, usage: modelUsage };
+}
+
+/** Organize and commit one batch. A failed run covers this batch and those still waiting. */
+async function runProjectBatch(
+    store: Store,
+    model: DreamingModel | null,
+    work: ProjectWork,
+    context: ProjectContext,
+    remainingBatches: readonly AnalyzerResult[][] = [],
 ): Promise<ProjectOutcome> {
     const sessions = [...new Set(work.results.map((result) => sessionLabel(result.snapshot)))];
     // The run row records the analyzer, Organizer and instruction check usage of its sessions.
@@ -923,6 +1048,12 @@ async function runProject(
         result.warnings = committed.warnings;
         return { result, called, usage: modelUsage };
     } catch (error) {
+        // The remaining sessions were analyzed and will have no other run to record that usage.
+        const remaining = remainingBatches.flat();
+        for (const entry of remaining) {
+            addUsage(usage, entry.usage);
+            warnings.push(...entry.warnings);
+        }
         result.error = errorMessage(error);
         result.runId = recordFailure(store, {
             pass: context.pass,
@@ -930,7 +1061,7 @@ async function runProject(
             projectId: work.projectId,
             trigger: context.trigger,
             model: model?.ref ?? null,
-            snapshots: work.results.map((entry) => entry.snapshot),
+            snapshots: [...work.results, ...remaining].map((entry) => entry.snapshot),
             error: result.error,
             usage,
             warnings: result.warnings,
