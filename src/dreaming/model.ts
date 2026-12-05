@@ -53,6 +53,20 @@ export interface CompletionResult {
     usage: Usage;
 }
 
+/**
+ * The model stopped normally but returned no text, for example after a long reasoning phase.
+ * The error keeps the usage of the call, because the provider still bills it.
+ */
+export class EmptyReplyError extends Error {
+    readonly usage: Usage;
+
+    constructor(usage: Usage) {
+        super("Model call returned no text");
+        this.name = "EmptyReplyError";
+        this.usage = usage;
+    }
+}
+
 /** One model with the settings of Dreaming. All provider access goes through pi-ai. */
 export interface DreamingModel {
     /** `provider/id` of the model. */
@@ -125,7 +139,7 @@ export function createDreamingModel(
                 .map((block) => (block.type === "text" ? block.text : ""))
                 .join("")
                 .trim();
-            if (!text) throw new Error("Model call returned no text");
+            if (!text) throw new EmptyReplyError(usageOf(message));
             return { text, usage: usageOf(message) };
         },
     };
@@ -196,7 +210,9 @@ function repairPrompt(baseUser: string, error: unknown, previousReply: string): 
 /**
  * Call the model and parse its reply, retrying parse/validation failures with a targeted
  * `<format_repair>` suffix appended to the user prompt so providers can still reuse prompt cache.
- * Transport and abort errors from `model.complete` propagate directly without format retries.
+ * An empty reply ({@link EmptyReplyError}) is a format failure too: its usage counts, and it
+ * uses the same retry budget. Transport and abort errors from `model.complete` propagate
+ * directly without format retries.
  */
 export async function completeAndParse<T>(
     options: CompleteAndParseOptions<T>,
@@ -207,7 +223,18 @@ export async function completeAndParse<T>(
     for (let attempt = 0; ; attempt++) {
         options.signal?.throwIfAborted();
         options.onCall?.();
-        const completion = await options.model.complete(options.system, prompt, options.signal);
+        let completion: CompletionResult;
+        try {
+            completion = await options.model.complete(options.system, prompt, options.signal);
+        } catch (error) {
+            if (!(error instanceof EmptyReplyError)) throw error;
+            addUsage(totalUsage, error.usage);
+            if (options.usage) addUsage(options.usage, error.usage);
+            options.signal?.throwIfAborted();
+            if (attempt >= maxRetries) throw error;
+            prompt = repairPrompt(options.user, error, "");
+            continue;
+        }
         addUsage(totalUsage, completion.usage);
         if (options.usage) addUsage(options.usage, completion.usage);
         options.signal?.throwIfAborted();

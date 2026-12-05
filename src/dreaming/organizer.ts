@@ -10,6 +10,7 @@ import {
     backgroundSource,
     eventHeader,
     itemLine,
+    latestEventTime,
     replyRecords,
     type AnalyzerCandidate,
     type AnalyzerResult,
@@ -71,6 +72,10 @@ interface Evidence {
     /** True when a cited general candidate applies to the target, if specified. */
     general: boolean;
     hasGeneralCandidate: boolean;
+    /** Candidate refs that resolved, for example `s2.c3`. */
+    candidates: string[];
+    /** Events cited by an event ref (`sN.eM`), not through a candidate. */
+    direct: EventRow[];
 }
 
 export interface CreateOp {
@@ -142,8 +147,43 @@ export interface OrganizerPlan {
     ops: OrganizerOp[];
     warnings: string[];
     usage: Usage;
+    /**
+     * User candidates that the Organizer gave no outcome, also after a repair call. The commit
+     * keeps their events unprocessed, so a later pass analyzes them again.
+     */
+    unhandled: UnhandledCandidate[];
     /** Set when the model call or the reply failed. */
     error: string | null;
+}
+
+/** A candidate that no Organizer op cites and that the reply does not skip. */
+export interface UnhandledCandidate {
+    /** Ref of the candidate in the Organizer input, for example `s2.c3`. */
+    ref: string;
+    title: string;
+    /** Events of the candidate that a window of this batch covers. The commit holds them. */
+    events: EventRow[];
+}
+
+function unhandledMessage(unhandled: readonly UnhandledCandidate[]): string {
+    const refs = unhandled.map((entry) => `${entry.ref} ("${entry.title}")`).join(", ");
+    return `These "trust": "user" candidates have no outcome: ${refs}. Cite each ref in the "evidence" of the op that applies it, or list it in "skipped" with the rule that omits it.`;
+}
+
+/**
+ * A reply that gives no outcome to some user candidates. It keeps the parsed reply, so the
+ * Organizer can still commit its valid ops when the repair call does not fix the reply.
+ */
+export class UnhandledCandidatesError extends Error {
+    readonly reply: { summary: string; ops: OrganizerOp[] };
+    readonly unhandled: UnhandledCandidate[];
+
+    constructor(reply: { summary: string; ops: OrganizerOp[] }, unhandled: UnhandledCandidate[]) {
+        super(unhandledMessage(unhandled));
+        this.name = "UnhandledCandidatesError";
+        this.reply = reply;
+        this.unhandled = unhandled;
+    }
 }
 
 export const ORGANIZER_SYSTEM = `<role>
@@ -169,13 +209,13 @@ NEVER create, update, retire, or merge "index" or "wiki" items (a separate synth
 <operations>
 - "create": Add a new L3 item.
 - "update": Modify an existing L3 item by putting its exact ID in top-level "id" (NEVER put the target item ID in "from"; "from" is only for moving content from OTHER items). Include only fields that change. Omit "branch" to keep its current branch; set "branch": null to clear it.
-- "retire": Remove an obsolete, wrong, or completed L3 item by putting its exact ID in top-level "id" with a "reason".
+- "retire": Remove an obsolete, wrong, or completed L3 item by putting its exact ID in top-level "id" with a "reason". Put the session refs that show why in "evidence" when there are any.
 - "merge": Join two or more L3 items of the SAME kind (and same branch for branch-scoped kinds) into the first ID in "ids". The backend retires the rest.
 </operations>
 
 <reference_fields>
 Never confuse these three reference arrays:
-- "evidence": Session refs ONLY — e.g. ["s1.e4", "s2.c1"] (a candidate ref stands for its events). NEVER put item IDs in "evidence".
+- "evidence": Session refs ONLY — e.g. ["s2.c1", "s1.e4"]. Cite the ref of each candidate that the op applies (a candidate ref stands for its events), and add event refs only for extra events. NEVER put item IDs in "evidence".
 - "from": Existing project item IDs whose durable content and event evidence you are moving into this item (e.g. preserving decisions from a closed branch).
 - "links": Related project item IDs, or a read-only global preference ID when creating/updating a project preference that states an explicit project exception.
 </reference_fields>
@@ -188,15 +228,17 @@ Never confuse these three reference arrays:
    - The backend clamps unsupported trust and rejects any "preference" whose evidence contains no trusted user statement or user answer.
 3. Verify candidates and filter trivia:
    - Check each candidate's kind, title, body, action, timing, scope, counts (total vs subset), and conditions against its cited events, reading a proposal with the user's response to it.
-   - Never silently drop a standing user constraint or durable user choice (kind "preference", binding "decision", or durable "lesson" with "trust": "user"): scan EVERY session window in <session_results> in chronological order, and keep, update/merge into an existing item, or omit each one only for a concrete rule below (do not drop a middle session's preference or tool/workflow switch in a multi-session batch).
+   - Give EVERY candidate in <session_results> exactly one outcome: cite its ref in the "evidence" of the op that applies it, or list it in "skipped" with the concrete rule that omits it (for example: already stored as a listed item, stated in <project_instructions>, process trivia, turn-level steering, covered by a note review in <backend_handled>, or replaced by a later candidate that revises it).
+   - Never silently drop a standing user constraint or durable user choice (kind "preference", binding "decision", or durable "lesson" with "trust": "user"): scan EVERY session window in <session_results> in chronological order, and keep, update/merge into an existing item, or skip each one only for a concrete rule below (do not drop a middle session's preference or tool/workflow switch in a multi-session batch).
    - Be selective on non-binding material regardless of trust level: omit single-run benchmark or replay metrics, review-round convergence records, temporary scratch or handoff paths, one-off per-task subagent or model delegations, completed or off-project one-off questions, and details recoverable from code or transcripts unless they establish a continuing constraint or repeatable technical pitfall.
    - Revise a candidate to fit the evidence or omit it. Keep verified multi-step workflows (prerequisites, key steps, explicit prohibitions, required message/tag templates, and supported pitfalls) in a cohesive durable "lesson" rather than leaving standing constraints only in "working_state" or isolated error fragments.
    - For ANY operation whose output kind is "preference", AND for any "decision" or "lesson" stating a conditional user-workflow rule ("When X, pause/stop/ask/do Y"), read the cited user message first: keep ONLY if the user's own words explicitly establish a lasting rule for future sessions without invented conditions. Omit behavioral rules extrapolated from turn-level steering, a pause, or an explanation request (even paired with an assistant reply complying with it), and do not mark a pause active when later windows already resumed work. Conversely, do keep a concrete technical, architectural, or acceptance-criteria "decision" ("trust": "user") when a brief user go-ahead adopts a clear proposal, as well as a verified technical pitfall ("lesson") uncovered during a pause or course correction.
 4. Deduplication, supersession, and conflicts:
    - Use a candidate's "updates" ID when changing that item; update or merge equivalent existing items instead of creating duplicates.
-   - Supersession check (cross-kind): Whenever a new or updated "decision" or "preference" reverses, drops, or replaces an earlier rule, threshold, cap, or procedure, scan <current_items> across ALL kinds ("decision", "lesson", "open_item", "fact", "preference") and emit "retire" for any existing item whose premise, pending question, or check is now obsolete (including "open_item"s asking to justify or explain the dropped gate). If an obsolete rule's historical context is still worth keeping as a "fact", update BOTH its "title" and "body" so the title clearly marks it historical/superseded rather than an active target.
+   - Changes during a session: a candidate marked "revises sN.cK" changes that candidate from an earlier window of the same session. Make the later value the current one and keep the earlier value only as history in the same item (for example "was 1,000/day until 2026-03-02"); cite both refs in one op, or skip the earlier ref because the later candidate replaces it. Never keep both values as active items.
+   - Supersession check (cross-kind): Whenever new evidence of ANY kind reverses, drops, or replaces an earlier rule, value, threshold, cap, name, or procedure (in a candidate, against <current_items>, or between candidates of this batch), scan <current_items> across ALL kinds ("decision", "lesson", "open_item", "fact", "preference", "reference", "working_state"): update each item that still holds to the current value, and emit "retire" for any existing item whose premise, pending question, or check is now obsolete (including "open_item"s asking to justify or explain the dropped gate). If an obsolete rule's historical context is still worth keeping as a "fact", update BOTH its "title" and "body" so the title clearly marks it historical/superseded rather than an active target.
    - Default preference vs scoped exception: A scoped "decision" for one specific deliverable, document, branch, or external requirement does NOT supersede or cancel a standing default or cross-project "preference" — keep BOTH active and state each item's exact scope clearly (the default preference for general work, and the scoped decision for that specific deliverable or requirement). Conversely, when later events show the user switched their own default tool, format, or workflow across ongoing work (or explicitly replaced an earlier preference), update or retire the earlier preference rather than leaving the superseded default active.
-   - When results conflict and evidence does not show which one is right, keep both views and say that the item is not verified; do not pick a side.
+   - When candidates or items disagree, use the event order and the "as of" time of each candidate to find the later statement: it is current unless the evidence shows that it is wrong. Only when the evidence does not show which statement is later or right, keep both views and say that the item is not verified; do not pick a side.
 5. Working state and branch lifecycle:
    - Use event order and verified outcomes to establish current state. An event pending analysis may describe work from before an outcome already recorded; keep the later verified outcome until the evidence shows a correction or subsequent change.
    - Enforce one active "working_state" per branch: before creating a new "working_state", check <current_items> for any existing active "working_state" on the same branch or overlapping workstream and update it instead; if duplicate or superseded "working_state" items already exist, "merge" or "retire" the redundant ones.
@@ -220,18 +262,23 @@ Never confuse these three reference arrays:
 9. Language and titles:
    - Write concise plain English. Aim for titles <= 80 characters (hard max 200).
    - Reuse matching topic names from <project_map> in new L3 titles when relevant.
-   - Return "ops": [] when nothing needs to change.
+   - Return "ops": [] when nothing needs to change, and still list each omitted candidate in "skipped".
 </rules>
 
 <output_format>
 Return ONE valid JSON object and nothing else (no prose, no Markdown fences).
+List the omitted candidates in "skipped" before the ops; every other candidate needs an op that cites its ref.
 Place reference fields and a brief "reason" before "title" and "body" so every operation stays grounded:
 {
   "summary": "One or two sentences on what changed.",
+  "skipped": [
+    {"ref": "s1.c2", "reason": "Already stored as i_existing."},
+    {"ref": "s2.c3", "reason": "Process trivia: a single-run benchmark metric."}
+  ],
   "ops": [
     {"op": "create", "evidence": ["s1.c1"], "from": [], "links": [], "reason": "User chose SQLite for local persistence.", "kind": "decision", "trust": "user", "general": false, "branch": null, "title": "Use SQLite for local memory store", "body": "Store imported sessions and items in a local SQLite database so queries work offline."},
-    {"op": "update", "id": "i_existing", "evidence": ["s2.e7"], "reason": "Parser tests are now passing; next step is CLI wiring.", "body": "Parser and unit tests are complete. Next: wire the CLI subcommand."},
-    {"op": "retire", "id": "i_done", "reason": "Open task completed in s2.e7."},
+    {"op": "update", "id": "i_existing", "evidence": ["s2.c1"], "reason": "Parser tests are now passing; next step is CLI wiring.", "body": "Parser and unit tests are complete. Next: wire the CLI subcommand."},
+    {"op": "retire", "id": "i_done", "evidence": ["s2.c2"], "reason": "s2.c2 shows the open task is complete."},
     {"op": "merge", "ids": ["i_keep", "i_dup"], "evidence": ["s1.e3"], "reason": "Both decisions state the same SQLite choice.", "title": "Use SQLite for local memory store", "body": "Store imported sessions and items in a local SQLite database for offline queries."}
   ]
 }
@@ -239,6 +286,17 @@ Place reference fields and a brief "reason" before "title" and "body" so every o
 
 export function organizerSystem(): string {
     return ORGANIZER_SYSTEM;
+}
+
+/** The `sN.cK` ref of each candidate of the results. */
+function candidateRefs(results: readonly AnalyzerResult[]): Map<AnalyzerCandidate, string> {
+    const refs = new Map<AnalyzerCandidate, string>();
+    results.forEach((result, index) => {
+        for (const candidate of result.candidates) {
+            refs.set(candidate, `s${index + 1}.${candidate.label}`);
+        }
+    });
+    return refs;
 }
 
 function indented(text: string): string[] {
@@ -337,6 +395,7 @@ function renderInput(
         sessionTotals.set(key, (sessionTotals.get(key) ?? 0) + 1);
     }
     const sessionSeen = new Map<string, number>();
+    const refs = candidateRefs(input.results);
     input.results.forEach((result, index) => {
         const s = `s${index + 1}`;
         const session = result.snapshot.session;
@@ -357,6 +416,10 @@ function renderInput(
                 const flags = [candidate.kind, `trust ${candidate.trust}`];
                 if (candidate.general) flags.push("general");
                 if (candidate.updates) flags.push(`updates [${candidate.updates}]`);
+                const revised = candidate.revises && refs.get(candidate.revises);
+                if (revised) flags.push(`revises ${revised}`);
+                const time = latestEventTime(candidate.events);
+                if (time) flags.push(`as of ${time}`);
                 block.push(`- [${s}.${candidate.label}] ${flags.join(", ")}: ${candidate.title}`);
                 block.push(...indented(candidate.body));
                 block.push(`  Evidence: ${labelsOf(result, candidate.events)}`);
@@ -406,13 +469,22 @@ function renderInput(
         );
     }
 
+    const revisions = input.results.some((result) =>
+        result.candidates.some((candidate) => candidate.revises && refs.has(candidate.revises)),
+    );
     sections.push(
         reminderXml([
-            'Return ONE valid JSON object {"summary": "...", "ops": [...]} (use [] when nothing changes; no prose or fences).',
+            'Return ONE valid JSON object {"summary": "...", "skipped": [...], "ops": [...]} (use [] when nothing changes; no prose or fences).',
+            'Give every candidate one outcome: cite its "sN.cK" ref in the "evidence" of the op that applies it, or list it in "skipped" as {"ref": "sN.cK", "reason": "..."} with the rule that omits it.',
             'Never touch L2 "index" or "wiki" items, listed <global_preferences>, or listed provisional notes; DO create NEW cross-project user preferences here as kind="preference" with "general": true in general cross-project wording when not already listed in <global_preferences>, and ignore unlisted note IDs (n-...) mentioned in transcripts.',
             'For "update" and "retire", ALWAYS put the target item ID in top-level "id" (never in "from"). Put session refs ("sN.eM"/"sN.cK") in "evidence", moved project item IDs in "from", and related/exception IDs in "links".',
-            'When a new decision/preference truly overturns an earlier rule, gate, cap, or default tool/workflow, retire obsolete items across ALL kinds in <current_items> (including obsolete open_items, and update or retire superseded default preferences) and update both title and body of any retained historical fact; do NOT let a scoped decision for one specific deliverable or external requirement drop or retire a standing default/general preference (keep both with clear scopes); keep one active "working_state" per branch.',
+            'When new evidence truly overturns an earlier rule, value, gate, cap, or default tool/workflow, retire obsolete items across ALL kinds in <current_items> (including obsolete open_items, and update or retire superseded default preferences) and update both title and body of any retained historical fact; do NOT let a scoped decision for one specific deliverable or external requirement drop or retire a standing default/general preference (keep both with clear scopes); keep one active "working_state" per branch.',
             'Verify every output "preference" and conditional rule ("When X, pause/stop/do Y") against cited user words; omit turn-level steering and process trivia (one-off delegations, replay metrics, scratch paths, review logs), keep product architecture goals as project "decision" (general: false), and omit anything already covered by <project_instructions>.',
+            ...(revisions
+                ? [
+                      'A candidate marked "revises sN.cK" replaces that earlier candidate of its session: store the later value as current and the earlier value only as history.',
+                  ]
+                : []),
         ]),
     );
 
@@ -447,7 +519,13 @@ export function resolveEvidence(
     where: string,
     targetId?: string,
 ): Evidence {
-    const evidence: Evidence = { events: [], general: false, hasGeneralCandidate: false };
+    const evidence: Evidence = {
+        events: [],
+        general: false,
+        hasGeneralCandidate: false,
+        candidates: [],
+        direct: [],
+    };
     const add = (event: EventRow) => {
         if (!evidence.events.includes(event)) evidence.events.push(event);
     };
@@ -471,6 +549,7 @@ export function resolveEvidence(
                 continue;
             }
             add(entry.event);
+            evidence.direct.push(entry.event);
             if (!evidence.hasGeneralCandidate) {
                 const citedId = eventId(entry.event);
                 evidence.hasGeneralCandidate = result.candidates.some(
@@ -487,6 +566,7 @@ export function resolveEvidence(
             continue;
         }
         for (const event of candidate.events) add(event);
+        evidence.candidates.push(`s${Number(match[1])}.${candidate.label}`);
         if (candidate.general && (targetId === undefined || candidate.updates === targetId)) {
             evidence.general = true;
         }
@@ -510,6 +590,54 @@ function operationBody(value: unknown): string | null {
 }
 
 /**
+ * Read the candidates that the reply skips, as `{"ref": "sN.cK", "reason": "..."}` objects or
+ * bare refs. An entry that names no candidate of this batch gives a warning. A skip without a
+ * reason gives a warning too, but it still counts as an outcome.
+ */
+function skippedRefs(value: unknown, results: AnalyzerResult[], warnings: string[]): Set<string> {
+    const refs = new Set<string>();
+    if (value === undefined || value === null) return refs;
+    if (!Array.isArray(value)) {
+        warnings.push("skipped: must be an array");
+        return refs;
+    }
+    value.forEach((entry, index) => {
+        const where = `skipped ${index + 1}`;
+        const record =
+            entry && typeof entry === "object" && !Array.isArray(entry)
+                ? (entry as Record<string, unknown>)
+                : null;
+        const raw = typeof entry === "string" ? entry : record?.ref;
+        const text = typeof raw === "string" ? raw.trim() : "";
+        if (!text) {
+            warnings.push(`${where}: needs a candidate ref`);
+            return;
+        }
+        const match = REF.exec(text);
+        const result = match?.[2] === "c" ? results[Number(match[1]) - 1] : undefined;
+        const candidate = result?.candidates.find((item) => item.label === `c${match?.[3]}`);
+        if (!match || !candidate) {
+            warnings.push(`${where}: unknown candidate ${text}`);
+            return;
+        }
+        const ref = `s${Number(match[1])}.${candidate.label}`;
+        refs.add(ref);
+        if (!cleanBody(record?.reason, 1000)) warnings.push(`${where}: ${ref} has no reason`);
+    });
+    return refs;
+}
+
+/** True when a window of this batch covers the event, so the commit can hold it. */
+function coveredInBatch(results: AnalyzerResult[], event: EventRow): boolean {
+    return results.some(
+        (result) =>
+            result.snapshot.session.harness === event.harness &&
+            result.snapshot.session.id === event.sessionId &&
+            result.snapshot.covered.has(event.key),
+    );
+}
+
+/**
  * Check the shape of the Organizer ops. The backend checks item ids, evidence provenance and
  * scope consistency when it commits. Invalid ops are dropped with a warning.
  */
@@ -520,6 +648,12 @@ export function parseOrganizerReply(
 ): { summary: string; ops: OrganizerOp[] } {
     const records = replyRecords(reply, "ops", warnings, true);
     const ops: OrganizerOp[] = [];
+    const cited = new Set<string>();
+    const direct = new Set<string>();
+    const account = (evidence: Evidence) => {
+        for (const ref of evidence.candidates) cited.add(ref);
+        for (const event of evidence.direct) direct.add(eventId(event));
+    };
     records.forEach((raw, index) => {
         const where = `op ${index + 1}`;
         switch (raw.op) {
@@ -536,6 +670,7 @@ export function parseOrganizerReply(
                     return;
                 }
                 const evidence = resolveEvidence(results, raw.evidence, warnings, where);
+                account(evidence);
                 ops.push({
                     op: "create",
                     kind,
@@ -572,6 +707,7 @@ export function parseOrganizerReply(
                 if (Object.hasOwn(raw, "branch")) op.branch = branchOf(raw.branch);
                 if (typeof raw.general === "boolean") op.general = raw.general;
                 else if (evidence.general) op.general = true;
+                account(evidence);
                 ops.push(op);
                 return;
             }
@@ -581,6 +717,8 @@ export function parseOrganizerReply(
                     warnings.push(`${where}: retire needs an id`);
                     return;
                 }
+                // The evidence of a retire only gives the cited candidates their outcome.
+                account(resolveEvidence(results, raw.evidence, warnings, where));
                 ops.push({ op: "retire", id, reason: cleanBody(raw.reason, 1000) });
                 return;
             }
@@ -592,12 +730,14 @@ export function parseOrganizerReply(
                     warnings.push(`${where}: merge needs two or more ids, a title and a body`);
                     return;
                 }
+                const evidence = resolveEvidence(results, raw.evidence, warnings, where);
+                account(evidence);
                 ops.push({
                     op: "merge",
                     ids,
                     title,
                     body,
-                    events: resolveEvidence(results, raw.evidence, warnings, where).events,
+                    events: evidence.events,
                     from: stringList(raw.from),
                     links: stringList(raw.links),
                 });
@@ -610,12 +750,11 @@ export function parseOrganizerReply(
     if (records.length && !ops.length) {
         throw new Error("Model reply ops has no valid entries");
     }
-    const referenced = new Set<string>();
-    for (const op of ops) {
-        if (op.op !== "retire") {
-            for (const event of op.events) referenced.add(eventId(event));
-        }
-    }
+    const parsed = { summary: cleanBody(reply.summary, 1000), ops };
+    const skipped = skippedRefs(reply.skipped, results, warnings);
+    // A kept or corrected global note already holds a general preference, so the backend
+    // handles a general preference candidate that cites the same events.
+    const noteEvents = new Set<string>();
     for (const result of results) {
         const globalNotes = new Set(
             result.snapshot.notes.filter((note) => note.scope === "global").map((note) => note.id),
@@ -625,23 +764,49 @@ export function parseOrganizerReply(
                 (review.action === "keep" || review.action === "correct") &&
                 globalNotes.has(review.noteId)
             ) {
-                for (const event of review.events) referenced.add(eventId(event));
+                for (const event of review.events) noteEvents.add(eventId(event));
             }
         }
     }
+    // An op that cites a later window's candidate applies the change that the candidate makes,
+    // so each earlier candidate in its chain of revisions needs no outcome of its own. A later
+    // candidate always comes after the one that it revises.
+    const refs = candidateRefs(results);
+    const replaced = new Set<AnalyzerCandidate>();
+    for (const [candidate, ref] of [...refs].reverse()) {
+        if (candidate.revises && (cited.has(ref) || replaced.has(candidate))) {
+            replaced.add(candidate.revises);
+        }
+    }
+    const unhandled: UnhandledCandidate[] = [];
+    const quiet: string[] = [];
     for (const [index, result] of results.entries()) {
         for (const candidate of result.candidates) {
-            if (
-                isGeneralPreferenceCandidate(candidate) &&
-                !candidate.events.some((event) => referenced.has(eventId(event)))
-            ) {
-                warnings.push(
-                    `unhandled general preference candidate s${index + 1}.${candidate.label} ("${candidate.title}") was not cited by any Organizer op`,
-                );
+            const ref = `s${index + 1}.${candidate.label}`;
+            const handled =
+                cited.has(ref) ||
+                skipped.has(ref) ||
+                replaced.has(candidate) ||
+                candidate.events.every((event) => direct.has(eventId(event))) ||
+                (isGeneralPreferenceCandidate(candidate) &&
+                    candidate.events.some((event) => noteEvents.has(eventId(event))));
+            if (handled) continue;
+            if (candidate.trust !== "user") {
+                quiet.push(`${ref} ("${candidate.title}")`);
+                continue;
             }
+            unhandled.push({
+                ref,
+                title: candidate.title,
+                events: candidate.events.filter((event) => coveredInBatch(results, event)),
+            });
         }
     }
-    return { summary: cleanBody(reply.summary, 1000), ops };
+    if (quiet.length) {
+        warnings.push(`candidates without an Organizer outcome: ${quiet.join(", ")}`);
+    }
+    if (unhandled.length) throw new UnhandledCandidatesError(parsed, unhandled);
+    return parsed;
 }
 
 /** Run the Organizer of one project. A failure is returned, not thrown. */
@@ -656,9 +821,13 @@ export async function organizeProject(
         ops: [],
         warnings: window.truncated ? [truncationWarning(window)] : [],
         usage: emptyUsage(),
+        unhandled: [],
         error: null,
     };
     let lastWarnings: string[] = [];
+    // The reply that left the fewest user candidates without an outcome, the latest on a tie.
+    // When the repair call fails too, the plan keeps its valid ops instead of losing the batch.
+    let partial = null as { error: UnhandledCandidatesError; warnings: string[] } | null;
     try {
         const outcome = await completeAndParse({
             model,
@@ -669,19 +838,47 @@ export async function organizeProject(
             parse(text) {
                 const attemptWarnings: string[] = [];
                 lastWarnings = attemptWarnings;
-                const parsed = parseOrganizerReply(
-                    parseJsonReply(text),
-                    input.results,
-                    attemptWarnings,
-                );
-                return { parsed, warnings: attemptWarnings };
+                try {
+                    const parsed = parseOrganizerReply(
+                        parseJsonReply(text),
+                        input.results,
+                        attemptWarnings,
+                    );
+                    return { parsed, warnings: attemptWarnings };
+                } catch (error) {
+                    if (
+                        error instanceof UnhandledCandidatesError &&
+                        (!partial || error.unhandled.length <= partial.error.unhandled.length)
+                    ) {
+                        partial = { error, warnings: attemptWarnings };
+                    }
+                    throw error;
+                }
             },
         });
         Object.assign(plan, outcome.value.parsed);
         plan.warnings.push(...outcome.value.warnings);
     } catch (error) {
-        plan.warnings.push(...lastWarnings);
-        plan.error = errorMessage(error);
+        if (partial && !signal?.aborted) {
+            plan.summary = partial.error.reply.summary;
+            plan.ops = partial.error.reply.ops;
+            plan.warnings.push(...partial.warnings);
+            if (error !== partial.error) {
+                plan.warnings.push(`Organizer repair reply failed: ${errorMessage(error)}`);
+            }
+            for (const entry of partial.error.unhandled) {
+                const outcome = entry.events.length
+                    ? "its events stay unprocessed for a later pass"
+                    : "its events were processed in an earlier pass";
+                plan.warnings.push(
+                    `user candidate ${entry.ref} ("${entry.title}") has no Organizer outcome; ${outcome}`,
+                );
+            }
+            plan.unhandled = partial.error.unhandled.filter((entry) => entry.events.length);
+        } else {
+            plan.warnings.push(...lastWarnings);
+            plan.error = errorMessage(error);
+        }
     }
     return plan;
 }

@@ -17,6 +17,7 @@ import {
     createOp,
     decisionCandidate,
     type DreamEnv,
+    skipAll,
 } from "../harness/dreaming.ts";
 
 const SECTION = "<project_instructions>";
@@ -141,7 +142,7 @@ test("pi and claude sessions share no file when the root holds AGENTS.md and CLA
     addNewSession(env, "sc", "claude");
     env.route({
         analyzer: analyzerReply([decisionCandidate("Use SQLite")]),
-        organizer: { summary: "", ops: [] },
+        organizer: (user) => ({ summary: "", skipped: skipAll(user), ops: [] }),
     });
 
     await env.pass();
@@ -157,7 +158,7 @@ test("pi and claude sessions share a CLAUDE.md that is the only file at the root
     addNewSession(env, "sc", "claude");
     env.route({
         analyzer: analyzerReply([decisionCandidate("Use SQLite")]),
-        organizer: { summary: "", ops: [] },
+        organizer: (user) => ({ summary: "", skipped: skipAll(user), ops: [] }),
     });
 
     await env.pass();

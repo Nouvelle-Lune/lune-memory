@@ -11,6 +11,7 @@ import {
     createOp,
     decisionCandidate,
     NOW,
+    skipAll,
     type DreamEnv,
 } from "../harness/dreaming.ts";
 
@@ -207,8 +208,10 @@ test("an existing item source that changes during the Analyzer rejects the opera
             }
             return analyzerReply([decisionCandidate("Use SQLite")]);
         },
-        organizer: (_user, index) => ({
+        // The candidate gets its outcome from "skipped": the test checks the stale source.
+        organizer: (user, index) => ({
             summary: "wiki",
+            skipped: skipAll(user),
             ops: index === 0 ? [factFrom("SQLite guide", "We chose SQLite.", "item-a")] : [],
         }),
     });

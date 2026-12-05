@@ -290,3 +290,46 @@ test("a held stale event in window 1 prevents a complete window 2 from setting p
     assert.ok(getEvent(env.store, "claude", "s1", "s1-k2")?.processedHash);
     assert.equal(getSession(env.store, "claude", "s1")?.processedRevision, null);
 });
+
+test("window 2 sees window 1 items, its revising candidate reaches the Organizer, and one op on it handles both windows", async (t) => {
+    const env = createDreamEnv(t, {
+        maxCharsPerSession: 100,
+        maxWindowsPerSession: 4,
+        maxSessionsPerPass: 8,
+    });
+    env.addProject("p1", "Project one");
+    env.addSession({
+        id: "s1",
+        projectId: "p1",
+        events: [{ role: "user", text: "a".repeat(250) }],
+    });
+    const title = "Revised decision";
+    env.route({
+        analyzer: (_user, index) => {
+            if (index === 0) return analyzerReply([decisionCandidate("First draft")]);
+            if (index === 1) {
+                return analyzerReply([{ ...decisionCandidate(title), updates: "w1.c1" }]);
+            }
+            return analyzerReply([]);
+        },
+        organizer: { summary: "Created.", ops: [createOp(title, ["s2.c1"])] },
+    });
+
+    const summary = await env.pass();
+
+    assert.equal(summary.status, "ok");
+    const analyzers = env.calls.filter((call) => call.role === "analyzer");
+    assert.equal(analyzers.length, 3);
+    assert.doesNotMatch(analyzers[0]!.user, /\[w1\.c1\]/u);
+    assert.match(analyzers[1]!.user, /\[w1\.c1\]/u);
+    const organizers = env.calls.filter((call) => call.role === "organizer");
+    assert.equal(organizers.length, 1);
+    assert.match(organizers[0]!.user, /revises s1\.c1/u);
+    assert.deepEqual(
+        dreamingItems(env, "p1").map((item) => item.title),
+        [title],
+    );
+    const session = getSession(env.store, "claude", "s1");
+    assert.equal(session?.processedRevision, 1);
+    assert.equal(session?.attempts, 0);
+});

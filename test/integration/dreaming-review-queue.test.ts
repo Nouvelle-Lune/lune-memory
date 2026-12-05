@@ -8,6 +8,7 @@ import {
     createDreamEnv,
     decisionCandidate,
     type DreamEnv,
+    skipAll,
 } from "../harness/dreaming.ts";
 
 const deadSource = (eventKey: string, sessionId = "dead") => ({
@@ -223,7 +224,7 @@ test("an import that reorders events while the pass waits resets the seam events
                 WHERE session_id = 'sx' AND key = 'x-k2'`,
             );
         }),
-        organizer: { summary: "none", ops: [] },
+        organizer: (user) => ({ summary: "none", skipped: skipAll(user), ops: [] }),
     });
     const pending = () =>
         count(

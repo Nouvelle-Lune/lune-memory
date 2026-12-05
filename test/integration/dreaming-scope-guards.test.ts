@@ -15,9 +15,11 @@ import type { SessionSnapshot } from "../../src/memory/session-snapshot.ts";
 import { getItem, getSession, listItems } from "../../src/store/rows.ts";
 import {
     analyzerReply,
+    count,
     createDreamEnv,
     createOp,
     dreamingItems,
+    skipAll,
     type DreamEnv,
 } from "../harness/dreaming.ts";
 
@@ -359,10 +361,10 @@ describe("general scope consensus guard", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// Group 2: diagnostics for unhandled general preference candidates
+// Group 2: Organizer outcomes of preference candidates
 
-describe("unhandled general preference candidate warnings", () => {
-    it("warns about a silently omitted general preference candidate while the project pass still commits", async (t) => {
+describe("Organizer outcomes of preference candidates", () => {
+    it("repairs a silently omitted general user preference candidate, and holds its events when the repair fails too", async (t) => {
         const env = createDreamEnv(t);
         env.addProject("p1", "One");
         env.addSession({
@@ -390,17 +392,27 @@ describe("unhandled general preference candidate warnings", () => {
 
         assert.equal(summary.status, "ok");
         assert.equal(summary.projects[0]?.status, "ok");
+        const organizerCalls = env.calls.filter((call) => call.role === "organizer");
+        assert.equal(organizerCalls.length, 2);
+        assert.match(organizerCalls[1]!.user, /<format_repair>[\s\S]*s1\.c1/u);
         const warnings = summary.projects[0]?.warnings ?? [];
-        const warning = warnings.find((entry) =>
-            /unhandled general preference candidate/iu.test(entry),
+        const expectedWarning =
+            'user candidate s1.c1 ("Do not hardcode in future code") has no Organizer outcome; its events stay unprocessed for a later pass';
+        assert.ok(warnings.includes(expectedWarning), warnings.join("\n"));
+        const session = getSession(env.store, "claude", "s1");
+        assert.equal(session?.processedRevision ?? null, null);
+        assert.equal(session?.attempts, 1);
+        assert.equal(
+            session?.lastError,
+            'Organizer: did not handle user candidates "Do not hardcode in future code"',
         );
-        assert.ok(warning, warnings.join("\n"));
-        const referenced =
-            warning.includes("s1.c1") || warning.includes("Do not hardcode in future code");
-        assert.equal(referenced, true, warning);
+        assert.equal(
+            count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+            0,
+        );
     });
 
-    it("emits no unhandled warning when the organizer cites the general candidate", async (t) => {
+    it("gives the general candidate an outcome when the organizer cites it, without a repair call", async (t) => {
         const env = createDreamEnv(t);
         env.addProject("p1", "One");
         env.addSession({
@@ -437,15 +449,25 @@ describe("unhandled general preference candidate warnings", () => {
 
         const warnings = summary.projects[0]?.warnings ?? [];
         assert.equal(
-            warnings.some((entry) => /unhandled general preference candidate/iu.test(entry)),
+            warnings.some((entry) =>
+                /has no Organizer outcome|candidates without an Organizer outcome/u.test(entry),
+            ),
             false,
             warnings.join("\n"),
+        );
+        assert.equal(env.calls.filter((call) => call.role === "organizer").length, 1);
+        const session = getSession(env.store, "claude", "s1");
+        assert.equal(session?.lastError ?? null, null);
+        assert.equal(session?.processedRevision, 1);
+        assert.equal(
+            count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+            1,
         );
         const [created] = dreamingItems(env, "p1");
         assert.equal(created?.general, true);
     });
 
-    it("emits no unhandled warning when the organizer cites the event behind the general candidate", async (t) => {
+    it("gives the general candidate an outcome when the organizer cites its event, without a repair call", async (t) => {
         const env = createDreamEnv(t);
         env.addProject("p1", "One");
         env.addSession({
@@ -482,15 +504,25 @@ describe("unhandled general preference candidate warnings", () => {
 
         const warnings = summary.projects[0]?.warnings ?? [];
         assert.equal(
-            warnings.some((entry) => /unhandled general preference candidate/iu.test(entry)),
+            warnings.some((entry) =>
+                /has no Organizer outcome|candidates without an Organizer outcome/u.test(entry),
+            ),
             false,
             warnings.join("\n"),
+        );
+        assert.equal(env.calls.filter((call) => call.role === "organizer").length, 1);
+        const session = getSession(env.store, "claude", "s1");
+        assert.equal(session?.lastError ?? null, null);
+        assert.equal(session?.processedRevision, 1);
+        assert.equal(
+            count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+            1,
         );
         const [created] = dreamingItems(env, "p1");
         assert.equal(created?.general, true);
     });
 
-    it("emits no unhandled warning for a silently omitted project-only preference candidate", async (t) => {
+    it("repairs a silently omitted project-only user preference candidate and holds its events like a general one", async (t) => {
         const env = createDreamEnv(t);
         env.addProject("p1", "One");
         env.addSession({
@@ -516,11 +548,23 @@ describe("unhandled general preference candidate warnings", () => {
 
         const summary = await env.pass();
 
+        const organizerCalls = env.calls.filter((call) => call.role === "organizer");
+        assert.equal(organizerCalls.length, 2);
+        assert.match(organizerCalls[1]!.user, /<format_repair>[\s\S]*s1\.c1/u);
         const warnings = summary.projects[0]?.warnings ?? [];
+        const expectedWarning =
+            'user candidate s1.c1 ("Answer in English here") has no Organizer outcome; its events stay unprocessed for a later pass';
+        assert.ok(warnings.includes(expectedWarning), warnings.join("\n"));
+        const session = getSession(env.store, "claude", "s1");
+        assert.equal(session?.processedRevision ?? null, null);
+        assert.equal(session?.attempts, 1);
         assert.equal(
-            warnings.some((entry) => /unhandled general preference candidate/iu.test(entry)),
-            false,
-            warnings.join("\n"),
+            session?.lastError,
+            'Organizer: did not handle user candidates "Answer in English here"',
+        );
+        assert.equal(
+            count(env, "SELECT COUNT(*) AS n FROM events WHERE processed_hash IS NOT NULL"),
+            0,
         );
     });
 });
@@ -861,8 +905,9 @@ describe("organizer soft batching", () => {
         const createdTitles = ["Shared working state", "Second batch item"];
         env.route({
             analyzer: () => analyzerReply(twelveCandidates()),
-            organizer: (_user, index) => ({
+            organizer: (user, index) => ({
                 summary: `Organizer batch ${index + 1}.`,
+                skipped: skipAll(user, ["s1.c1"]),
                 ops: [
                     createOp(createdTitles[Math.min(index, createdTitles.length - 1)]!, ["s1.c1"]),
                 ],
@@ -901,13 +946,14 @@ describe("organizer soft batching", () => {
         addBatchingSessions(env);
         env.route({
             analyzer: () => analyzerReply(twelveCandidates()),
-            organizer: [
-                {
-                    summary: "Organizer batch 1.",
-                    ops: [createOp("First batch item", ["s1.c1"])],
-                },
-                "not json",
-            ],
+            organizer: (user, index) =>
+                index === 0
+                    ? {
+                          summary: "Organizer batch 1.",
+                          skipped: skipAll(user, ["s1.c1"]),
+                          ops: [createOp("First batch item", ["s1.c1"])],
+                      }
+                    : "not json",
             global: { summary: "", ops: [] },
         });
 
