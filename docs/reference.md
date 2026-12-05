@@ -90,7 +90,10 @@ model is a provider and model id, for example `anthropic/claude-sonnet-4-5`. The
 can hold slashes, so `magpie/codex/gpt-6.1-sol` is the model `codex/gpt-6.1-sol` of the provider
 `magpie`. `dreaming.model` and `dreaming.thinking` set the default for the Session Analyzer and any
 stage without an override; `dreaming.stages.organizer`, `dreaming.stages.global` and
-`dreaming.stages.synthesis` can each override the model and thinking level independently. Each
+`dreaming.stages.synthesis` can each override the model and thinking level independently. An
+unknown or unconfigured `provider/id` override fails its stage instead of falling back to
+`dreaming.model` (syntactically invalid config values normalize to `null` on load or save, like
+other keys in `config.json`). Each
 model call clamps the requested thinking level to the levels the resolved model supports (models
 without configurable reasoning levels clamp to `off`), and `GET /api/providers`, `GET /api/status`,
 `lune-memory status` and the settings page surface both supported levels and any clamping. The
