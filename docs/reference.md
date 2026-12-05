@@ -148,11 +148,15 @@ is invalid is left out and reported, and the others still load.
 
 A scan replaces the `models` of the provider with the list of the endpoint. It reads the names, the
 context window, the output limit, the image input, the price and the reasoning levels as the
-endpoint states them. A model that lists `/v1/responses` as its only native endpoint gets the
+endpoint states them. For gateways that list `reasoning_levels` or `supported_reasoning_levels`,
+`none` or `off` maps to `thinkingLevelMap.off`, while omitting both marks `off: null` so always-on
+reasoning models clamp `off` upward instead of sending an unsupported disable level; Anthropic
+endpoints that advertise adaptive thinking or `capabilities.effort` also set
+`compat.forceAdaptiveThinking`. A model that lists `/v1/responses` as its only native endpoint gets the
 OpenAI Responses protocol. Switching between OpenAI and Anthropic also sets the model's base URL
 to match the SDK's `/v1` handling and keeps any gateway path prefix. A model that does not output
-text, such as an embedding model, is left out. Settings that a scan does not set, such as `compat`, belong to `modelOverrides`, which a
-scan keeps. The scan sends the key of the provider as `Authorization: Bearer`, or as `x-api-key`
+text, such as an embedding model, is left out. Additional settings that a scan does not set, such as
+custom `compat` flags, belong to `modelOverrides`, which a scan keeps. The scan sends the key of the provider as `Authorization: Bearer`, or as `x-api-key`
 with Anthropic Messages. Neither a scan nor a model call follows a redirect, because the request
 holds the key and, for a model call, the session text. A scan reports the new address without
 credentials or its query string; a model call reports the redirect status. Set the base URL to
