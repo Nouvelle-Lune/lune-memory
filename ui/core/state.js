@@ -14,7 +14,8 @@ export const API_NAMES = {
     "openai-responses": "OpenAI Responses",
     "anthropic-messages": "Anthropic Messages",
 };
-export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
+export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const DREAMING_OVERRIDE_STAGES = ["organizer", "global", "synthesis"];
 export const UNASSIGNED = "_unassigned";
 export const ACTIVITY_LIMIT = 60;
 

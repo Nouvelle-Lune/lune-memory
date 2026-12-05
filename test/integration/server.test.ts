@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import type { Item } from "../../src/core/types.ts";
@@ -642,5 +644,121 @@ describe("GET /api/memory/state synthesis", () => {
         const response = await daemon.api("GET", "/api/memory/state?project=p-two");
 
         assert.deepEqual(Object.keys(response.body.synthesis), ["p-two"]);
+    });
+});
+
+describe("status of Dreaming models", () => {
+    const MODELS = {
+        providers: {
+            acme: {
+                api: "openai-completions",
+                baseUrl: "https://example.invalid/v1",
+                models: [
+                    { id: "plain", reasoning: false },
+                    {
+                        id: "partial",
+                        reasoning: true,
+                        thinkingLevelMap: {
+                            minimal: null,
+                            low: "low",
+                            medium: null,
+                            high: "high",
+                            max: "max",
+                        },
+                    },
+                ],
+            },
+        },
+    };
+
+    async function configure(dreaming: Record<string, unknown>): Promise<void> {
+        writeFileSync(join(daemon.env.home, "models.json"), JSON.stringify(MODELS));
+        const before = await daemon.api("GET", "/api/config");
+        const response = await daemon.api("PUT", "/api/config", {
+            ...before.body,
+            dreaming: { ...before.body.dreaming, ...dreaming },
+        });
+        assert.equal(response.status, 200);
+    }
+
+    it("reports the clamped thinking level and reasoning support of every stage", async () => {
+        await configure({
+            model: "acme/plain",
+            thinking: "high",
+            stages: {
+                organizer: { model: "acme/partial", thinking: "max" },
+                global: { model: null, thinking: null },
+                synthesis: { model: "acme/partial", thinking: null },
+            },
+        });
+
+        const response = await daemon.api("GET", "/api/status");
+
+        assert.equal(response.status, 200);
+        const expected = {
+            model: "acme/plain",
+            thinking: "high",
+            effectiveThinking: "off",
+            reasoning: false,
+            stages: {
+                organizer: {
+                    model: "acme/partial",
+                    effectiveModel: "acme/partial",
+                    thinking: "max",
+                    effectiveThinking: "max",
+                    reasoning: true,
+                },
+                global: {
+                    model: null,
+                    effectiveModel: "acme/plain",
+                    thinking: null,
+                    effectiveThinking: "off",
+                    reasoning: false,
+                },
+                synthesis: {
+                    model: "acme/partial",
+                    effectiveModel: "acme/partial",
+                    thinking: null,
+                    effectiveThinking: "high",
+                    reasoning: true,
+                },
+            },
+        };
+        const actual = {
+            model: response.body.dreaming.model,
+            thinking: response.body.dreaming.thinking,
+            effectiveThinking: response.body.dreaming.effectiveThinking,
+            reasoning: response.body.dreaming.reasoning,
+            stages: response.body.dreaming.stages,
+        };
+
+        assert.deepEqual(actual, expected);
+        assert.deepEqual(daemon.service.status().dreaming, response.body.dreaming);
+    });
+
+    it("reports unknown capabilities when models.json does not load", async () => {
+        await configure({ model: "acme/plain", thinking: "high" });
+        writeFileSync(join(daemon.env.home, "models.json"), "{ not json");
+
+        const response = await daemon.api("GET", "/api/status");
+
+        assert.equal(response.status, 200);
+        assert.deepEqual(
+            {
+                effectiveThinking: response.body.dreaming.effectiveThinking,
+                reasoning: response.body.dreaming.reasoning,
+            },
+            { effectiveThinking: null, reasoning: null },
+        );
+        for (const stage of ["organizer", "global", "synthesis"]) {
+            assert.deepEqual(
+                {
+                    effectiveThinking: response.body.dreaming.stages[stage].effectiveThinking,
+                    reasoning: response.body.dreaming.stages[stage].reasoning,
+                },
+                { effectiveThinking: null, reasoning: null },
+                stage,
+            );
+        }
     });
 });

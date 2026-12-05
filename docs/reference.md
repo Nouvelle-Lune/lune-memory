@@ -47,32 +47,38 @@ each scheduled import, and `regenerate` writes them at once.
 `config.json` holds the settings. The settings page, `lune-memory config set` and `PUT
 /api/config` change it. An invalid value falls back to its default.
 
-| Key                             | Default                           | Meaning                                                                                                              |
-| ------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `harnesses.pi.enabled`          | `false`                           | Import Pi sessions                                                                                                   |
-| `harnesses.pi.root`             | `~/.pi/agent/sessions`            | Folder with Pi session files                                                                                         |
-| `harnesses.claude.enabled`      | `false`                           | Import Claude Code sessions                                                                                          |
-| `harnesses.claude.root`         | `~/.claude/projects`              | Folder with Claude Code sessions; follows `CLAUDE_CONFIG_DIR`                                                        |
-| `harnesses.codex.enabled`       | `false`                           | Import Codex sessions                                                                                                |
-| `harnesses.codex.root`          | `~/.codex/sessions`               | Folder with Codex sessions; follows `CODEX_HOME`                                                                     |
-| `harnesses.antigravity.enabled` | `false`                           | Import Antigravity sessions                                                                                          |
-| `harnesses.antigravity.root`    | `~/.gemini/antigravity-cli/brain` | Folder with Antigravity conversation folders; the IDE uses `~/.gemini/antigravity/brain`                             |
-| `importSeconds`                 | `60`                              | Seconds between imports in the daemon, at least 5                                                                    |
-| `autoStart`                     | `true`                            | Start the daemon when a hook, the MCP server or Pi needs it                                                          |
-| `retentionDays`                 | `0`                               | Days to keep imported sessions; 0 keeps everything                                                                   |
-| `generations`                   | `3`                               | Markdown generations to keep, 1 to 20                                                                                |
-| `dreaming.enabled`              | `true`                            | Run scheduled passes; a manual pass runs in any case                                                                 |
-| `dreaming.model`                | `null`                            | Model as `provider/id`; no model means no pass                                                                       |
-| `dreaming.thinking`             | `low`                             | Thinking level of the model calls                                                                                    |
-| `dreaming.idleHours`            | `6`                               | Idle time after the last change before a session takes part                                                          |
-| `dreaming.maxSessionsPerPass`   | `8`                               | Sessions (and total Analyzer windows) in one pass, 1 to 100                                                          |
-| `dreaming.maxCharsPerSession`   | `80000`                           | Event characters per Analyzer window of one session, at least 1000                                                   |
-| `dreaming.maxWindowsPerSession` | `4`                               | Consecutive Analyzer windows batched per long session before one Organizer commit, 1 to 16                           |
-| `dreaming.maxAttempts`          | `3`                               | Failed passes for one session revision or failed global passes in a row before Dreaming waits for a change, 1 to 100 |
-| `dreaming.concurrency`          | `3`                               | Analyzer calls at the same time, 1 to 16                                                                             |
-| `dreaming.scanMinutes`          | `10`                              | Minutes between scheduled scans, at least 1                                                                          |
-| `dreaming.historyDays`          | `30`                              | On first import of each session, older history goes to L4 only                                                       |
-| `dreaming.maxRetries`           | `2`                               | Provider retries for one model call, 0 to 10                                                                         |
+| Key                                  | Default                           | Meaning                                                                                                              |
+| ------------------------------------ | --------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `harnesses.pi.enabled`               | `false`                           | Import Pi sessions                                                                                                   |
+| `harnesses.pi.root`                  | `~/.pi/agent/sessions`            | Folder with Pi session files                                                                                         |
+| `harnesses.claude.enabled`           | `false`                           | Import Claude Code sessions                                                                                          |
+| `harnesses.claude.root`              | `~/.claude/projects`              | Folder with Claude Code sessions; follows `CLAUDE_CONFIG_DIR`                                                        |
+| `harnesses.codex.enabled`            | `false`                           | Import Codex sessions                                                                                                |
+| `harnesses.codex.root`               | `~/.codex/sessions`               | Folder with Codex sessions; follows `CODEX_HOME`                                                                     |
+| `harnesses.antigravity.enabled`      | `false`                           | Import Antigravity sessions                                                                                          |
+| `harnesses.antigravity.root`         | `~/.gemini/antigravity-cli/brain` | Folder with Antigravity conversation folders; the IDE uses `~/.gemini/antigravity/brain`                             |
+| `importSeconds`                      | `60`                              | Seconds between imports in the daemon, at least 5                                                                    |
+| `autoStart`                          | `true`                            | Start the daemon when a hook, the MCP server or Pi needs it                                                          |
+| `retentionDays`                      | `0`                               | Days to keep imported sessions; 0 keeps everything                                                                   |
+| `generations`                        | `3`                               | Markdown generations to keep, 1 to 20                                                                                |
+| `dreaming.enabled`                   | `true`                            | Run scheduled passes; a manual pass runs in any case                                                                 |
+| `dreaming.model`                     | `null`                            | Default model as `provider/id` for the Session Analyzer and any stage without an override                            |
+| `dreaming.thinking`                  | `low`                             | Default thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), clamped to the resolved model    |
+| `dreaming.stages.organizer.model`    | `null`                            | Optional `provider/id` override for Project Organizer and instruction-file checks (`null` inherits `dreaming.model`) |
+| `dreaming.stages.organizer.thinking` | `null`                            | Optional thinking override for Project Organizer (`null` inherits `dreaming.thinking`)                               |
+| `dreaming.stages.global.model`       | `null`                            | Optional `provider/id` override for the Global Pass (`null` inherits `dreaming.model`)                               |
+| `dreaming.stages.global.thinking`    | `null`                            | Optional thinking override for the Global Pass (`null` inherits `dreaming.thinking`)                                 |
+| `dreaming.stages.synthesis.model`    | `null`                            | Optional `provider/id` override for L2 Wiki and Project Index synthesis (`null` inherits `dreaming.model`)           |
+| `dreaming.stages.synthesis.thinking` | `null`                            | Optional thinking override for L2 synthesis (`null` inherits `dreaming.thinking`)                                    |
+| `dreaming.idleHours`                 | `6`                               | Idle time after the last change before a session takes part                                                          |
+| `dreaming.maxSessionsPerPass`        | `8`                               | Sessions (and total Analyzer windows) in one pass, 1 to 100                                                          |
+| `dreaming.maxCharsPerSession`        | `80000`                           | Event characters per Analyzer window of one session, at least 1000                                                   |
+| `dreaming.maxWindowsPerSession`      | `4`                               | Consecutive Analyzer windows batched per long session before one Organizer commit, 1 to 16                           |
+| `dreaming.maxAttempts`               | `3`                               | Failed passes for one session revision or failed global passes in a row before Dreaming waits for a change, 1 to 100 |
+| `dreaming.concurrency`               | `3`                               | Analyzer calls at the same time, 1 to 16                                                                             |
+| `dreaming.scanMinutes`               | `10`                              | Minutes between scheduled scans, at least 1                                                                          |
+| `dreaming.historyDays`               | `30`                              | On first import of each session, older history goes to L4 only                                                       |
+| `dreaming.maxRetries`                | `2`                               | Provider retries for one model call, 0 to 10                                                                         |
 
 A `~` at the start of a harness root expands to the home folder. A change to `importSeconds` or
 `scanMinutes` resets the daemon timers at once.
@@ -82,8 +88,14 @@ A `~` at the start of a harness root expands to the home folder. A change to `im
 Dreaming calls models through [pi-ai](https://www.npmjs.com/package/@earendil-works/pi-ai). The
 model is a provider and model id, for example `anthropic/claude-sonnet-4-5`. The id of a model
 can hold slashes, so `magpie/codex/gpt-6.1-sol` is the model `codex/gpt-6.1-sol` of the provider
-`magpie`. The settings page lists the providers and models that pi-ai knows, and those of
-`models.json`. Its model picker has a search box and one list of models for each provider.
+`magpie`. `dreaming.model` and `dreaming.thinking` set the default for the Session Analyzer and any
+stage without an override; `dreaming.stages.organizer`, `dreaming.stages.global` and
+`dreaming.stages.synthesis` can each override the model and thinking level independently. Each
+model call clamps the requested thinking level to the levels the resolved model supports (models
+without configurable reasoning levels clamp to `off`), and `GET /api/providers`, `GET /api/status`,
+`lune-memory status` and the settings page surface both supported levels and any clamping. The
+settings page lists the providers and models that pi-ai knows, and those of `models.json`. Its model
+picker has a search box and one list of models for each provider.
 
 A key in `credentials.json` has priority over the environment variable of the provider, for example
 `ANTHROPIC_API_KEY`. `lune-memory credential list` and `GET /api/credentials` show only the

@@ -193,6 +193,8 @@ export interface GlobalPassInput {
     itemPins?: EventPins;
     now?: number;
     signal?: AbortSignal;
+    /** Error when the global model failed to load; used instead of a generic missing-model error. */
+    modelError?: string;
     /** Failed passes in a row before the pass waits for new input. See `globalWork`. */
     maxAttempts?: number;
     /** A manual pass ignores the stop point. */
@@ -1155,7 +1157,11 @@ export async function runGlobalPass(
         );
         const warnings: string[] = [];
         if (work.model) {
-            if (!model) throw new Error("The global pass needs a model, and none is configured");
+            if (!model) {
+                throw new Error(
+                    input.modelError ?? "The global pass needs a model, and none is configured",
+                );
+            }
             const globalInput: GlobalInput = {
                 projects,
                 preferences: listItems(store, {

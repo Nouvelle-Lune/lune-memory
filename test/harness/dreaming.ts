@@ -18,6 +18,7 @@ import {
     fauxProvider,
     type FauxProviderHandle,
     type FauxResponseStep,
+    type Model,
     type Models,
 } from "@earendil-works/pi-ai";
 
@@ -160,6 +161,53 @@ function userText(content: unknown): string {
         .join("");
 }
 
+export function emptyCounters(): Record<Role, number> {
+    return {
+        analyzer: 0,
+        organizer: 0,
+        global: 0,
+        instruction: 0,
+        planner: 0,
+        consolidate: 0,
+        wiki: 0,
+        index: 0,
+    };
+}
+
+/**
+ * Faux response steps that answer by the role of the system prompt. `counters` keeps the reply
+ * index of each role across calls to route(), and `onCall` sees the model that answered.
+ */
+export function createScriptedSteps(
+    handlers: Handlers,
+    counters: Record<Role, number>,
+    onCall: (call: ModelCall, model: Model<string>) => void = () => {},
+): FauxResponseStep[] {
+    const step: FauxResponseStep = async (context, _options, _state, model) => {
+        const system = userText(
+            context.messages.find((message) => message.role === "system")?.content,
+        );
+        const role = roleOf(system);
+        const user = userText(context.messages.find((message) => message.role === "user")?.content);
+        onCall({ role, system, user }, model);
+        const index = counters[role]++;
+        const entry = handlers[role];
+        let reply: Reply | undefined;
+        if (typeof entry === "function") reply = await entry(user, index);
+        else if (Array.isArray(entry)) reply = entry[Math.min(index, entry.length - 1)];
+        else reply = entry;
+        if (reply === undefined) throw new Error(`No scripted reply for ${role}`);
+        const text =
+            typeof reply === "string"
+                ? reply
+                : role === "wiki" || role === "index"
+                  ? pageReply(reply as unknown as PageReplyInput)
+                  : JSON.stringify(reply);
+        return fauxAssistantMessage(text);
+    };
+    return Array.from({ length: 40 }, () => step);
+}
+
 /**
  * Isolated Dreaming environment: temp home, SQLite store, faux model registry and a fixed
  * clock. The environment variables that move the harness roots point into the temp home.
@@ -195,16 +243,7 @@ export function createDreamEnv(
     const models = createModels();
     models.setProvider(faux.provider);
     const calls: ModelCall[] = [];
-    const counters: Record<Role, number> = {
-        analyzer: 0,
-        organizer: 0,
-        global: 0,
-        instruction: 0,
-        planner: 0,
-        consolidate: 0,
-        wiki: 0,
-        index: 0,
-    };
+    const counters = emptyCounters();
 
     t.after(() => {
         store.close();
@@ -224,31 +263,7 @@ export function createDreamEnv(
         models,
         calls,
         route(handlers) {
-            const step: FauxResponseStep = async (context) => {
-                const system = userText(
-                    context.messages.find((message) => message.role === "system")?.content,
-                );
-                const role = roleOf(system);
-                const user = userText(
-                    context.messages.find((message) => message.role === "user")?.content,
-                );
-                calls.push({ role, system, user });
-                const index = counters[role]++;
-                const entry = handlers[role];
-                let reply: Reply | undefined;
-                if (typeof entry === "function") reply = await entry(user, index);
-                else if (Array.isArray(entry)) reply = entry[Math.min(index, entry.length - 1)];
-                else reply = entry;
-                if (reply === undefined) throw new Error(`No scripted reply for ${role}`);
-                const text =
-                    typeof reply === "string"
-                        ? reply
-                        : role === "wiki" || role === "index"
-                          ? pageReply(reply as unknown as PageReplyInput)
-                          : JSON.stringify(reply);
-                return fauxAssistantMessage(text);
-            };
-            faux.setResponses(Array.from({ length: 40 }, () => step));
+            faux.setResponses(createScriptedSteps(handlers, counters, (call) => calls.push(call)));
         },
         pass(options = {}) {
             return runDreamingPass(store, paths, config, {

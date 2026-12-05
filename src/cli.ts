@@ -10,7 +10,14 @@ import { ensureDaemon, spawnDaemon, waitForDaemon } from "./client/connection.ts
 import { MemoryClient } from "./client/memory-client.ts";
 import { memoryHome, type MemoryConfig } from "./core/config.ts";
 import { memoryPaths, UNASSIGNED, type MemoryPaths } from "./core/paths.ts";
-import { HARNESSES, isHarness, isLocatorKind, LOCATOR_KINDS, type Harness } from "./core/types.ts";
+import {
+    DREAMING_OVERRIDE_STAGES,
+    HARNESSES,
+    isHarness,
+    isLocatorKind,
+    LOCATOR_KINDS,
+    type Harness,
+} from "./core/types.ts";
 import { errorMessage, packageVersion, pidAlive } from "./core/util.ts";
 import type { PassSummary } from "./dreaming/index.ts";
 import type { ImportSummary } from "./ingest/importer.ts";
@@ -629,6 +636,18 @@ async function dreamCommand(ctx: Context): Promise<number> {
     return result.status === "failed" ? 1 : 0;
 }
 
+function formatThinkingStatus(
+    configured: string,
+    effective: string | null | undefined,
+    reasoning: boolean | null | undefined,
+): string {
+    if (effective && effective !== configured) {
+        const reason = reasoning === false ? "no configurable reasoning" : "model limit";
+        return `${configured} (effective ${effective}, ${reason})`;
+    }
+    return configured;
+}
+
 async function statusCommand(ctx: Context): Promise<number> {
     const status = await admin<MemoryStatus & { daemon?: unknown }>(
         ctx,
@@ -652,8 +671,23 @@ async function statusCommand(ctx: Context): Promise<number> {
     const dreaming = status.dreaming;
     ctx.out(
         `Dreaming: ${dreaming.enabled ? "on" : "off"}, model ${dreaming.model ?? "none"}, ` +
-            `thinking ${dreaming.thinking}`,
+            `thinking ${formatThinkingStatus(dreaming.thinking, dreaming.effectiveThinking, dreaming.reasoning)}`,
     );
+    const stageOverrides: string[] = [];
+    for (const stage of DREAMING_OVERRIDE_STAGES) {
+        const entry = dreaming.stages?.[stage];
+        if (!entry || (entry.model === null && entry.thinking === null)) continue;
+        const modelText = entry.model ?? `${entry.effectiveModel ?? "none"} (default)`;
+        const thinkingText = formatThinkingStatus(
+            entry.thinking ?? dreaming.thinking,
+            entry.effectiveThinking,
+            entry.reasoning,
+        );
+        stageOverrides.push(`${stage}: ${modelText}, thinking ${thinkingText}`);
+    }
+    if (stageOverrides.length) {
+        ctx.out(`Dreaming stages: ${stageOverrides.join("; ")}`);
+    }
     const counts = status.counts;
     ctx.out(
         `Projects ${counts.projects}, sessions ${counts.sessions} (${counts.unprocessed} ` +

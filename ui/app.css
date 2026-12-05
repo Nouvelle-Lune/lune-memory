@@ -836,6 +836,30 @@ code {
     font-size: 13px;
 }
 
+.stage-note {
+    margin: 0 0 12px;
+}
+
+.stage-group {
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+}
+
+.stage-group-head {
+    margin-bottom: 4px;
+}
+
+.stage-group-head h3 {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.stage-group > .setting:first-of-type {
+    border-top: 0;
+}
+
 .range {
     color: var(--faint);
 }

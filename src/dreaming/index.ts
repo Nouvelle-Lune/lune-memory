@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
-import type { DreamingConfig, MemoryConfig } from "../core/config.ts";
+import { resolveDreamingStage, type DreamingConfig, type MemoryConfig } from "../core/config.ts";
 import type { MemoryPaths } from "../core/paths.ts";
-import type { Project } from "../core/types.ts";
+import type { DreamingStage, Project } from "../core/types.ts";
 import { errorMessage, mapLimit, newId, nowIso, takePidLock } from "../core/util.ts";
 import { regenerateProjection } from "../memory/projection.ts";
 import {
@@ -55,6 +55,7 @@ import {
     type DreamingModel,
     type Usage,
 } from "./model.ts";
+import { loadModelRegistry, type ModelRegistry } from "./providers/registry.ts";
 import {
     EVENT_CHARS,
     organizeProject,
@@ -103,6 +104,8 @@ export interface DreamOptions {
     signal?: AbortSignal;
     /** Model to use instead of the configured one. Tests give a faux model. */
     model?: DreamingModel;
+    /** Per-stage models for tests. Overrides `model` and configured stage models. */
+    stageModels?: Partial<Record<DreamingStage, DreamingModel>>;
     /** Model registry for the configured model. Tests give a registry with the faux provider. */
     models?: Models;
     onEvent?: (event: DreamEvent) => void;
@@ -372,36 +375,78 @@ async function runLocked(
         }
     }
 
-    const needModel =
-        found.eligible.length > 0 ||
-        [...work.values()].some(needsModel) ||
-        globalWork(
-            store,
-            [],
-            workOptions({ maxAttempts: config.dreaming.maxAttempts, force: options.force }),
-        ).model;
-    let model: DreamingModel | null = options.model ?? null;
-    let triedModel = false;
-    const ensureModel = (): void => {
-        if (model || triedModel) return;
-        triedModel = true;
-        if (!config.dreaming.model) {
-            summary.status = "no-model";
-            summary.errors.push(
-                "Dreaming has work but no model is configured. Set dreaming.model in the settings.",
-            );
-        } else {
-            try {
-                model = createDreamingModel(config.dreaming, paths, {
-                    ...(options.models ? { models: options.models } : {}),
-                });
-            } catch (error) {
-                summary.status = "no-model";
-                summary.errors.push(errorMessage(error));
-            }
+    type StageModelResult =
+        | { ok: true; model: DreamingModel }
+        | { ok: false; missing: boolean; error: string };
+    let loadedRegistry: ModelRegistry | null = null;
+    const stageResults = new Map<DreamingStage, StageModelResult>();
+    const modelCache = new Map<string, DreamingModel>();
+    let hadModelError = false;
+    const pushError = (message: string): void => {
+        if (!summary.errors.includes(message)) summary.errors.push(message);
+    };
+    const resolveStageModel = (stage: DreamingStage): StageModelResult => {
+        const cached = stageResults.get(stage);
+        if (cached) return cached;
+        const injected = options.stageModels?.[stage] ?? options.model;
+        if (injected) {
+            const result: StageModelResult = { ok: true, model: injected };
+            stageResults.set(stage, result);
+            return result;
+        }
+        const resolved = resolveDreamingStage(config.dreaming, stage);
+        if (!resolved.model) {
+            const result: StageModelResult = {
+                ok: false,
+                missing: true,
+                error: "Dreaming has work but no model is configured. Set dreaming.model in the settings.",
+            };
+            stageResults.set(stage, result);
+            return result;
+        }
+        const cacheKey = `${resolved.model}\0${resolved.thinking}`;
+        const shared = modelCache.get(cacheKey);
+        if (shared) {
+            const result: StageModelResult = { ok: true, model: shared };
+            stageResults.set(stage, result);
+            return result;
+        }
+        if (!options.models && !loadedRegistry) {
+            loadedRegistry = loadModelRegistry(paths);
+        }
+        try {
+            const created = createDreamingModel(config.dreaming, paths, {
+                stage,
+                ...(options.models
+                    ? { models: options.models }
+                    : loadedRegistry
+                      ? { registry: loadedRegistry }
+                      : {}),
+            });
+            modelCache.set(cacheKey, created);
+            const result: StageModelResult = { ok: true, model: created };
+            stageResults.set(stage, result);
+            return result;
+        } catch (error) {
+            const result: StageModelResult = {
+                ok: false,
+                missing: false,
+                error: errorMessage(error),
+            };
+            stageResults.set(stage, result);
+            return result;
         }
     };
-    if (needModel) ensureModel();
+
+    let analyzerModel: DreamingModel | null = null;
+    if (found.eligible.length > 0) {
+        const resolved = resolveStageModel("analyzer");
+        if (resolved.ok) analyzerModel = resolved.model;
+        else {
+            hadModelError = true;
+            pushError(resolved.error);
+        }
+    }
 
     const snapshots = expandSnapshots(store, found.eligible, config.dreaming);
     const itemProjects = new Set([
@@ -427,7 +472,7 @@ async function runLocked(
 
     // Without a model, only closed branches with nothing left on them can close.
     const results: AnalyzerResult[] = [];
-    if (model && snapshots.length) {
+    if (analyzerModel && snapshots.length) {
         const inputs: AnalyzerInput[] = [];
         const failedInstructions = new Set<string>();
         for (const snapshot of snapshots) {
@@ -449,7 +494,7 @@ async function runLocked(
                 kind: "project",
                 projectId: snapshot.projectId,
                 trigger,
-                model: model.ref,
+                model: analyzerModel.ref,
                 snapshots: [snapshot],
                 error: `Instruction files: ${files.message}`,
                 usage: emptyUsage(),
@@ -458,7 +503,7 @@ async function runLocked(
         if (inputs.length) {
             results.push(
                 ...(await analyzeSessions(
-                    model,
+                    analyzerModel,
                     inputs,
                     config.dreaming.concurrency,
                     options.signal,
@@ -467,7 +512,7 @@ async function runLocked(
             summary.called = true;
         }
     }
-    const modelRef = model?.ref ?? null;
+    const modelRef = analyzerModel?.ref ?? null;
     const globalResults: AnalyzerResult[] = [];
     const resultsBySession = new Map<string, AnalyzerResult[]>();
     for (const result of results) {
@@ -536,15 +581,32 @@ async function runLocked(
         }
     }
 
-    const projects = [...work.values()].filter((entry) => model || !needsModel(entry));
+    const allProjects = [...work.values()];
+    let organizerModel: DreamingModel | null = null;
+    let organizerError: string | null = null;
+    if (allProjects.some(needsModel)) {
+        const resolved = resolveStageModel("organizer");
+        if (resolved.ok) organizerModel = resolved.model;
+        else {
+            hadModelError = true;
+            organizerError = resolved.error;
+            pushError(resolved.error);
+        }
+    }
+    // Keep analyzed project results in the run list even when the Organizer model failed to load,
+    // so their failure and Analyzer usage are recorded instead of silently dropped.
+    const projects = allProjects.filter(
+        (entry) => organizerModel || !needsModel(entry) || entry.results.length > 0,
+    );
     const outcomes = await mapLimit(projects, config.dreaming.concurrency, (entry) =>
-        runProject(store, model, entry, {
+        runProject(store, organizerModel, entry, {
             pass,
             trigger,
             now,
             signal: options.signal,
             itemPins,
             instructions,
+            ...(organizerError ? { modelError: organizerError } : {}),
         }),
     );
     for (const outcome of outcomes) {
@@ -561,14 +623,27 @@ async function runLocked(
     }
 
     const retry = workOptions({ maxAttempts: config.dreaming.maxAttempts, force: options.force });
-    if (model || !globalWork(store, globalResults, retry).model) {
-        const global = await runGlobalPass(store, model, {
+    const pendingGlobal = globalWork(store, globalResults, retry);
+    let globalModel: DreamingModel | null = null;
+    let globalModelError: string | null = null;
+    if (pendingGlobal.model) {
+        const resolved = resolveStageModel("global");
+        if (resolved.ok) globalModel = resolved.model;
+        else {
+            hadModelError = true;
+            globalModelError = resolved.error;
+            pushError(resolved.error);
+        }
+    }
+    if (globalModel || !pendingGlobal.model || globalResults.length > 0) {
+        const global = await runGlobalPass(store, globalModel, {
             pass,
             trigger,
             results: globalResults,
             itemPins,
             now,
             ...retry,
+            ...(globalModelError ? { modelError: globalModelError } : {}),
             ...(options.signal ? { signal: options.signal } : {}),
         });
         if (global.status !== "skipped") {
@@ -609,23 +684,45 @@ async function runLocked(
             error,
         });
     }
-    if (synthesis.length) ensureModel();
-    const synthesisModel = model ? limitSynthesisCalls(model, config.dreaming.concurrency) : null;
+    let synthesisModel: DreamingModel | null = null;
+    let synthesisModelError: { missing: boolean; error: string } | null = null;
+    if (synthesis.length) {
+        const resolved = resolveStageModel("synthesis");
+        if (resolved.ok) {
+            synthesisModel = limitSynthesisCalls(resolved.model, config.dreaming.concurrency);
+        } else {
+            hadModelError = true;
+            synthesisModelError = { missing: resolved.missing, error: resolved.error };
+            pushError(resolved.error);
+        }
+    }
     const synthesisOutcomes = await mapLimit(
         synthesis,
         config.dreaming.concurrency,
         async ({ projectId, facts, trigger }) => {
             emit("synthesis_started", { projectId, trigger });
-            let outcome: SynthesisPassResult = {
-                projectId,
-                trigger,
-                status: "skipped",
-                runId: null,
-                counts: null,
-                summary: "No Dreaming model is available.",
-                warnings: [],
-                error: null,
-            };
+            let outcome: SynthesisPassResult =
+                synthesisModelError && !synthesisModelError.missing
+                    ? {
+                          projectId,
+                          trigger,
+                          status: "failed",
+                          runId: null,
+                          counts: null,
+                          summary: "",
+                          warnings: [],
+                          error: synthesisModelError.error,
+                      }
+                    : {
+                          projectId,
+                          trigger,
+                          status: "skipped",
+                          runId: null,
+                          counts: null,
+                          summary: "No Dreaming model is available.",
+                          warnings: [],
+                          error: null,
+                      };
             try {
                 if (synthesisModel) {
                     const run = await synthesizeProject(store, synthesisModel, {
@@ -675,7 +772,10 @@ async function runLocked(
         summary.projects.filter((entry) => entry.status === "failed").length +
         (summary.global?.status === "failed" ? 1 : 0) +
         summary.synthesis.filter((entry) => entry.status === "failed").length;
-    if (summary.status === "no-model") return;
+    if (hadModelError && !committed) {
+        summary.status = "no-model";
+        return;
+    }
     if (failures === 0 && !summary.errors.length) {
         summary.status = committed || summary.trivial ? "ok" : "idle";
     } else {
@@ -868,6 +968,7 @@ interface ProjectContext {
     signal: AbortSignal | undefined;
     itemPins: EventPins;
     instructions: InstructionCache;
+    modelError?: string;
 }
 
 async function runProject(
@@ -968,7 +1069,11 @@ async function runProjectBatch(
             files = read;
         }
         if (needsOrganizer(work)) {
-            if (!model) throw new Error("The Organizer needs a model, and none is configured");
+            if (!model) {
+                throw new Error(
+                    context.modelError ?? "The Organizer needs a model, and none is configured",
+                );
+            }
             const input: OrganizerInput = {
                 projectId: project.id,
                 projectName: project.name,
@@ -1002,7 +1107,10 @@ async function runProjectBatch(
         let review: InstructionReview | undefined;
         if (work.instructionCheck) {
             if (!model) {
-                throw new Error("The instruction check needs a model, and none is configured");
+                throw new Error(
+                    context.modelError ??
+                        "The instruction check needs a model, and none is configured",
+                );
             }
             const views = instructionViews(files, readSnapshots(store, project.id));
             // The check sees the items before note review and the Organizer ops, which commit

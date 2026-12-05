@@ -5,6 +5,10 @@ import { actionButton, toast } from "../core/dom.js";
 import { t } from "../core/i18n.js";
 import { state } from "../core/state.js";
 
+function synthesisModelOf(dreaming) {
+    return dreaming?.stages?.synthesis?.effectiveModel ?? dreaming?.model ?? null;
+}
+
 /** Start an L2 synthesis for one project in the background. */
 export function synthesizeButton(id, projectId, className = "btn small") {
     return actionButton(
@@ -17,9 +21,13 @@ export function synthesizeButton(id, projectId, className = "btn small") {
         {
             className,
             unavailable: () =>
-                Boolean(!projectId || state.status?.daemon?.busy || !state.status?.dreaming?.model),
+                Boolean(
+                    !projectId ||
+                    state.status?.daemon?.busy ||
+                    !synthesisModelOf(state.status?.dreaming),
+                ),
             unavailableTitle: () => {
-                if (!state.status?.dreaming?.model) return t("noModelNotice");
+                if (!synthesisModelOf(state.status?.dreaming)) return t("noModelNotice");
                 if (state.status?.daemon?.busy) return t("dreamingActive");
                 return null;
             },

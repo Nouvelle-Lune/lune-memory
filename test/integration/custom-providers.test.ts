@@ -262,10 +262,45 @@ test("a provider is scanned on add and its models are written to models.json", a
     );
     const { providers } = await env.service.providers();
     assert.deepEqual(providers.find((candidate) => candidate.id === "acme")?.models, [
-        { id: "acme-1", name: "Acme One", reasoning: true, contextWindow: 200000 },
-        { id: "acme-2", name: "acme-2", reasoning: false, contextWindow: 128000 },
+        {
+            id: "acme-1",
+            name: "Acme One",
+            reasoning: true,
+            thinkingLevels: ["off", "minimal", "low", "medium", "high"],
+            contextWindow: 200000,
+        },
+        {
+            id: "acme-2",
+            name: "acme-2",
+            reasoning: false,
+            thinkingLevels: ["off"],
+            contextWindow: 128000,
+        },
     ]);
     assert.equal(firstRequest(endpoint).headers.authorization, `Bearer ${KEY}`);
+});
+
+test("a scanned model exposes only the reasoning levels that its endpoint lists", async (t) => {
+    const { env, endpoint } = await createEnvWithModels(t, [
+        { id: "acme-reasoner", reasoning_levels: ["low", "high", "max"] },
+    ]);
+
+    await env.service.addProvider({
+        id: "acme",
+        api: "openai-completions",
+        baseUrl: `${endpoint.url}/v1`,
+    });
+
+    const { providers } = await env.service.providers();
+    assert.deepEqual(providers.find((candidate) => candidate.id === "acme")?.models, [
+        {
+            id: "acme-reasoner",
+            name: "acme-reasoner",
+            reasoning: true,
+            thinkingLevels: ["off", "low", "high", "max"],
+            contextWindow: 128000,
+        },
+    ]);
 });
 
 test("a failed scan keeps the provider and reports the error", async (t) => {

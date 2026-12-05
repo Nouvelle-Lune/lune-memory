@@ -24,7 +24,13 @@ import {
     t,
     usageText,
 } from "../core/i18n.js";
-import { HARNESS_NAMES, HARNESSES, navigateTo, state } from "../core/state.js";
+import {
+    DREAMING_OVERRIDE_STAGES,
+    HARNESS_NAMES,
+    HARNESSES,
+    navigateTo,
+    state,
+} from "../core/state.js";
 
 let reloadStatus = () => Promise.resolve();
 
@@ -80,6 +86,22 @@ export function renderActivity() {
     );
 }
 
+function hasAnyDreamingModel(dreaming) {
+    if (!dreaming) return false;
+    if (dreaming.model) return true;
+    return DREAMING_OVERRIDE_STAGES.some((stage) => Boolean(dreaming.stages?.[stage]?.model));
+}
+
+function formatThinkingFact(configured, effective) {
+    if (effective && effective !== configured) {
+        return t("thinkingClampedOption", {
+            requested: enumLabel("thinking", configured),
+            effective: enumLabel("thinking", effective),
+        });
+    }
+    return enumLabel("thinking", configured);
+}
+
 export function renderOverview() {
     const status = state.status;
     if (!status) return loading();
@@ -87,7 +109,7 @@ export function renderOverview() {
     const items = Object.values(counts.items ?? {}).reduce((sum, n) => sum + Number(n || 0), 0);
     const busy = Boolean(status.daemon?.busy);
     const dreaming = status.dreaming ?? {};
-    const noModel = !dreaming.model;
+    const noModel = !hasAnyDreamingModel(dreaming);
 
     const importButton = actionButton("import-now", t("importNow"), async () => {
         const result = await api("POST", "/api/import", {});
@@ -114,7 +136,7 @@ export function renderOverview() {
         {
             className: "btn primary",
             unavailable: () =>
-                Boolean(state.status?.daemon?.busy || !state.status?.dreaming?.model),
+                Boolean(state.status?.daemon?.busy || !hasAnyDreamingModel(state.status?.dreaming)),
         },
     );
     const regenerateButton = actionButton("regenerate-views", t("regenerateViews"), async () => {
@@ -138,6 +160,19 @@ export function renderOverview() {
         );
     });
     const passUsage = usageText(pass?.usage);
+
+    const stageOverrideRows = DREAMING_OVERRIDE_STAGES.flatMap((stage) => {
+        const entry = dreaming.stages?.[stage];
+        if (!entry || (entry.model === null && entry.thinking === null)) return [];
+        const configuredThinking = entry.thinking ?? dreaming.thinking ?? "low";
+        return [
+            fact(t(`stage.${stage}`), [
+                entry.effectiveModel ? h("code", {}, entry.effectiveModel) : t("none"),
+                " · ",
+                formatThinkingFact(configuredThinking, entry.effectiveThinking),
+            ]),
+        ];
+    });
 
     return [
         status.viewsError
@@ -200,7 +235,11 @@ export function renderOverview() {
                     "dl",
                     { class: "facts" },
                     fact(t("model"), dreaming.model ? h("code", {}, dreaming.model) : t("none")),
-                    fact(t("thinking"), enumLabel("thinking", dreaming.thinking ?? "low")),
+                    fact(
+                        t("thinking"),
+                        formatThinkingFact(dreaming.thinking ?? "low", dreaming.effectiveThinking),
+                    ),
+                    ...stageOverrideRows,
                     fact(t("schedule"), t(dreaming.enabled ? "on" : "manualPassesOnly")),
                     fact(
                         t("lastPass"),

@@ -153,7 +153,7 @@ export interface EventRow {
     processedChars: number | null;
 }
 
-export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const THINKING_LEVELS: readonly Thinking[] = [
     "off",
@@ -162,6 +162,19 @@ export const THINKING_LEVELS: readonly Thinking[] = [
     "medium",
     "high",
     "xhigh",
+    "max",
+];
+
+/** Dreaming pipeline stages that call a model. */
+export type DreamingStage = "analyzer" | "organizer" | "global" | "synthesis";
+
+/** Upper Dreaming stages that can override the default dreaming model or thinking level. */
+export type DreamingOverrideStage = "organizer" | "global" | "synthesis";
+
+export const DREAMING_OVERRIDE_STAGES: readonly DreamingOverrideStage[] = [
+    "organizer",
+    "global",
+    "synthesis",
 ];
 
 /** Tag that wraps injected L1 context. Text that contains it is memory-derived. */

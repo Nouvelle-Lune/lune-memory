@@ -10,7 +10,16 @@ import type { MemoryService, ServiceEvent, ServiceListener } from "../../src/ser
 class FakeService {
     config = {
         importSeconds: 60,
-        dreaming: { enabled: true, model: "test/model" as string | null, scanMinutes: 10 },
+        dreaming: {
+            enabled: true,
+            model: "test/model" as string | null,
+            scanMinutes: 10,
+            stages: {
+                organizer: { model: null as string | null },
+                global: { model: null as string | null },
+                synthesis: { model: null as string | null },
+            },
+        },
     };
     imports = 0;
     importError: Error | null = null;
@@ -166,6 +175,18 @@ describe("passes", () => {
         service.config.dreaming.enabled = false;
         assert.equal(await scheduler.runScan(), null);
         assert.equal(service.dreams.length, 0);
+    });
+
+    it("scan runs when only a stage override has a model", async () => {
+        service.config.dreaming.model = null;
+        service.config.dreaming.stages.synthesis.model = "test/synthesis";
+
+        const scan = scheduler.runScan();
+
+        assert.equal(service.dreams.length, 1);
+        assert.equal(service.dreams[0]?.trigger, "scan");
+        service.pending[0]?.(summary("ok"));
+        assert.equal((await scan)?.status, "ok");
     });
 
     it("scan skips while a pass is active and otherwise runs a scan pass", async () => {

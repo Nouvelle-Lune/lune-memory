@@ -30,6 +30,7 @@ import {
 import {
     API_NAMES,
     CONFIG_SECTIONS,
+    DREAMING_OVERRIDE_STAGES,
     HARNESS_NAMES,
     HARNESSES,
     navigateTo,
@@ -63,7 +64,10 @@ function setPath(object, path, value) {
     const keys = path.split(".");
     const last = keys.pop();
     let target = object;
-    for (const key of keys) target = target[key];
+    for (const key of keys) {
+        if (!target[key] || typeof target[key] !== "object") target[key] = {};
+        target = target[key];
+    }
     target[last] = value;
 }
 
@@ -202,7 +206,7 @@ function textControl(path, label, hint) {
     );
 }
 
-function selectControl(path, label, options, hint) {
+function selectControl(path, label, options, hint, { onChange } = {}) {
     const id = `cfg-${path}`;
     const current = getPath(state.draft, path) ?? "";
     return h(
@@ -220,7 +224,10 @@ function selectControl(path, label, options, hint) {
                 id,
                 class: "input select",
                 disabled: state.savingConfig,
-                onchange: (event) => setDraft(path, event.target.value || null),
+                onchange: (event) => {
+                    setDraft(path, event.target.value || null);
+                    onChange?.();
+                },
             },
             options(current),
         ),
@@ -333,6 +340,36 @@ function providerOfModel(ref) {
     return (state.providers ?? []).find((provider) => ref.startsWith(`${provider.id}/`)) ?? null;
 }
 
+function modelEntryOf(ref) {
+    const provider = providerOfModel(ref);
+    const model = provider?.models.find((entry) => `${provider.id}/${entry.id}` === ref) ?? null;
+    return { provider, model };
+}
+
+function supportedThinkingOf(model) {
+    if (!model) return THINKING;
+    if (Array.isArray(model.thinkingLevels) && model.thinkingLevels.length > 0) {
+        return model.thinkingLevels;
+    }
+    return model.reasoning ? THINKING : ["off"];
+}
+
+// Mirror pi-ai's clampThinkingLevel order (search upward first, then downward).
+function clampThinkingForModel(model, level) {
+    if (!model) return null;
+    const available = supportedThinkingOf(model);
+    if (available.includes(level)) return level;
+    const index = THINKING.indexOf(level);
+    if (index === -1) return available[0] ?? "off";
+    for (let i = index; i < THINKING.length; i++) {
+        if (available.includes(THINKING[i])) return THINKING[i];
+    }
+    for (let i = index - 1; i >= 0; i--) {
+        if (available.includes(THINKING[i])) return THINKING[i];
+    }
+    return available[0] ?? "off";
+}
+
 function contextText(tokens) {
     if (tokens >= 1_000_000) return `${Number((tokens / 1_000_000).toFixed(1))}M`;
     if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`;
@@ -349,14 +386,13 @@ function providersNotice() {
     );
 }
 
-function modelControl(path, label, hint) {
+function modelControl(path, label, hint, { emptyLabel, clearLabel } = {}) {
     const id = `cfg-${path}`;
     const current = getPath(state.draft, path) ?? "";
-    const provider = providerOfModel(current);
-    const model = provider?.models.find((entry) => `${provider.id}/${entry.id}` === current);
+    const { provider, model } = modelEntryOf(current);
     let shown;
     if (!state.providers) shown = h("span", { class: "muted" }, t("loadingProviders"));
-    else if (!current) shown = h("span", { class: "muted" }, t("noDreamingModel"));
+    else if (!current) shown = h("span", { class: "muted" }, emptyLabel ?? t("noDreamingModel"));
     else {
         shown = [
             h("span", { class: "picker-name" }, model ? model.name || model.id : current),
@@ -378,11 +414,15 @@ function modelControl(path, label, hint) {
         h("span", { class: "picker-text" }, shown),
     );
     button.addEventListener("click", () =>
-        pickModel(current, (ref) => {
-            setDraft(path, ref);
-            callbacks.renderView();
-            $(id)?.focus({ preventScroll: true });
-        }),
+        pickModel(
+            current,
+            (ref) => {
+                setDraft(path, ref);
+                callbacks.renderView();
+                $(id)?.focus({ preventScroll: true });
+            },
+            { clearLabel },
+        ),
     );
     return h(
         "div",
@@ -397,7 +437,7 @@ function modelControl(path, label, hint) {
     );
 }
 
-function pickModel(current, onPick) {
+function pickModel(current, onPick, { clearLabel } = {}) {
     const providers = (state.providers ?? [])
         .filter((provider) => provider.models.length > 0)
         .sort(
@@ -539,7 +579,7 @@ function pickModel(current, onPick) {
                           class: "btn ghost picker-clear",
                           onclick: () => pick(null),
                       },
-                      t("clearModel"),
+                      clearLabel ?? t("clearModel"),
                   )
                 : null,
             h(
@@ -568,38 +608,154 @@ function pickModel(current, onPick) {
     body.querySelector('.picker-model[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
 }
 
+function providerKeyNotice(provider) {
+    if (!provider || provider.configured) return null;
+    return h(
+        "div",
+        { class: "notice warning" },
+        t("providerNeedsKey", { provider: provider.name }),
+        " ",
+        h("a", { href: "#models" }, t("addKey")),
+    );
+}
+
+function thinkingControl(
+    path,
+    label,
+    hint,
+    { effectiveModelRef, allowInherit = false, inheritedThinking = "low" } = {},
+) {
+    const id = `cfg-${path}`;
+    const raw = getPath(state.draft, path) ?? null;
+    const requested = raw ?? inheritedThinking;
+    const { model } = modelEntryOf(effectiveModelRef);
+    const supported = supportedThinkingOf(model);
+    const effective = clampThinkingForModel(model, requested);
+    const clamped = effective !== null && effective !== requested;
+    const noReasoning = model !== null && model.reasoning === false;
+    const modelLabel = model ? model.name || model.id : effectiveModelRef;
+
+    const control = selectControl(
+        path,
+        label,
+        (current) => {
+            const options = [];
+            if (allowInherit) {
+                options.push(
+                    h(
+                        "option",
+                        { value: "", selected: current === "" },
+                        t("followDefaultThinking", {
+                            level: enumLabel("thinking", inheritedThinking),
+                        }),
+                    ),
+                );
+            }
+            if (current && !supported.includes(current)) {
+                options.push(
+                    h(
+                        "option",
+                        { value: current, selected: true },
+                        t("thinkingClampedOption", {
+                            requested: enumLabel("thinking", current),
+                            effective: enumLabel("thinking", effective ?? "off"),
+                        }),
+                    ),
+                );
+            }
+            for (const level of supported) {
+                options.push(
+                    h(
+                        "option",
+                        { value: level, selected: level === current },
+                        enumLabel("thinking", level),
+                    ),
+                );
+            }
+            return options;
+        },
+        noReasoning && !clamped ? t("modelNoReasoningHint") : hint,
+        {
+            onChange: () => {
+                callbacks.renderView();
+                $(id)?.focus({ preventScroll: true });
+            },
+        },
+    );
+
+    const notice = clamped
+        ? h(
+              "div",
+              { class: "notice warning" },
+              noReasoning
+                  ? t("modelNoReasoningNotice", { model: modelLabel })
+                  : t("thinkingClampedNotice", {
+                        model: modelLabel,
+                        requested: enumLabel("thinking", requested),
+                        effective: enumLabel("thinking", effective),
+                    }),
+          )
+        : null;
+
+    return [control, notice];
+}
+
 export function renderDreaming() {
     if (!state.draft) return loading();
-    const model = state.draft.dreaming.model;
-    const provider = providerOfModel(model);
+    const defaultModel = state.draft.dreaming.model;
+    const defaultThinking = state.draft.dreaming.thinking ?? "low";
+    const { provider } = modelEntryOf(defaultModel);
     return [
         card(
             t("model"),
             state.providers ? null : h("span", { class: "muted small" }, t("loadingProviders")),
             modelControl("dreaming.model", t("dreamingModel"), t("dreamingModelHint")),
             providersNotice(),
-            provider && !provider.configured
-                ? h(
-                      "div",
-                      { class: "notice warning" },
-                      t("providerNeedsKey", { provider: provider.name }),
-                      " ",
-                      h("a", { href: "#models" }, t("addKey")),
-                  )
-                : null,
-            selectControl(
-                "dreaming.thinking",
-                t("thinkingLevel"),
-                (current) =>
-                    THINKING.map((level) =>
-                        h(
-                            "option",
-                            { value: level, selected: level === current },
-                            enumLabel("thinking", level),
-                        ),
+            providerKeyNotice(provider),
+            ...thinkingControl("dreaming.thinking", t("thinkingLevel"), t("thinkingHint"), {
+                effectiveModelRef: defaultModel,
+            }),
+        ),
+        card(
+            t("stageOverrides"),
+            null,
+            h("p", { class: "card-note stage-note" }, t("stageOverridesHint")),
+            ...DREAMING_OVERRIDE_STAGES.map((stage) => {
+                const override = state.draft.dreaming.stages?.[stage] ?? {
+                    model: null,
+                    thinking: null,
+                };
+                const effectiveModelRef = override.model ?? defaultModel;
+                const { provider: overrideProvider } = modelEntryOf(override.model);
+                const emptyLabel = defaultModel
+                    ? t("followDefaultModelWith", { model: defaultModel })
+                    : t("followDefaultModel");
+                return h(
+                    "div",
+                    { class: "stage-group" },
+                    h(
+                        "div",
+                        { class: "stage-group-head" },
+                        h("h3", {}, t(`stage.${stage}`)),
+                        h("p", { class: "setting-hint" }, t(`stage.${stage}Hint`)),
                     ),
-                t("thinkingHint"),
-            ),
+                    modelControl(`dreaming.stages.${stage}.model`, t("model"), null, {
+                        emptyLabel,
+                        clearLabel: t("followDefaultModel"),
+                    }),
+                    override.model ? providerKeyNotice(overrideProvider) : null,
+                    ...thinkingControl(
+                        `dreaming.stages.${stage}.thinking`,
+                        t("thinkingLevel"),
+                        null,
+                        {
+                            effectiveModelRef,
+                            allowInherit: true,
+                            inheritedThinking: defaultThinking,
+                        },
+                    ),
+                );
+            }),
         ),
         card(
             t("schedule"),

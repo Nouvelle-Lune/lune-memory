@@ -751,3 +751,84 @@ describe("provider", () => {
         assert.match(emptyKey.stderr, /The key is empty/u);
     });
 });
+
+describe("dreaming status", () => {
+    const MODELS = {
+        providers: {
+            acme: {
+                api: "openai-completions",
+                baseUrl: "https://example.invalid/v1",
+                models: [
+                    { id: "plain", reasoning: false },
+                    {
+                        id: "partial",
+                        reasoning: true,
+                        thinkingLevelMap: {
+                            minimal: null,
+                            low: "low",
+                            medium: null,
+                            high: "high",
+                            max: "max",
+                        },
+                    },
+                ],
+            },
+        },
+    };
+
+    function writeHome(box: TempSandbox, dreaming: Record<string, unknown>): void {
+        writeFileSync(box.paths.models, JSON.stringify(MODELS));
+        writeFileSync(box.paths.config, JSON.stringify({ autoStart: false, dreaming }));
+    }
+
+    it("prints the clamped level and its reason on a model without reasoning", async (t) => {
+        const box = sandbox(t);
+        writeHome(box, { model: "acme/plain", thinking: "high" });
+
+        const actual = await run(box, ["status"]);
+
+        assert.equal(actual.code, 0, actual.stderr);
+        assert.match(
+            actual.stdout,
+            /^Dreaming: on, model acme\/plain, thinking high \(effective off, no configurable reasoning\)$/mu,
+        );
+    });
+
+    it("prints the configured stage overrides on their own line", async (t) => {
+        const box = sandbox(t);
+        writeHome(box, {
+            model: "acme/plain",
+            thinking: "high",
+            stages: {
+                organizer: { model: "acme/partial", thinking: "max" },
+                global: { model: null, thinking: null },
+                synthesis: { model: null, thinking: "medium" },
+            },
+        });
+
+        const actual = await run(box, ["status"]);
+
+        assert.equal(actual.code, 0, actual.stderr);
+        const stagesLine = actual.stdout
+            .split("\n")
+            .find((line) => line.startsWith("Dreaming stages: "));
+        assert.ok(stagesLine, actual.stdout);
+        assert.match(stagesLine, /organizer: acme\/partial, thinking max/u);
+        assert.match(
+            stagesLine,
+            /synthesis: acme\/plain \(default\), thinking medium \(effective off, no configurable reasoning\)/u,
+        );
+        assert.doesNotMatch(stagesLine, /global:/u);
+    });
+
+    it("keeps the single-line dreaming format when nothing is clamped or overridden", async (t) => {
+        const box = sandbox(t);
+        writeHome(box, { model: "acme/partial", thinking: "high" });
+
+        const actual = await run(box, ["status"]);
+
+        assert.equal(actual.code, 0, actual.stderr);
+        assert.match(actual.stdout, /^Dreaming: on, model acme\/partial, thinking high$/mu);
+        assert.doesNotMatch(actual.stdout, /^Dreaming stages:/mu);
+    });
+});

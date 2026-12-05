@@ -5,6 +5,8 @@ import {
     loadConfig,
     memoryHome,
     normalizeConfig,
+    parseModelRef,
+    resolveDreamingStage,
     saveConfig,
     type MemoryConfig,
 } from "./core/config.ts";
@@ -18,16 +20,21 @@ import {
     type MemoryPaths,
 } from "./core/paths.ts";
 import {
+    DREAMING_OVERRIDE_STAGES,
     HARNESSES,
+    type DreamingOverrideStage,
+    type DreamingStage,
     type Harness,
     type Item,
     type ItemKind,
     type LocatorKind,
     type Project,
+    type Thinking,
 } from "./core/types.ts";
 import { errorMessage } from "./core/util.ts";
 import { FileCredentialStore, normalizeApiKey, setApiKey } from "./dreaming/credentials.ts";
 import { runDreamingPass, type DreamEvent, type PassSummary } from "./dreaming/index.ts";
+import { effectiveThinkingLevel, supportedThinkingLevels } from "./dreaming/model.ts";
 import { CUSTOM_APIS, isCustomApi } from "./dreaming/providers/apis.ts";
 import {
     isProviderId,
@@ -154,7 +161,13 @@ export interface ProviderInfo {
     /** Protocol and base URL that models.json sets for the provider. Null when it sets none. */
     api: string | null;
     baseUrl: string | null;
-    models: Array<{ id: string; name: string; reasoning: boolean; contextWindow: number }>;
+    models: Array<{
+        id: string;
+        name: string;
+        reasoning: boolean;
+        thinkingLevels: Thinking[];
+        contextWindow: number;
+    }>;
 }
 
 export interface ProviderList {
@@ -187,6 +200,19 @@ export interface ProviderAdded {
     scanError: string | null;
 }
 
+export interface DreamingStageStatus {
+    /** Configured override model, or null when inheriting `dreaming.model`. */
+    model: string | null;
+    /** Resolved model ref used by this stage (override or inherited default). */
+    effectiveModel: string | null;
+    /** Configured override thinking level, or null when inheriting `dreaming.thinking`. */
+    thinking: Thinking | null;
+    /** Effective thinking level sent to pi-ai after clamping, or null when the model is unknown. */
+    effectiveThinking: Thinking | null;
+    /** Whether the resolved model supports configurable reasoning, or null when unknown. */
+    reasoning: boolean | null;
+}
+
 export interface MemoryStatus {
     home: string;
     views: string;
@@ -194,7 +220,14 @@ export interface MemoryStatus {
     /** Error of the last failed write of the views. Null when the views show the database. */
     viewsError: string | null;
     harnesses: Record<Harness, { enabled: boolean; root: string }>;
-    dreaming: { enabled: boolean; model: string | null; thinking: string };
+    dreaming: {
+        enabled: boolean;
+        model: string | null;
+        thinking: Thinking;
+        effectiveThinking: Thinking | null;
+        reasoning: boolean | null;
+        stages: Record<DreamingOverrideStage, DreamingStageStatus>;
+    };
     counts: {
         projects: number;
         sessions: number;
@@ -572,6 +605,34 @@ export class MemoryService {
         }
         const harnesses = {} as Record<Harness, { enabled: boolean; root: string }>;
         for (const harness of HARNESSES) harnesses[harness] = { ...this.config.harnesses[harness] };
+        const reg = this.registry();
+        const availableModels = reg.fileFailed ? null : reg.models;
+        const resolveCapabilities = (stage: DreamingStage) => {
+            const resolved = resolveDreamingStage(this.config.dreaming, stage);
+            const parsed = resolved.model ? parseModelRef(resolved.model) : null;
+            const found =
+                parsed && availableModels
+                    ? availableModels.getModel(parsed.provider, parsed.id)
+                    : undefined;
+            return {
+                effectiveModel: resolved.model,
+                effectiveThinking: found ? effectiveThinkingLevel(found, resolved.thinking) : null,
+                reasoning: found ? Boolean(found.reasoning) : null,
+            };
+        };
+        const baseCaps = resolveCapabilities("analyzer");
+        const stages = {} as Record<DreamingOverrideStage, DreamingStageStatus>;
+        for (const stage of DREAMING_OVERRIDE_STAGES) {
+            const override = this.config.dreaming.stages[stage];
+            const caps = resolveCapabilities(stage);
+            stages[stage] = {
+                model: override.model,
+                effectiveModel: caps.effectiveModel,
+                thinking: override.thinking,
+                effectiveThinking: caps.effectiveThinking,
+                reasoning: caps.reasoning,
+            };
+        }
         return {
             home: this.paths.home,
             views: this.paths.views,
@@ -582,6 +643,9 @@ export class MemoryService {
                 enabled: this.config.dreaming.enabled,
                 model: this.config.dreaming.model,
                 thinking: this.config.dreaming.thinking,
+                effectiveThinking: baseCaps.effectiveThinking,
+                reasoning: baseCaps.reasoning,
+                stages,
             },
             counts: {
                 projects: count("SELECT COUNT(*) AS n FROM projects WHERE merged_into IS NULL"),
@@ -756,6 +820,7 @@ export class MemoryService {
                     id: model.id,
                     name: model.name,
                     reasoning: Boolean(model.reasoning),
+                    thinkingLevels: supportedThinkingLevels(model),
                     contextWindow: model.contextWindow,
                 })),
             });

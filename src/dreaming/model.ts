@@ -1,5 +1,6 @@
 import {
     clampThinkingLevel,
+    getSupportedThinkingLevels,
     retryAssistantCall,
     type Api,
     type AssistantMessage,
@@ -8,10 +9,11 @@ import {
     type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
 
-import { parseModelRef, type DreamingConfig } from "../core/config.ts";
+import { parseModelRef, resolveDreamingStage, type DreamingConfig } from "../core/config.ts";
 import type { MemoryPaths } from "../core/paths.ts";
+import { THINKING_LEVELS, type DreamingStage, type Thinking } from "../core/types.ts";
 import { errorMessage } from "../core/util.ts";
-import { loadModelRegistry } from "./providers/registry.ts";
+import { loadModelRegistry, type ModelRegistry } from "./providers/registry.ts";
 
 /** Token and cost totals of the model calls of one run. */
 export type Usage = Record<string, number>;
@@ -77,33 +79,55 @@ export interface DreamingModel {
 export interface ModelOptions {
     /** Model registry. Tests give a registry with the faux provider. */
     models?: Models;
+    /** Preloaded registry for one pass so models.json is parsed once across stages. */
+    registry?: ModelRegistry;
+    /** Pipeline stage whose model and thinking override should be resolved. Defaults to analyzer. */
+    stage?: DreamingStage;
 }
 
-function reasoningFor(model: Model<Api>, thinking: DreamingConfig["thinking"]) {
-    const level = clampThinkingLevel(model, thinking as ModelThinkingLevel);
+/** Supported thinking levels of a pi-ai model filtered to the levels lune-memory exposes. */
+export function supportedThinkingLevels(model: Model<Api>): Thinking[] {
+    const levels = getSupportedThinkingLevels(model).filter((level): level is Thinking =>
+        THINKING_LEVELS.includes(level as Thinking),
+    );
+    return levels.length > 0 ? levels : ["off"];
+}
+
+/** Effective thinking level that pi-ai sends after clamping to the model's supported levels. */
+export function effectiveThinkingLevel(model: Model<Api>, thinking: Thinking): Thinking {
+    const clamped = clampThinkingLevel(model, thinking as ModelThinkingLevel);
+    return THINKING_LEVELS.includes(clamped as Thinking) ? (clamped as Thinking) : "off";
+}
+
+function reasoningFor(model: Model<Api>, thinking: Thinking) {
+    const level = effectiveThinkingLevel(model, thinking);
     return level === "off" ? undefined : level;
 }
 
 /**
- * Create the Dreaming model from the config. It throws when no model is set, the reference is
- * not `provider/id`, or pi-ai does not know the model.
+ * Create the Dreaming model for a stage (or the default analyzer model when omitted). It throws
+ * when no model is set, the reference is not `provider/id`, or pi-ai does not know the model.
  */
 export function createDreamingModel(
     config: DreamingConfig,
     paths: MemoryPaths,
     options: ModelOptions = {},
 ): DreamingModel {
-    if (!config.model) throw new Error("No Dreaming model configured");
-    const parsed = parseModelRef(config.model);
-    if (!parsed) throw new Error(`Dreaming model must be provider/id: ${config.model}`);
+    const stage = options.stage ?? "analyzer";
+    const resolved = resolveDreamingStage(config, stage);
+    const stageSuffix = stage === "analyzer" ? "" : ` for ${stage}`;
+    if (!resolved.model) throw new Error(`No Dreaming model configured${stageSuffix}`);
+    const parsed = parseModelRef(resolved.model);
+    if (!parsed)
+        throw new Error(`Dreaming model${stageSuffix} must be provider/id: ${resolved.model}`);
     const registry = options.models
         ? { models: options.models, error: undefined, fileFailed: false }
-        : loadModelRegistry(paths);
+        : (options.registry ?? loadModelRegistry(paths));
     // Without the settings of a file that failed to load, a provider of pi-ai would send the
     // sessions to its default endpoint instead of the gateway that the file names.
     if (registry.fileFailed) {
         throw new Error(
-            `models.json did not load, so Dreaming does not call ${config.model}:\n${registry.error}`,
+            `models.json did not load, so Dreaming does not call ${resolved.model}:\n${registry.error}`,
         );
     }
     const models = registry.models;
@@ -111,10 +135,10 @@ export function createDreamingModel(
     if (!model) {
         // A provider of models.json that fails to load is missing, so the cause belongs in the message.
         const cause = registry.error ? `\n${registry.error}` : "";
-        throw new Error(`Unknown Dreaming model: ${config.model}${cause}`);
+        throw new Error(`Unknown Dreaming model${stageSuffix}: ${resolved.model}${cause}`);
     }
-    const reasoning = reasoningFor(model, config.thinking);
-    const ref = config.model;
+    const reasoning = reasoningFor(model, resolved.thinking);
+    const ref = resolved.model;
     return {
         ref,
         async complete(system, user, signal) {

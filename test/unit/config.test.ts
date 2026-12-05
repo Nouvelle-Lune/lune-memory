@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 
 import {
     defaultConfig,
+    hasAnyDreamingModel,
     loadConfig,
     memoryHome,
     normalizeConfig,
     parseModelRef,
+    resolveDreamingStage,
     saveConfig,
 } from "../../src/core/config.ts";
 import { memoryPaths, transcriptFile } from "../../src/core/paths.ts";
@@ -142,6 +144,144 @@ describe("config", () => {
         });
     });
 
+    describe("dreaming stage overrides", () => {
+        it("initializes every upper stage override to null", () => {
+            const actual = defaultConfig(dir).dreaming.stages;
+
+            assert.deepEqual(actual, {
+                organizer: { model: null, thinking: null },
+                global: { model: null, thinking: null },
+                synthesis: { model: null, thinking: null },
+            });
+        });
+
+        it("accepts max for the default and for each stage thinking level", () => {
+            const actual = normalizeConfig(
+                {
+                    dreaming: {
+                        thinking: "max",
+                        stages: {
+                            organizer: { thinking: "max" },
+                            global: { thinking: "max" },
+                            synthesis: { thinking: "max" },
+                        },
+                    },
+                },
+                dir,
+            ).dreaming;
+
+            assert.equal(actual.thinking, "max");
+            assert.equal(actual.stages.organizer.thinking, "max");
+            assert.equal(actual.stages.global.thinking, "max");
+            assert.equal(actual.stages.synthesis.thinking, "max");
+        });
+
+        it("keeps valid overrides and resets invalid stage values to null", () => {
+            const actual = normalizeConfig(
+                {
+                    dreaming: {
+                        stages: {
+                            organizer: { model: "  acme/one  ", thinking: "high" },
+                            global: { model: "no-slash", thinking: "extreme" },
+                            synthesis: { model: "missing/", thinking: "max" },
+                        },
+                    },
+                },
+                dir,
+            ).dreaming.stages;
+
+            assert.deepEqual(actual, {
+                organizer: { model: "acme/one", thinking: "high" },
+                global: { model: null, thinking: null },
+                synthesis: { model: null, thinking: "max" },
+            });
+        });
+
+        it("resets every stage model that is not provider/id", () => {
+            for (const bad of ["no-slash", "/missing", "missing/"]) {
+                const actual = normalizeConfig(
+                    { dreaming: { stages: { organizer: { model: bad } } } },
+                    dir,
+                ).dreaming.stages.organizer;
+
+                assert.deepEqual(actual, { model: null, thinking: null }, bad);
+            }
+        });
+
+        it("preserves a legacy config that omits stages", () => {
+            const actual = normalizeConfig(
+                { dreaming: { model: "acme/one", thinking: "high" } },
+                dir,
+            );
+
+            assert.equal(actual.dreaming.model, "acme/one");
+            assert.deepEqual(actual.dreaming.stages, defaultConfig(dir).dreaming.stages);
+        });
+    });
+
+    describe("resolveDreamingStage and hasAnyDreamingModel", () => {
+        function baseConfig() {
+            const config = defaultConfig(dir);
+            config.dreaming.model = "acme/default";
+            config.dreaming.thinking = "low";
+            return config;
+        }
+
+        it("resolves the analyzer from the default without inheritance", () => {
+            const actual = resolveDreamingStage(baseConfig().dreaming, "analyzer");
+
+            assert.deepEqual(actual, {
+                stage: "analyzer",
+                model: "acme/default",
+                thinking: "low",
+                modelInherited: false,
+                thinkingInherited: false,
+            });
+        });
+
+        it("resolves upper stages with independent model and thinking inheritance", () => {
+            const config = baseConfig();
+            config.dreaming.stages.organizer = { model: "acme/organizer", thinking: null };
+            config.dreaming.stages.global = { model: null, thinking: "high" };
+            config.dreaming.stages.synthesis = { model: "acme/synthesis", thinking: "max" };
+
+            assert.deepEqual(resolveDreamingStage(config.dreaming, "organizer"), {
+                stage: "organizer",
+                model: "acme/organizer",
+                thinking: "low",
+                modelInherited: false,
+                thinkingInherited: true,
+            });
+            assert.deepEqual(resolveDreamingStage(config.dreaming, "global"), {
+                stage: "global",
+                model: "acme/default",
+                thinking: "high",
+                modelInherited: true,
+                thinkingInherited: false,
+            });
+            assert.deepEqual(resolveDreamingStage(config.dreaming, "synthesis"), {
+                stage: "synthesis",
+                model: "acme/synthesis",
+                thinking: "max",
+                modelInherited: false,
+                thinkingInherited: false,
+            });
+        });
+
+        it("reports whether the default or any override has a model", () => {
+            const none = baseConfig();
+            none.dreaming.model = null;
+            assert.equal(hasAnyDreamingModel(none.dreaming), false);
+
+            assert.equal(hasAnyDreamingModel(baseConfig().dreaming), true);
+
+            const onlyStage = baseConfig();
+            onlyStage.dreaming.model = null;
+            onlyStage.dreaming.stages.synthesis.model = "acme/synthesis";
+            assert.equal(hasAnyDreamingModel(onlyStage.dreaming), true);
+        });
+    });
+
     describe("loadConfig and saveConfig", () => {
         it("returns the defaults when the file does not exist", () => {
             process.env.CLAUDE_CONFIG_DIR = join(dir, "claude-cfg");
@@ -161,6 +301,21 @@ describe("config", () => {
             assert.deepEqual(actual.harnesses.pi, expected.harnesses.pi);
             assert.equal(actual.dreaming.model, expected.dreaming.model);
             assert.equal(actual.dreaming.historyDays, 0);
+        });
+
+        it("round trips Dreaming stage overrides", () => {
+            const path = join(dir, "config.json");
+            const expected = defaultConfig(dir);
+            expected.dreaming.model = "acme/default";
+            expected.dreaming.thinking = "max";
+            expected.dreaming.stages.organizer = { model: "acme/organizer", thinking: null };
+            expected.dreaming.stages.global = { model: null, thinking: "high" };
+            expected.dreaming.stages.synthesis = { model: "acme/synthesis", thinking: "medium" };
+
+            saveConfig(path, expected);
+
+            const actual = loadConfig(path);
+            assert.deepEqual(actual.dreaming.stages, expected.dreaming.stages);
         });
 
         it("throws a readable error for invalid JSON", () => {

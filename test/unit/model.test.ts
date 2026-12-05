@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import {
+    fauxAssistantMessage,
+    fauxProvider,
+    createModels,
+    fauxText,
+    type Api,
+    type Model,
+} from "@earendil-works/pi-ai";
 
 import {
     completeAndParse,
     createDreamingModel,
+    effectiveThinkingLevel,
     EmptyReplyError,
     emptyUsage,
     parseJsonReply,
+    supportedThinkingLevels,
     type CompletionResult,
     type DreamingModel,
 } from "../../src/dreaming/model.ts";
@@ -43,6 +52,118 @@ test("createDreamingModel throws for a model the registry does not know", (t) =>
     assert.throws(
         () => createDreamingModel(env.config.dreaming, env.paths, { models: env.models }),
         /Unknown Dreaming model: faux-dream\/missing/u,
+    );
+});
+
+function chatModel(overrides: Partial<Model<Api>> & Pick<Model<Api>, "reasoning">): Model<Api> {
+    return {
+        id: "test-model",
+        name: "Test Model",
+        api: "openai-completions",
+        provider: "test",
+        baseUrl: "https://example.invalid/v1",
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 8192,
+        ...overrides,
+    };
+}
+
+/** Faux registry that records the reasoning level of every call as pi-ai receives it. */
+function captureModels(ids: string[], reasoning: boolean) {
+    const faux = fauxProvider({
+        provider: "stage-faux",
+        models: ids.map((id) => ({ id, reasoning })),
+    });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const reasoningLevels: Array<string | undefined> = [];
+    faux.setResponses(
+        Array.from({ length: 8 }, () => (_context: unknown, options?: { reasoning?: string }) => {
+            reasoningLevels.push(options?.reasoning);
+            return fauxAssistantMessage("ok");
+        }),
+    );
+    return { models, reasoningLevels };
+}
+
+test("supportedThinkingLevels exposes only off for a model without reasoning", () => {
+    const model = chatModel({ reasoning: false });
+
+    assert.deepEqual(supportedThinkingLevels(model), ["off"]);
+    assert.equal(effectiveThinkingLevel(model, "high"), "off");
+});
+
+test("supportedThinkingLevels follows the thinkingLevelMap of a partial reasoning model", () => {
+    const model = chatModel({
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, low: "low", medium: null, high: "high", max: "max" },
+    });
+
+    assert.deepEqual(supportedThinkingLevels(model), ["off", "low", "high", "max"]);
+    assert.equal(effectiveThinkingLevel(model, "max"), "max");
+    // medium is unsupported, so clampThinkingLevel searches upward before it goes down.
+    assert.equal(effectiveThinkingLevel(model, "medium"), "high");
+});
+
+test("createDreamingModel resolves the synthesis model and sends its clamped level", async (t) => {
+    const env = createDreamEnv(t);
+    const { models, reasoningLevels } = captureModels(["default-1", "synth-1"], true);
+    env.config.dreaming.model = "stage-faux/default-1";
+    env.config.dreaming.thinking = "medium";
+    env.config.dreaming.stages.synthesis = { model: "stage-faux/synth-1", thinking: "max" };
+
+    const model = createDreamingModel(env.config.dreaming, env.paths, {
+        stage: "synthesis",
+        models,
+    });
+    await model.complete("system", "user");
+
+    const actual = { ref: model.ref, reasoningLevels };
+    assert.deepEqual(actual, {
+        ref: "stage-faux/synth-1",
+        // A reasoning model without a thinkingLevelMap stops at high, so max clamps to high.
+        reasoningLevels: ["high"],
+    });
+});
+
+test("createDreamingModel inherits the stage model and thinking independently", async (t) => {
+    const env = createDreamEnv(t);
+    const { models, reasoningLevels } = captureModels(["default-1", "synth-1"], true);
+    env.config.dreaming.model = "stage-faux/default-1";
+    env.config.dreaming.thinking = "low";
+
+    env.config.dreaming.stages.synthesis = { model: null, thinking: "medium" };
+    const inheritsModel = createDreamingModel(env.config.dreaming, env.paths, {
+        stage: "synthesis",
+        models,
+    });
+    await inheritsModel.complete("system", "user");
+
+    env.config.dreaming.stages.synthesis = { model: "stage-faux/synth-1", thinking: null };
+    const inheritsThinking = createDreamingModel(env.config.dreaming, env.paths, {
+        stage: "synthesis",
+        models,
+    });
+    await inheritsThinking.complete("system", "user");
+
+    assert.equal(inheritsModel.ref, "stage-faux/default-1");
+    assert.equal(inheritsThinking.ref, "stage-faux/synth-1");
+    assert.deepEqual(reasoningLevels, ["medium", "low"]);
+});
+
+test("createDreamingModel throws a stage-specific error instead of falling back", (t) => {
+    const env = createDreamEnv(t);
+    env.config.dreaming.stages.synthesis.model = "faux-dream/missing";
+
+    assert.throws(
+        () =>
+            createDreamingModel(env.config.dreaming, env.paths, {
+                stage: "synthesis",
+                models: env.models,
+            }),
+        /Unknown Dreaming model for synthesis: faux-dream\/missing/u,
     );
 });
 

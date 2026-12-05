@@ -2,7 +2,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { HARNESSES, THINKING_LEVELS, type Harness, type Thinking } from "./types.ts";
+import {
+    DREAMING_OVERRIDE_STAGES,
+    HARNESSES,
+    THINKING_LEVELS,
+    type DreamingOverrideStage,
+    type DreamingStage,
+    type Harness,
+    type Thinking,
+} from "./types.ts";
 import { writeFileAtomic } from "./util.ts";
 
 export interface HarnessConfig {
@@ -12,12 +20,22 @@ export interface HarnessConfig {
     root: string;
 }
 
+/** Optional per-stage override. Null inherits the default dreaming model or thinking level. */
+export interface DreamingStageOverride {
+    /** Override model as `provider/id`, or null to inherit `dreaming.model`. */
+    model: string | null;
+    /** Override thinking level, or null to inherit `dreaming.thinking`. */
+    thinking: Thinking | null;
+}
+
 export interface DreamingConfig {
     /** Run scheduled Dreaming passes in the daemon. A manual `dream` runs in any case. */
     enabled: boolean;
-    /** Model as `provider/id`, for example `anthropic/claude-sonnet-4-5`. No model means no pass. */
+    /** Default model as `provider/id`, for example `anthropic/claude-sonnet-4-5`. */
     model: string | null;
     thinking: Thinking;
+    /** Optional per-stage overrides for upper Dreaming layers. */
+    stages: Record<DreamingOverrideStage, DreamingStageOverride>;
     /** A session is eligible after this many hours without a content change. */
     idleHours: number;
     /** Pass budget: at most this many sessions (and Analyzer windows) in one pass. */
@@ -86,6 +104,11 @@ export function defaultConfig(
             enabled: true,
             model: null,
             thinking: "low",
+            stages: {
+                organizer: { model: null, thinking: null },
+                global: { model: null, thinking: null },
+                synthesis: { model: null, thinking: null },
+            },
             idleHours: 6,
             maxSessionsPerPass: 8,
             maxCharsPerSession: 80_000,
@@ -121,6 +144,18 @@ function int(value: unknown, fallback: number, min: number, max?: number): numbe
     return Math.floor(num(value, fallback, min, max));
 }
 
+function normalizeModelRef(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    return parseModelRef(trimmed) ? trimmed : null;
+}
+
+function normalizeOptionalThinking(value: unknown): Thinking | null {
+    return typeof value === "string" && THINKING_LEVELS.includes(value as Thinking)
+        ? (value as Thinking)
+        : null;
+}
+
 /** Merge a parsed config file with the defaults. Invalid values fall back to the defaults. */
 export function normalizeConfig(raw: unknown, home: string = homedir()): MemoryConfig {
     const base = defaultConfig(home);
@@ -137,10 +172,17 @@ export function normalizeConfig(raw: unknown, home: string = homedir()): MemoryC
     }
     const d = record(input.dreaming);
     const dd = base.dreaming;
-    const model = typeof d.model === "string" && d.model.includes("/") ? d.model.trim() : null;
-    const thinking = THINKING_LEVELS.includes(d.thinking as Thinking)
-        ? (d.thinking as Thinking)
-        : dd.thinking;
+    const model = normalizeModelRef(d.model);
+    const thinking = normalizeOptionalThinking(d.thinking) ?? dd.thinking;
+    const stageInput = record(d.stages);
+    const stages = {} as Record<DreamingOverrideStage, DreamingStageOverride>;
+    for (const stage of DREAMING_OVERRIDE_STAGES) {
+        const entry = record(stageInput[stage]);
+        stages[stage] = {
+            model: normalizeModelRef(entry.model),
+            thinking: normalizeOptionalThinking(entry.thinking),
+        };
+    }
     return {
         harnesses,
         importSeconds: int(input.importSeconds, base.importSeconds, 5),
@@ -149,6 +191,7 @@ export function normalizeConfig(raw: unknown, home: string = homedir()): MemoryC
             enabled: bool(d.enabled, dd.enabled),
             model,
             thinking,
+            stages,
             idleHours: num(d.idleHours, dd.idleHours, 0),
             maxSessionsPerPass: int(d.maxSessionsPerPass, dd.maxSessionsPerPass, 1, 100),
             maxCharsPerSession: int(d.maxCharsPerSession, dd.maxCharsPerSession, 1000),
@@ -193,4 +236,44 @@ export function parseModelRef(ref: string): { provider: string; id: string } | n
     const index = ref.indexOf("/");
     if (index <= 0 || index === ref.length - 1) return null;
     return { provider: ref.slice(0, index), id: ref.slice(index + 1) };
+}
+
+export interface ResolvedDreamingStage {
+    stage: DreamingStage;
+    model: string | null;
+    thinking: Thinking;
+    modelInherited: boolean;
+    thinkingInherited: boolean;
+}
+
+/** Resolve the effective model and thinking level for one Dreaming stage. */
+export function resolveDreamingStage(
+    config: DreamingConfig,
+    stage: DreamingStage,
+): ResolvedDreamingStage {
+    if (stage === "analyzer") {
+        return {
+            stage,
+            model: config.model,
+            thinking: config.thinking,
+            modelInherited: false,
+            thinkingInherited: false,
+        };
+    }
+    const override = config.stages?.[stage];
+    const modelOverride = override?.model ?? null;
+    const thinkingOverride = override?.thinking ?? null;
+    return {
+        stage,
+        model: modelOverride ?? config.model,
+        thinking: thinkingOverride ?? config.thinking,
+        modelInherited: modelOverride === null,
+        thinkingInherited: thinkingOverride === null,
+    };
+}
+
+/** True when either the default model or any stage override has a model configured. */
+export function hasAnyDreamingModel(config: DreamingConfig): boolean {
+    if (config.model) return true;
+    return DREAMING_OVERRIDE_STAGES.some((stage) => Boolean(config.stages?.[stage]?.model));
 }

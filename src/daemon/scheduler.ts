@@ -1,4 +1,5 @@
 import { RequestError } from "../api/requests.ts";
+import { hasAnyDreamingModel } from "../core/config.ts";
 import type { LogDetails } from "../core/log.ts";
 import { errorMessage } from "../core/util.ts";
 import type { PassSummary } from "../dreaming/index.ts";
@@ -91,7 +92,12 @@ export class DaemonScheduler {
     /** Scheduled Dreaming pass. It runs only with Dreaming on, a model set and no pass active. */
     async runScan(): Promise<PassSummary | null> {
         const config = this.service.getConfig();
-        if (this.stopped || this.busy || !config.dreaming.enabled || !config.dreaming.model) {
+        if (
+            this.stopped ||
+            this.busy ||
+            !config.dreaming.enabled ||
+            !hasAnyDreamingModel(config.dreaming)
+        ) {
             return null;
         }
         const summary = await this.dream({ trigger: "scan" });
