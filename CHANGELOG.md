@@ -33,6 +33,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 
 ### Changed
 
+- **Standalone repository.** Lune Memory builds and tests from its own repository and dependency lockfile. Use the new repository's issue tracker for bug reports and feature requests.
 - **L2 provenance.** New and refreshed L2 pages cite project items backed by live session events. Refreshing a page replaces its previous sources, and forgetting a session prunes links and retires pages that lose their grounding.
 - **Project memory selection.** Dreaming retains requirements, corrections and findings that help later work. Routine activity stays searchable in transcripts, and the planner proposes a wiki page when several sessions help answer a project question. An explicit empty analysis can finish without an Organizer call.
 - **Session processing status.** Malformed extraction or Organizer replies leave the affected cursor available for retry, including replies with unusable note reviews, conflicts, or evidence reviews. Newly imported sessions record whether their first import went straight to the transcript archive, and the web console reports file import errors.
@@ -85,4 +86,4 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 - **Model thinking capability and silent clamping visibility.** `GET /api/providers` now exposes each model's supported `thinkingLevels`, and `GET /api/status`, `lune-memory status`, and the web console now surface the effective clamped thinking level and warn when a model has no configurable reasoning levels (such as `composer-2.5` with `reasoning: false`) or clamps a requested level.
 - **Scanned provider thinking level maps.** `scanModels` now matches `pi-ai`'s full `thinkingLevelMap` contract: exhaustive `reasoning_levels` / `supported_reasoning_levels` lists map `none`/`off` to `thinkingLevelMap.off` and mark `off: null` when neither is supported (preventing invalid `effort: "none"` on OpenAI Responses models and matching Pi's upward clamping on always-on reasoning models), explicitly mark unsupported `xhigh`/`max` as `null`, recognize `reasoning_effort` in `supported_parameters`, and set `compat.forceAdaptiveThinking` for Anthropic adaptive-thinking endpoints. Run `lune-memory provider scan <id>` (or scan from the settings page) to refresh providers already saved in `models.json`.
 
-[Unreleased]: https://github.com/Nouvelle-Lune/lune-pi/commits/dev/packages/lune-memory
+[Unreleased]: https://github.com/Nouvelle-Lune/lune-memory/commits/dev

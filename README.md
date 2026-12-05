@@ -153,8 +153,8 @@ From the repository root:
 ```bash
 npm ci
 npm run build
-npm test --workspace=@lune_99/lune-memory
-npm run typecheck --workspace=@lune_99/lune-memory
+npm test
+npm run typecheck
 npm run check
 ```
 
