@@ -71,13 +71,23 @@ function chatModel(overrides: Partial<Model<Api>> & Pick<Model<Api>, "reasoning"
 }
 
 /** Faux registry that records the reasoning level of every call as pi-ai receives it. */
-function captureModels(ids: string[], reasoning: boolean) {
+function captureModels(
+    ids: string[],
+    reasoning: boolean,
+    thinkingLevelMap?: Model<Api>["thinkingLevelMap"],
+) {
     const faux = fauxProvider({
         provider: "stage-faux",
         models: ids.map((id) => ({ id, reasoning })),
     });
     const models = createModels();
-    models.setProvider(faux.provider);
+    models.setProvider({
+        ...faux.provider,
+        getModels: () =>
+            faux.provider
+                .getModels()
+                .map((model) => (thinkingLevelMap ? { ...model, thinkingLevelMap } : model)),
+    });
     const reasoningLevels: Array<string | undefined> = [];
     faux.setResponses(
         Array.from({ length: 8 }, () => (_context: unknown, options?: { reasoning?: string }) => {
@@ -105,6 +115,44 @@ test("supportedThinkingLevels follows the thinkingLevelMap of a partial reasonin
     assert.equal(effectiveThinkingLevel(model, "max"), "max");
     // medium is unsupported, so clampThinkingLevel searches upward before it goes down.
     assert.equal(effectiveThinkingLevel(model, "medium"), "high");
+});
+
+test("effectiveThinkingLevel clamps off upward for an always-on reasoning model", () => {
+    const model = chatModel({
+        reasoning: true,
+        thinkingLevelMap: {
+            off: null,
+            minimal: null,
+            low: "low",
+            medium: null,
+            high: "high",
+            xhigh: null,
+            max: null,
+        },
+    });
+
+    assert.deepEqual(supportedThinkingLevels(model), ["low", "high"]);
+    assert.equal(effectiveThinkingLevel(model, "off"), "low");
+});
+
+test("createDreamingModel sends the clamped level to an always-on reasoning model", async (t) => {
+    const env = createDreamEnv(t);
+    const { models, reasoningLevels } = captureModels(["always-on"], true, {
+        off: null,
+        minimal: null,
+        low: "low",
+        medium: null,
+        high: "high",
+        xhigh: null,
+        max: null,
+    });
+    env.config.dreaming.model = "stage-faux/always-on";
+    env.config.dreaming.thinking = "off";
+
+    const model = createDreamingModel(env.config.dreaming, env.paths, { models });
+    await model.complete("system", "user");
+
+    assert.deepEqual(reasoningLevels, ["low"]);
 });
 
 test("createDreamingModel resolves the synthesis model and sends its clamped level", async (t) => {

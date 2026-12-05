@@ -13,8 +13,15 @@ const TIMEOUT_MS = 15_000;
 const MAX_PAGES = 20;
 const ANTHROPIC_VERSION = "2023-06-01";
 
-/** Thinking levels of Pi that a model list can name. */
-const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** Active thinking levels of Pi that a model list can name. */
+const ACTIVE_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const OFF_ALIASES = ["none", "off"] as const;
+
+interface ScannedLevels {
+    levels: string[];
+    /** True when the endpoint lists every wire effort value, including disable values when allowed. */
+    exhaustive: boolean;
+}
 
 const ENDPOINT_APIS: Record<string, CustomApi> = {
     "/v1/chat/completions": "openai-completions",
@@ -150,42 +157,94 @@ function inputOf(raw: Record<string, unknown>): Array<"text" | "image"> | undefi
 }
 
 /** Effort levels of a model: gateways list them, Anthropic reports them as capabilities. */
-function levelsOf(raw: Record<string, unknown>): string[] | undefined {
+function levelsOf(raw: Record<string, unknown>): ScannedLevels | undefined {
     if (Array.isArray(raw.reasoning_levels)) {
-        return raw.reasoning_levels.filter((level): level is string => typeof level === "string");
+        return {
+            levels: raw.reasoning_levels.filter(
+                (level): level is string => typeof level === "string",
+            ),
+            exhaustive: true,
+        };
     }
     if (Array.isArray(raw.supported_reasoning_levels)) {
-        return raw.supported_reasoning_levels.flatMap((item): string[] => {
-            const level = isRecord(item) ? item.effort : item;
-            return typeof level === "string" ? [level] : [];
-        });
+        return {
+            levels: raw.supported_reasoning_levels.flatMap((item): string[] => {
+                const level = isRecord(item) ? item.effort : item;
+                return typeof level === "string" ? [level] : [];
+            }),
+            exhaustive: true,
+        };
     }
     const effort = isRecord(raw.capabilities) ? raw.capabilities.effort : undefined;
     if (isRecord(effort)) {
-        return Object.entries(effort).flatMap(([level, value]) =>
-            isRecord(value) && value.supported === true ? [level] : [],
-        );
+        return {
+            levels: Object.entries(effort).flatMap(([level, value]) =>
+                isRecord(value) && value.supported === true ? [level] : [],
+            ),
+            exhaustive: false,
+        };
     }
     return undefined;
 }
 
-function reasoningOf(raw: Record<string, unknown>, levels: string[] | undefined) {
-    if (typeof raw.reasoning === "boolean") return raw.reasoning;
-    const thinking = isRecord(raw.capabilities) ? raw.capabilities.thinking : undefined;
-    if (isRecord(thinking) && typeof thinking.supported === "boolean") return thinking.supported;
-    if (Array.isArray(raw.supported_parameters))
-        return raw.supported_parameters.includes("reasoning");
-    return levels && levels.length > 0 ? true : undefined;
+function findWireLevel(levels: readonly string[], names: readonly string[]): string | undefined {
+    for (const name of names) {
+        const match = levels.find((entry) => entry.trim().toLowerCase() === name);
+        if (match) return match.trim();
+    }
+    return undefined;
 }
 
-/** A level that the model does not list is unsupported. Pi already treats xhigh and max as off. */
-function levelMap(levels: string[]): Record<string, string | null> {
+function hasActiveLevel(levels: readonly string[]): boolean {
+    return ACTIVE_LEVELS.some((level) => findWireLevel(levels, [level]) !== undefined);
+}
+
+function reasoningOf(raw: Record<string, unknown>, scanned: ScannedLevels | undefined) {
+    if (typeof raw.reasoning === "boolean") return raw.reasoning;
+    const thinking = isRecord(raw.capabilities) ? raw.capabilities.thinking : undefined;
+    if (isRecord(thinking)) {
+        if (typeof thinking.supported === "boolean") return thinking.supported;
+        const types = isRecord(thinking.types) ? thinking.types : undefined;
+        const adaptive = isRecord(types?.adaptive) ? types.adaptive : undefined;
+        const enabled = isRecord(types?.enabled) ? types.enabled : undefined;
+        if (adaptive?.supported === true || enabled?.supported === true) return true;
+    }
+    if (Array.isArray(raw.supported_parameters)) {
+        return (
+            raw.supported_parameters.includes("reasoning") ||
+            raw.supported_parameters.includes("reasoning_effort")
+        );
+    }
+    return scanned && hasActiveLevel(scanned.levels) ? true : undefined;
+}
+
+/**
+ * Build a pi-ai thinkingLevelMap from scanned effort levels. Exhaustive wire lists mark `off: null`
+ * when neither `none` nor `off` is listed, so always-on reasoning models clamp `off` upward and
+ * OpenAI Responses requests do not send an unsupported `effort: "none"`.
+ */
+function levelMap(scanned: ScannedLevels): Record<string, string | null> {
     const map: Record<string, string | null> = {};
-    for (const level of LEVELS) {
-        if (levels.includes(level)) map[level] = level;
-        else if (level !== "xhigh" && level !== "max") map[level] = null;
+    const offWire = findWireLevel(scanned.levels, OFF_ALIASES);
+    if (offWire !== undefined) map.off = offWire;
+    else if (scanned.exhaustive) map.off = null;
+    for (const level of ACTIVE_LEVELS) {
+        map[level] = findWireLevel(scanned.levels, [level]) ?? null;
     }
     return map;
+}
+
+/** pi-ai's anthropic-messages adapter uses thinkingLevelMap/effort only with forceAdaptiveThinking. */
+function usesAdaptiveThinking(raw: Record<string, unknown>, effectiveApi: CustomApi): boolean {
+    if (effectiveApi !== "anthropic-messages") return false;
+    const capabilities = isRecord(raw.capabilities) ? raw.capabilities : undefined;
+    const thinking = isRecord(capabilities?.thinking) ? capabilities.thinking : undefined;
+    const types = isRecord(thinking?.types) ? thinking.types : undefined;
+    const adaptive = isRecord(types?.adaptive) ? types.adaptive : undefined;
+    if (typeof adaptive?.supported === "boolean") return adaptive.supported;
+    const effort = isRecord(capabilities?.effort) ? capabilities.effort : undefined;
+    if (!effort) return false;
+    return Object.values(effort).some((value) => isRecord(value) && value.supported === true);
 }
 
 /** Prices are USD per token in the model list and USD per million tokens in models.json. */
@@ -246,6 +305,7 @@ function mapModel(raw: unknown, api: CustomApi, baseUrl: string): ModelEntry | n
     const name = str(raw.display_name) ?? str(raw.name);
     if (name && name !== id) entry.name = name;
     const override = apiOverride(raw, api);
+    const effectiveApi = override ?? api;
     if (override) {
         entry.api = override;
         const modelBaseUrl = apiBaseUrl(baseUrl, api, override);
@@ -253,11 +313,15 @@ function mapModel(raw: unknown, api: CustomApi, baseUrl: string): ModelEntry | n
     }
     const input = inputOf(raw);
     if (input) entry.input = input;
-    const levels = levelsOf(raw);
-    const reasoning = reasoningOf(raw, levels);
+    const scannedLevels = levelsOf(raw);
+    const reasoning = reasoningOf(raw, scannedLevels);
     if (reasoning !== undefined) entry.reasoning = reasoning;
-    const known = levels?.filter((level) => (LEVELS as readonly string[]).includes(level)) ?? [];
-    if (reasoning && known.length > 0) entry.thinkingLevelMap = levelMap(known);
+    if (reasoning && scannedLevels && hasActiveLevel(scannedLevels.levels)) {
+        entry.thinkingLevelMap = levelMap(scannedLevels);
+    }
+    if (reasoning && usesAdaptiveThinking(raw, effectiveApi)) {
+        entry.compat = { forceAdaptiveThinking: true };
+    }
     const contextWindow =
         positive(raw.context_length) ??
         positive(raw.context_window) ??

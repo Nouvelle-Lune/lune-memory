@@ -297,7 +297,30 @@ test("a scanned model exposes only the reasoning levels that its endpoint lists"
             id: "acme-reasoner",
             name: "acme-reasoner",
             reasoning: true,
-            thinkingLevels: ["off", "low", "high", "max"],
+            thinkingLevels: ["low", "high", "max"],
+            contextWindow: 128000,
+        },
+    ]);
+});
+
+test("a scanned model that lists none exposes off", async (t) => {
+    const { env, endpoint } = await createEnvWithModels(t, [
+        { id: "acme-toggle", reasoning_levels: ["none", "low", "high"] },
+    ]);
+
+    await env.service.addProvider({
+        id: "acme",
+        api: "openai-completions",
+        baseUrl: `${endpoint.url}/v1`,
+    });
+
+    const { providers } = await env.service.providers();
+    assert.deepEqual(providers.find((candidate) => candidate.id === "acme")?.models, [
+        {
+            id: "acme-toggle",
+            name: "acme-toggle",
+            reasoning: true,
+            thinkingLevels: ["off", "low", "high"],
             contextWindow: 128000,
         },
     ]);
