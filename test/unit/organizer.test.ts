@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { EventRow, Item, ItemKind, SessionRow } from "../../src/core/types.ts";
-import type { AnalyzerResult } from "../../src/dreaming/analyzer.ts";
-import { emptyUsage } from "../../src/dreaming/model.ts";
+import type { AnalyzerCandidate, AnalyzerResult } from "../../src/dreaming/analyzer.ts";
+import { emptyUsage, type DreamingModel } from "../../src/dreaming/model.ts";
 import {
     MAX_ITEMS,
     ORGANIZER_SYSTEM,
+    organizeProject,
     organizerSystem,
     parseOrganizerReply,
     renderOrganizerInput,
+    UnhandledCandidatesError,
     type OrganizerInput,
+    type UnhandledCandidate,
 } from "../../src/dreaming/organizer.ts";
 import type { SessionSnapshot } from "../../src/memory/session-snapshot.ts";
 import { makeItem } from "../harness/memory.ts";
@@ -381,5 +384,476 @@ describe("parseOrganizerReply L2 kinds", () => {
 
         assert.equal(actual.ops.length, 1);
         assert.deepEqual(warnings, []);
+    });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Outcome of each candidate
+
+interface CandidateSpec {
+    label: string;
+    trust?: AnalyzerCandidate["trust"];
+    kind?: AnalyzerCandidate["kind"];
+    general?: boolean;
+    /** Indexes (from 1) of the session events that the candidate cites. Default `[1]`. */
+    events?: number[];
+    revises?: AnalyzerCandidate;
+}
+
+interface ResultOptions {
+    /** Number of events of the session. Default 3. */
+    eventCount?: number;
+    /** Indexes (from 1) of the events that this window covers. Default all. */
+    covered?: number[];
+    time?: (index: number) => string | null;
+}
+
+/** A window of session `sessionId` with the given candidates over events e1..eN. */
+function resultOf(
+    sessionId: string,
+    specs: CandidateSpec[],
+    options: ResultOptions = {},
+): AnalyzerResult {
+    const base = makeAnalyzerResult(sessionId, "Text.");
+    const events = Array.from({ length: options.eventCount ?? 3 }, (_, index) => ({
+        ...makeEventRow(sessionId, `${sessionId}-k${index + 1}`, `Event ${index + 1}.`),
+        seq: index + 1,
+        time: options.time ? options.time(index + 1) : AT,
+    }));
+    const covered = options.covered ?? events.map((_, index) => index + 1);
+    return {
+        ...base,
+        snapshot: {
+            ...base.snapshot,
+            events: events.map((event) => ({
+                event,
+                role: "new" as const,
+                text: event.text,
+                truncated: false,
+            })),
+            covered: new Map(
+                covered.map((index) => [
+                    events[index - 1]!.key,
+                    { hash: events[index - 1]!.hash, end: null },
+                ]),
+            ),
+        },
+        labels: new Map(
+            events.map((event, index) => [
+                `e${index + 1}`,
+                { event, role: "new" as const, text: event.text, truncated: false },
+            ]),
+        ),
+        candidates: specs.map((spec) => ({
+            label: spec.label,
+            kind: spec.kind ?? "decision",
+            title: `Title ${spec.label}`,
+            body: `Body ${spec.label}.`,
+            trust: spec.trust ?? "user",
+            general: spec.general ?? false,
+            events: (spec.events ?? [1]).map((index) => events[index - 1]!),
+            updates: null,
+            ...(spec.revises ? { revises: spec.revises } : {}),
+        })),
+    };
+}
+
+function createOpCiting(...evidence: string[]): Record<string, unknown> {
+    return { op: "create", kind: "decision", title: "Use X", body: "Use X.", evidence };
+}
+
+function parseUnhandled(
+    reply: Record<string, unknown>,
+    results: AnalyzerResult[],
+    warnings: string[] = [],
+): UnhandledCandidate[] {
+    try {
+        parseOrganizerReply(reply, results, warnings);
+    } catch (error) {
+        if (error instanceof UnhandledCandidatesError) return error.unhandled;
+        throw error;
+    }
+    return [];
+}
+
+describe("parseOrganizerReply candidate outcomes", () => {
+    it("accepts a reply in which each op cites the ref of its candidate", () => {
+        const results = [resultOf("a", [{ label: "c1" }, { label: "c2" }, { label: "c3" }])];
+        const warnings: string[] = [];
+        const reply = {
+            summary: "Applied.",
+            ops: [
+                createOpCiting("s1.c1"),
+                { op: "update", id: "i1", body: "New.", evidence: ["s1.c2"] },
+                { op: "retire", id: "i2", reason: "Done.", evidence: ["s1.c3"] },
+            ],
+        };
+
+        const actual = parseOrganizerReply(reply, results, warnings);
+
+        assert.equal(actual.ops.length, 3);
+        assert.deepEqual(warnings, []);
+    });
+
+    it("counts a merge that cites the candidate as an outcome", () => {
+        const results = [resultOf("a", [{ label: "c1" }])];
+        const reply = {
+            ops: [{ op: "merge", ids: ["i1", "i2"], title: "T", body: "B.", evidence: ["s1.c1"] }],
+        };
+
+        assert.deepEqual(parseUnhandled(reply, results), []);
+    });
+
+    it("counts skipped objects and bare refs as outcomes", () => {
+        const results = [resultOf("a", [{ label: "c1" }, { label: "c2" }])];
+        const warnings: string[] = [];
+        const reply = {
+            ops: [],
+            skipped: [{ ref: "s1.c1", reason: "Already stored." }, "s1.c2"],
+        };
+
+        const actual = parseOrganizerReply(reply, results, warnings);
+
+        assert.deepEqual(actual, { summary: "", ops: [] });
+        assert.deepEqual(warnings, ["skipped 2: s1.c2 has no reason"]);
+    });
+
+    it("warns about malformed skipped entries", () => {
+        const results = [resultOf("a", [{ label: "c1" }])];
+        const warnings: string[] = [];
+
+        parseOrganizerReply(
+            { ops: [], skipped: [{ reason: "No ref." }, "s1.c9", "s9.c1", "s1.c1"] },
+            results,
+            warnings,
+        );
+
+        assert.deepEqual(warnings, [
+            "skipped 1: needs a candidate ref",
+            "skipped 2: unknown candidate s1.c9",
+            "skipped 3: unknown candidate s9.c1",
+            "skipped 4: s1.c1 has no reason",
+        ]);
+    });
+
+    it("warns when skipped is not an array, and then leaves the user candidate unhandled", () => {
+        const results = [resultOf("a", [{ label: "c1" }])];
+        const warnings: string[] = [];
+
+        const unhandled = parseUnhandled({ ops: [], skipped: "s1.c1" }, results, warnings);
+
+        assert.deepEqual(warnings, ["skipped: must be an array"]);
+        assert.deepEqual(
+            unhandled.map((entry) => entry.ref),
+            ["s1.c1"],
+        );
+    });
+
+    it("counts a candidate whose events are all cited directly, and not one with a missing event", () => {
+        const results = [
+            resultOf("a", [
+                { label: "c1", events: [1, 2] },
+                { label: "c2", events: [2, 3] },
+            ]),
+        ];
+
+        const unhandled = parseUnhandled({ ops: [createOpCiting("s1.e1", "s1.e2")] }, results);
+
+        assert.deepEqual(
+            unhandled.map((entry) => entry.ref),
+            ["s1.c2"],
+        );
+    });
+
+    it("counts a general preference candidate that a kept global note review covers", () => {
+        const result = resultOf("a", [{ label: "c1", kind: "preference", general: true }]);
+        const note = makeItem({ id: "n1", kind: "note", scope: "global", title: "Note" });
+        const covered = {
+            ...result,
+            snapshot: { ...result.snapshot, notes: [note] },
+            noteReviews: [
+                {
+                    noteId: "n1",
+                    action: "keep" as const,
+                    title: null,
+                    body: null,
+                    events: [result.candidates[0]!.events[0]!],
+                    reason: "Still true.",
+                },
+            ],
+        };
+        const retracted = {
+            ...covered,
+            noteReviews: covered.noteReviews.map((review) => ({
+                ...review,
+                action: "retract" as const,
+            })),
+        };
+
+        assert.deepEqual(parseUnhandled({ ops: [] }, [covered]), []);
+        assert.deepEqual(
+            parseUnhandled({ ops: [] }, [retracted]).map((entry) => entry.ref),
+            ["s1.c1"],
+        );
+    });
+
+    it("throws an UnhandledCandidatesError with the parsed reply and the covered events of a user candidate", () => {
+        const results = [
+            resultOf("a", [{ label: "c1" }, { label: "c2", events: [1, 2, 3] }], { covered: [2] }),
+        ];
+        const reply = { summary: "Partly.", ops: [createOpCiting("s1.c1")] };
+
+        let caught: unknown;
+        try {
+            parseOrganizerReply(reply, results, []);
+        } catch (error) {
+            caught = error;
+        }
+
+        assert.ok(caught instanceof UnhandledCandidatesError);
+        assert.equal(caught.reply.summary, "Partly.");
+        assert.equal(caught.reply.ops.length, 1);
+        assert.equal(caught.unhandled.length, 1);
+        assert.equal(caught.unhandled[0]!.ref, "s1.c2");
+        assert.equal(caught.unhandled[0]!.title, "Title c2");
+        assert.deepEqual(
+            caught.unhandled[0]!.events.map((event) => event.key),
+            ["a-k2"],
+        );
+        assert.match(caught.message, /s1\.c2 \("Title c2"\)/u);
+    });
+
+    it("only warns about a candidate of another trust that has no outcome", () => {
+        const results = [
+            resultOf("a", [
+                { label: "c1", trust: "inference" },
+                { label: "c2", trust: "tool" },
+                { label: "c3" },
+            ]),
+        ];
+        const warnings: string[] = [];
+
+        parseOrganizerReply(
+            { ops: [], skipped: [{ ref: "s1.c3", reason: "Trivia." }] },
+            results,
+            warnings,
+        );
+
+        assert.deepEqual(warnings, [
+            'candidates without an Organizer outcome: s1.c1 ("Title c1"), s1.c2 ("Title c2")',
+        ]);
+    });
+});
+
+describe("parseOrganizerReply revised candidates", () => {
+    /** Three windows of one session where window 3 revises window 2 revises window 1. */
+    function chain(): AnalyzerResult[] {
+        const first = resultOf("a", [{ label: "c1" }]);
+        const second = resultOf("a", [{ label: "c1", revises: first.candidates[0] }]);
+        const third = resultOf("a", [{ label: "c1", revises: second.candidates[0] }]);
+        return [first, second, third];
+    }
+
+    it("gives the candidates that a cited later candidate revises an outcome, along the whole chain", () => {
+        const unhandled = parseUnhandled({ ops: [createOpCiting("s3.c1")] }, chain());
+
+        assert.deepEqual(unhandled, []);
+    });
+
+    it("leaves a later candidate unhandled when only an earlier one is cited", () => {
+        const unhandled = parseUnhandled({ ops: [createOpCiting("s2.c1")] }, chain());
+
+        assert.deepEqual(
+            unhandled.map((entry) => entry.ref),
+            ["s3.c1"],
+        );
+    });
+
+    it("gives no outcome to a revised candidate when nothing cites its revision", () => {
+        const unhandled = parseUnhandled({ ops: [] }, chain());
+
+        assert.deepEqual(
+            unhandled.map((entry) => entry.ref),
+            ["s1.c1", "s2.c1", "s3.c1"],
+        );
+    });
+});
+
+describe("renderOrganizerInput revised candidates", () => {
+    const REMINDER =
+        /A candidate marked "revises sN\.cK" replaces that earlier candidate of its session/u;
+
+    it("flags a candidate that revises a candidate of the batch, shows its time, and adds the reminder", () => {
+        const first = resultOf("a", [{ label: "c1" }], { time: () => "2026-01-01T01:00:00.000Z" });
+        const second = resultOf("a", [{ label: "c1", revises: first.candidates[0] }], {
+            time: () => "2026-01-01T02:00:00.000Z",
+        });
+
+        const text = renderOrganizerInput(input([], { results: [first, second] }), "n");
+
+        assert.match(
+            text,
+            /^- \[s1\.c1\] decision, trust user, as of 2026-01-01T01:00:00\.000Z: Title c1$/mu,
+        );
+        assert.match(
+            text,
+            /^- \[s2\.c1\] decision, trust user, revises s1\.c1, as of 2026-01-01T02:00:00\.000Z: Title c1$/mu,
+        );
+        assert.match(text, REMINDER);
+    });
+
+    it("shows no revises flag, no time without an event time, and no reminder otherwise", () => {
+        const outsider = resultOf("a", [{ label: "c1" }]);
+        const lone = resultOf("b", [{ label: "c1", revises: outsider.candidates[0] }], {
+            time: () => null,
+        });
+
+        const text = renderOrganizerInput(input([], { results: [lone] }), "n");
+
+        assert.match(text, /^- \[s1\.c1\] decision, trust user: Title c1$/mu);
+        assert.doesNotMatch(text, /revises s\d|as of/u);
+        assert.doesNotMatch(text, REMINDER);
+    });
+});
+
+describe("organizeProject repair", () => {
+    function scripted(replies: Array<Record<string, unknown> | string | Error>) {
+        const prompts: string[] = [];
+        const model: DreamingModel = {
+            ref: "fake/model",
+            async complete(_system, user) {
+                prompts.push(user);
+                const next = replies[Math.min(prompts.length - 1, replies.length - 1)]!;
+                if (next instanceof Error) throw next;
+                const text = typeof next === "string" ? next : JSON.stringify(next);
+                return { text, usage: emptyUsage() };
+            },
+        };
+        return { model, prompts };
+    }
+
+    const twoCandidates = () => [resultOf("a", [{ label: "c1" }, { label: "c2" }])];
+    const handlesAll = { summary: "All.", ops: [createOpCiting("s1.c1", "s1.c2")] };
+    const handlesFirst = { summary: "First only.", ops: [createOpCiting("s1.c1")] };
+    const handlesNone = { summary: "None.", ops: [] };
+
+    it("uses the repair reply when it handles every candidate", async () => {
+        const { model, prompts } = scripted([handlesFirst, handlesAll]);
+
+        const plan = await organizeProject(model, input([], { results: twoCandidates() }));
+
+        assert.equal(prompts.length, 2);
+        assert.match(prompts[1]!, /<format_repair>[\s\S]*s1\.c2 \("Title c2"\)/u);
+        assert.equal(plan.summary, "All.");
+        assert.equal(plan.error, null);
+        assert.deepEqual(plan.unhandled, []);
+        assert.deepEqual(
+            plan.warnings.filter((warning) => warning.includes("no Organizer outcome")),
+            [],
+        );
+    });
+
+    it("falls back to the reply with the fewest unhandled candidates, with a warning for each", async () => {
+        const { model } = scripted([handlesFirst, handlesNone]);
+
+        const plan = await organizeProject(model, input([], { results: twoCandidates() }));
+
+        assert.equal(plan.summary, "First only.");
+        assert.equal(plan.ops.length, 1);
+        assert.equal(plan.error, null);
+        assert.deepEqual(
+            plan.unhandled.map((entry) => entry.ref),
+            ["s1.c2"],
+        );
+        // The last reply left two candidates, so it is the failed repair of the kept reply.
+        assert.equal(plan.warnings.length, 2, plan.warnings.join("\n"));
+        assert.match(
+            plan.warnings[0]!,
+            /^Organizer repair reply failed: .*s1\.c1 \("Title c1"\), s1\.c2 \("Title c2"\)/u,
+        );
+        assert.equal(
+            plan.warnings[1],
+            'user candidate s1.c2 ("Title c2") has no Organizer outcome; its events stay unprocessed for a later pass',
+        );
+    });
+
+    it("keeps the later reply on a tie", async () => {
+        const { model } = scripted([
+            { summary: "Earlier.", ops: [createOpCiting("s1.c1")] },
+            { summary: "Later.", ops: [createOpCiting("s1.c2")] },
+        ]);
+
+        const plan = await organizeProject(model, input([], { results: twoCandidates() }));
+
+        assert.equal(plan.summary, "Later.");
+        assert.ok(
+            !plan.warnings.some((warning) => warning.startsWith("Organizer repair reply failed")),
+        );
+        assert.deepEqual(
+            plan.unhandled.map((entry) => entry.ref),
+            ["s1.c1"],
+        );
+    });
+
+    it("keeps the first reply and reports a repair reply that is not JSON", async () => {
+        const { model } = scripted([handlesFirst, "no json here"]);
+
+        const plan = await organizeProject(model, input([], { results: twoCandidates() }));
+
+        assert.equal(plan.summary, "First only.");
+        assert.equal(plan.error, null);
+        assert.ok(
+            plan.warnings.includes("Organizer repair reply failed: Model reply has no JSON object"),
+            plan.warnings.join("\n"),
+        );
+        assert.equal(plan.unhandled.length, 1);
+    });
+
+    it("says that the events of a candidate were processed earlier when no window covers them", async () => {
+        const results = [
+            resultOf("a", [{ label: "c1" }, { label: "c2", events: [2] }], { covered: [1] }),
+        ];
+        const { model } = scripted([handlesFirst]);
+
+        const plan = await organizeProject(model, input([], { results }));
+
+        assert.deepEqual(plan.unhandled, []);
+        assert.deepEqual(plan.warnings, [
+            'user candidate s1.c2 ("Title c2") has no Organizer outcome; its events were processed in an earlier pass',
+        ]);
+    });
+
+    it("sets no fallback after an abort during the repair call", async () => {
+        const controller = new AbortController();
+        let calls = 0;
+        const model: DreamingModel = {
+            ref: "fake/model",
+            async complete() {
+                calls++;
+                if (calls === 2) controller.abort();
+                return { text: JSON.stringify(handlesFirst), usage: emptyUsage() };
+            },
+        };
+
+        const plan = await organizeProject(
+            model,
+            input([], { results: twoCandidates() }),
+            controller.signal,
+        );
+
+        assert.ok(plan.error, "the plan has no error");
+        assert.deepEqual(plan.ops, []);
+        assert.deepEqual(plan.unhandled, []);
+    });
+
+    it("sets the plan error when no reply gets as far as an unhandled candidate", async () => {
+        const { model, prompts } = scripted(["not json", "still not json"]);
+
+        const plan = await organizeProject(model, input([], { results: twoCandidates() }));
+
+        assert.equal(prompts.length, 2);
+        assert.match(plan.error ?? "", /no JSON object/u);
+        assert.deepEqual(plan.ops, []);
+        assert.deepEqual(plan.unhandled, []);
     });
 });

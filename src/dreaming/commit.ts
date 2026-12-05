@@ -74,7 +74,14 @@ import {
     type InstructionView,
 } from "./instructions.ts";
 import type { Usage } from "./model.ts";
-import type { CreateOp, MergeOp, OrganizerOp, RetireOp, UpdateOp } from "./organizer.ts";
+import type {
+    CreateOp,
+    MergeOp,
+    OrganizerOp,
+    RetireOp,
+    UnhandledCandidate,
+    UpdateOp,
+} from "./organizer.ts";
 import { reviewEarlier } from "./review.ts";
 
 const LONG_BODY = 20_000;
@@ -105,6 +112,11 @@ export interface ProjectCommitInput {
     /** Successful Analyzer results. The commit marks their covered events processed. */
     results: AnalyzerResult[];
     ops: OrganizerOp[];
+    /**
+     * User candidates that the Organizer gave no outcome. The commit keeps their events
+     * unprocessed and counts one more attempt for each of their sessions.
+     */
+    unhandled?: UnhandledCandidate[];
     /** Closed branches that the Organizer saw. The commit retires their leftover Working State. */
     closedBranches: ClosedBranch[];
     usage: Usage;
@@ -1396,12 +1408,16 @@ class ProjectCommit {
  * The pass also reviewed the earlier items of the snapshot, so it takes the session out of the
  * review queue (§5). A later import that removed events keeps it there, and so does a review that
  * did not fit in one pass.
+ *
+ * The attempt count of the session goes back to 0, except with `keepAttempts`: the caller then
+ * counts the pass as one more attempt, because some of its events still wait for an outcome.
  */
 export function markProcessed(
     store: Store,
     snapshot: SessionSnapshot,
     hold?: ReadonlySet<string>,
     reviewPending = false,
+    keepAttempts = false,
 ): void {
     assertSnapshotOwnership(store, snapshot);
     const { harness, id } = snapshot.session;
@@ -1437,13 +1453,15 @@ export function markProcessed(
             );
         }
     }
-    store.run(
-        `UPDATE sessions SET attempts = 0, attempt_revision = NULL, last_error = NULL
-        WHERE harness = ? AND id = ? AND revision = ?`,
-        harness,
-        id,
-        snapshot.revision,
-    );
+    if (!keepAttempts) {
+        store.run(
+            `UPDATE sessions SET attempts = 0, attempt_revision = NULL, last_error = NULL
+            WHERE harness = ? AND id = ? AND revision = ?`,
+            harness,
+            id,
+            snapshot.revision,
+        );
+    }
     if (snapshot.complete && !held) {
         store.run(
             `UPDATE sessions SET processed_revision = revision
@@ -1507,12 +1525,46 @@ export function commitProject(store: Store, input: ProjectCommitInput): CommitRe
                 commit.pendingReview.add(sessionLabel(result.snapshot));
             }
         }
+        // The events of an unhandled user candidate wait for a later pass, and the pass counts
+        // as one more attempt of its session, so a candidate that never gets an outcome stops.
+        const unhandled = new Map<string, string[]>();
+        for (const candidate of input.unhandled ?? []) {
+            for (const event of candidate.events) {
+                commit.hold.add(eventId(event));
+                const label = `${event.harness}:${event.sessionId}`;
+                const titles = unhandled.get(label) ?? [];
+                if (!titles.includes(candidate.title)) titles.push(candidate.title);
+                unhandled.set(label, titles);
+            }
+        }
         for (const result of input.results) {
+            const label = sessionLabel(result.snapshot);
             markProcessed(
                 store,
                 result.snapshot,
                 commit.hold,
-                commit.pendingReview.has(sessionLabel(result.snapshot)),
+                commit.pendingReview.has(label),
+                unhandled.has(label),
+            );
+        }
+        const counted = new Set<string>();
+        for (const result of input.results) {
+            const label = sessionLabel(result.snapshot);
+            const titles = unhandled.get(label);
+            if (!titles || counted.has(label)) continue;
+            counted.add(label);
+            const { harness, id } = result.snapshot.session;
+            store.run(
+                `UPDATE sessions SET
+                    attempts = CASE WHEN attempt_revision = ? THEN attempts + 1 ELSE 1 END,
+                    attempt_revision = ?, last_error = ?
+                WHERE harness = ? AND id = ? AND revision = ?`,
+                result.snapshot.revision,
+                result.snapshot.revision,
+                `Organizer: did not handle user candidates ${titles.map((title) => `"${title}"`).join(", ")}`,
+                harness,
+                id,
+                result.snapshot.revision,
             );
         }
         finishRun(store, runId, {

@@ -466,6 +466,21 @@ export function createOp(title: string, evidence: string[], extra: Record<string
     };
 }
 
+/**
+ * The "skipped" entries that give every candidate of an Organizer input an outcome. For a test
+ * that checks another behavior and scripts no op for its candidates. `cited` lists the refs
+ * that the ops of the reply already cite.
+ */
+export function skipAll(
+    user: string,
+    cited: readonly string[] = [],
+): Array<{ ref: string; reason: string }> {
+    return [...user.matchAll(/^- \[(s\d+\.c\d+)\]/gmu)]
+        .map((match) => match[1]!)
+        .filter((ref) => !cited.includes(ref))
+        .map((ref) => ({ ref, reason: "The test applies no op for it." }));
+}
+
 /** Session id of an Analyzer user message. */
 export function sessionOf(user: string): string {
     return /^Session: (.+)$/mu.exec(user)?.[1] ?? "";

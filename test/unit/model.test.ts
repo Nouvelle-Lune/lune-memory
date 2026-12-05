@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import {
     completeAndParse,
     createDreamingModel,
+    EmptyReplyError,
     emptyUsage,
     parseJsonReply,
     type CompletionResult,
@@ -68,12 +69,17 @@ test("complete fails when the model stops for another reason than stop", async (
     await assert.rejects(model.complete("s", "u"), /ended with error: provider down/u);
 });
 
-test("complete fails when the reply has no text", async (t) => {
+test("complete throws an EmptyReplyError that keeps the usage when the reply has no text", async (t) => {
     const env = createDreamEnv(t);
     env.faux.setResponses([fauxAssistantMessage([fauxText("   ")])]);
     const model = createDreamingModel(env.config.dreaming, env.paths, { models: env.models });
 
-    await assert.rejects(model.complete("s", "u"), /returned no text/u);
+    await assert.rejects(model.complete("s", "u"), (error: unknown) => {
+        assert.ok(error instanceof EmptyReplyError);
+        assert.equal(error.message, "Model call returned no text");
+        assert.equal(error.usage.calls, 1);
+        return true;
+    });
 });
 
 test("parseJsonReply reads a bare object, a fenced object and an object inside text", () => {
@@ -202,4 +208,68 @@ test("completeAndParse honours maxFormatRetries zero", async () => {
         /rejected/u,
     );
     assert.equal(model.prompts.length, 1);
+});
+
+test("completeAndParse repairs an empty reply with a prompt that has no reply excerpt, and counts its usage", async () => {
+    const model = fakeModel([
+        new EmptyReplyError(usage(4)),
+        { text: '{"ok":true}', usage: usage(6) },
+    ]);
+    const accumulated = emptyUsage();
+    let calls = 0;
+
+    const actual = await completeAndParse({
+        model,
+        system: "system",
+        user: "original prompt",
+        usage: accumulated,
+        onCall: () => calls++,
+        parse: (text) => parseJsonReply(text),
+    });
+
+    assert.deepEqual(actual.value, { ok: true });
+    assert.equal(actual.attempts, 2);
+    assert.equal(calls, 2);
+    assert.ok(model.prompts[1]!.startsWith("original prompt\n\n<format_repair>\n"));
+    assert.match(model.prompts[1]!, /Model call returned no text/u);
+    assert.doesNotMatch(model.prompts[1]!, /Previous invalid reply excerpt/u);
+    assert.deepEqual(actual.usage, { ...usage(4 + 6), calls: 2 });
+    assert.deepEqual(accumulated, { ...usage(4 + 6), calls: 2 });
+});
+
+test("completeAndParse throws the EmptyReplyError when the retry budget is zero, and counts its usage", async () => {
+    const model = fakeModel([new EmptyReplyError(usage(5))]);
+    const accumulated = emptyUsage();
+
+    await assert.rejects(
+        completeAndParse({
+            model,
+            system: "system",
+            user: "prompt",
+            maxFormatRetries: 0,
+            usage: accumulated,
+            parse: (text) => parseJsonReply(text),
+        }),
+        (error: unknown) => error instanceof EmptyReplyError && error.usage.input === 5,
+    );
+    assert.equal(model.prompts.length, 1);
+    assert.deepEqual(accumulated, { ...usage(5), calls: 1 });
+});
+
+test("completeAndParse throws the EmptyReplyError when the retry is empty too", async () => {
+    const model = fakeModel([new EmptyReplyError(usage(2)), new EmptyReplyError(usage(3))]);
+    const accumulated = emptyUsage();
+
+    await assert.rejects(
+        completeAndParse({
+            model,
+            system: "system",
+            user: "prompt",
+            usage: accumulated,
+            parse: (text) => parseJsonReply(text),
+        }),
+        (error: unknown) => error instanceof EmptyReplyError && error.usage.input === 3,
+    );
+    assert.equal(model.prompts.length, 2);
+    assert.deepEqual(accumulated, { ...usage(2 + 3), calls: 2 });
 });

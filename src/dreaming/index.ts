@@ -60,6 +60,7 @@ import {
     organizeProject,
     type OrganizerInput,
     type OrganizerOp,
+    type UnhandledCandidate,
 } from "./organizer.ts";
 import { synthesizeProject, type SynthesisPassResult } from "./synthesizer.ts";
 
@@ -958,6 +959,7 @@ async function runProjectBatch(
         const project = getProject(store, work.projectId);
         if (!project) throw new Error(`Project ${work.projectId} does not exist`);
         let ops: OrganizerOp[] = [];
+        let unhandled: UnhandledCandidate[] = [];
         const itemPins = new Map(context.itemPins);
         let files: InstructionFile[] = [];
         if (needsModel(work)) {
@@ -995,6 +997,7 @@ async function runProjectBatch(
             result.summary = plan.summary;
             if (plan.error) throw new Error(`Organizer: ${plan.error}`);
             ops = plan.ops;
+            unhandled = plan.unhandled;
         }
         let review: InstructionReview | undefined;
         if (work.instructionCheck) {
@@ -1035,6 +1038,7 @@ async function runProjectBatch(
             model: model?.ref ?? null,
             results: work.results,
             ops,
+            unhandled,
             closedBranches: work.closed,
             usage,
             warnings,
