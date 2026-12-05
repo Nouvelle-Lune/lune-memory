@@ -202,7 +202,13 @@ function hasActiveLevel(levels: readonly string[]): boolean {
 function reasoningOf(raw: Record<string, unknown>, scanned: ScannedLevels | undefined) {
     if (typeof raw.reasoning === "boolean") return raw.reasoning;
     const thinking = isRecord(raw.capabilities) ? raw.capabilities.thinking : undefined;
-    if (isRecord(thinking) && typeof thinking.supported === "boolean") return thinking.supported;
+    if (isRecord(thinking)) {
+        if (typeof thinking.supported === "boolean") return thinking.supported;
+        const types = isRecord(thinking.types) ? thinking.types : undefined;
+        const adaptive = isRecord(types?.adaptive) ? types.adaptive : undefined;
+        const enabled = isRecord(types?.enabled) ? types.enabled : undefined;
+        if (adaptive?.supported === true || enabled?.supported === true) return true;
+    }
     if (Array.isArray(raw.supported_parameters)) {
         return (
             raw.supported_parameters.includes("reasoning") ||

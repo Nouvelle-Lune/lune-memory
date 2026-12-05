@@ -450,6 +450,46 @@ test("an Anthropic scan does not force adaptive thinking when the endpoint decli
     );
 });
 
+test("an Anthropic scan infers reasoning from thinking types when supported is omitted", async (t) => {
+    const endpoint = await endpointFor(t, () => ({
+        json: {
+            data: [
+                {
+                    id: "claude-adaptive-only",
+                    capabilities: { thinking: { types: { adaptive: { supported: true } } } },
+                },
+                {
+                    id: "claude-enabled-only",
+                    capabilities: { thinking: { types: { enabled: { supported: true } } } },
+                },
+                {
+                    id: "claude-thinking-declined",
+                    capabilities: {
+                        thinking: { supported: false, types: { adaptive: { supported: true } } },
+                    },
+                },
+            ],
+        },
+    }));
+
+    const actual = await scanModels({
+        api: "anthropic-messages",
+        baseUrl: endpoint.url,
+        apiKey: KEY,
+    });
+
+    const expected = [
+        {
+            id: "claude-adaptive-only",
+            reasoning: true,
+            compat: { forceAdaptiveThinking: true },
+        },
+        { id: "claude-enabled-only", reasoning: true },
+        { id: "claude-thinking-declined", reasoning: false },
+    ];
+    assert.deepEqual(actual, expected);
+});
+
 test("compat.forceAdaptiveThinking follows the effective API of a scanned model", async (t) => {
     const openaiEndpoint = await endpointFor(t, () => ({
         json: {

@@ -151,8 +151,8 @@ context window, the output limit, the image input, the price and the reasoning l
 endpoint states them. For gateways that list `reasoning_levels` or `supported_reasoning_levels`,
 `none` or `off` maps to `thinkingLevelMap.off`, while omitting both marks `off: null` so always-on
 reasoning models clamp `off` upward instead of sending an unsupported disable level; Anthropic
-endpoints that advertise adaptive thinking or `capabilities.effort` also set
-`compat.forceAdaptiveThinking`. A model that lists `/v1/responses` as its only native endpoint gets the
+reasoning models that advertise adaptive thinking (or `capabilities.effort` unless adaptive
+thinking is explicitly unsupported) also set `compat.forceAdaptiveThinking`. A model that lists `/v1/responses` as its only native endpoint gets the
 OpenAI Responses protocol. Switching between OpenAI and Anthropic also sets the model's base URL
 to match the SDK's `/v1` handling and keeps any gateway path prefix. A model that does not output
 text, such as an embedding model, is left out. Additional settings that a scan does not set, such as
