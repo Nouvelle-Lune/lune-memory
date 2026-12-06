@@ -535,6 +535,21 @@ describe("buildL1", () => {
     });
 });
 
+/** Minimum overflow bytes past `L1_MAX_BYTES` needed to exhaust the closing-reminder headroom. */
+function projectOverflowPastReminder(
+    textWithReminder: string,
+    targetPaths: MemoryPaths,
+    targetProjectId: string,
+): number {
+    const reminderLine = textWithReminder
+        .split("\n")
+        .find((line) => line.includes("When past project context is likely relevant"));
+    assert.ok(reminderLine);
+    const fullViewPath = join(projectViewPaths(targetPaths, targetProjectId).root, "l1.md");
+    const notice = `The full startup memory is at [this location](<${fullViewPath}>).`;
+    return Math.max(1, Buffer.byteLength(reminderLine) - Buffer.byteLength(notice) + 1);
+}
+
 describe("buildL1 budget", () => {
     it("keeps the session id when a tight byte budget trims trailing guidance lines", () => {
         const withoutSession = buildL1(store, paths, { projectId: null, branch: null });
@@ -577,7 +592,8 @@ describe("buildL1 budget", () => {
         assert.ok(sessionLine);
         const sessionLineBytes = Buffer.byteLength(sessionLine);
 
-        const idLength = L1_MAX_BYTES + 1 - withoutSession.bytes - sessionLineBytes;
+        const overflow = projectOverflowPastReminder(withoutSession.text, paths, projectId);
+        const idLength = L1_MAX_BYTES + overflow - withoutSession.bytes - sessionLineBytes;
         const sessionId = "s".repeat(idLength);
         const actual = buildL1(store, paths, { projectId, branch: "main" }, { sessionId });
 
@@ -701,6 +717,7 @@ describe("buildL1 budget", () => {
         assert.equal(exact.overBudget, false);
         assert.ok(exact.lines < L1_MAX_LINES);
         assert.ok(!exact.text.includes("The full startup memory is at"));
+        assert.ok(exact.text.includes(padTitle));
 
         putItem(store, { ...pad, title: padTitle + "b".repeat(extra + 1) });
         const over = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
@@ -709,10 +726,21 @@ describe("buildL1 budget", () => {
         assert.ok(over.fullView, "an over-budget L1 has a complete view");
         assert.ok(over.text.includes("The full startup memory is at"));
         assert.ok(over.bytes <= L1_MAX_BYTES);
-        // The byte dimension alone overflows here, and the largest entry is left out of the preview.
         assert.ok(over.lines < L1_MAX_LINES);
-        assert.ok(!over.text.includes(padTitle));
         assert.ok(over.fullView.text.includes(padTitle));
+
+        // Exceeding the closing-reminder headroom forces the largest entry out of the preview.
+        const overflow = projectOverflowPastReminder(base.text, paths, projectId);
+        putItem(store, { ...pad, title: padTitle + "b".repeat(extra + overflow) });
+        const truncated = buildL1(store, paths, { projectId, branch: "main" }, { sessionId: "s1" });
+
+        assert.equal(truncated.overBudget, true);
+        assert.ok(truncated.fullView, "an over-budget L1 has a complete view");
+        assert.ok(truncated.text.includes("The full startup memory is at"));
+        assert.ok(truncated.bytes <= L1_MAX_BYTES);
+        assert.ok(truncated.lines < L1_MAX_LINES);
+        assert.ok(!truncated.text.includes(padTitle));
+        assert.ok(truncated.fullView.text.includes(padTitle));
     });
 
     it("measures UTF-8 bytes rather than characters", () => {
