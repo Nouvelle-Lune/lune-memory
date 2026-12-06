@@ -54,6 +54,7 @@ zh_*/
 [Bb]enchmark[-_.]*
 [Bb]enchmarks[-_.]*
 *[-_][Bb]enchmark[-_.]*
+!docs/assets/*.png
 [Ee]val/
 [Ee]vals/
 [Ee]valuation/
