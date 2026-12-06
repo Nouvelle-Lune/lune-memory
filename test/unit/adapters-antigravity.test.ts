@@ -474,6 +474,45 @@ describe("Antigravity MCP, instruction and memory flags", () => {
             [true, false],
         );
     });
+
+    it("flags read-only lune-memory CLI run_command calls and paired results, not rg or status", () => {
+        const actual = parseOk([
+            user(0, "go"),
+            planner(1, {
+                tool_calls: [
+                    {
+                        name: "run_command",
+                        args: { CommandLine: 'lune-memory --home /tmp/m search "q" | head -n 5' },
+                    },
+                    {
+                        name: "run_command",
+                        args: { CommandLine: 'rg "lune-memory search" src/' },
+                    },
+                    {
+                        name: "run_command",
+                        args: { CommandLine: "lune-memory status" },
+                    },
+                ],
+            }),
+            result(2, "search hits"),
+            result(3, "grep hits"),
+            result(4, "status out"),
+        ]);
+
+        assert.deepEqual(
+            actual.events
+                .filter((e) => e.role === "tool_call" || e.role === "tool_result")
+                .map((e) => [e.role, e.memoryDerived]),
+            [
+                ["tool_call", true],
+                ["tool_call", false],
+                ["tool_call", false],
+                ["tool_result", true],
+                ["tool_result", false],
+                ["tool_result", false],
+            ],
+        );
+    });
 });
 
 describe("Antigravity metadata", () => {

@@ -229,27 +229,9 @@ does.
 
 `lune-memory mcp` serves these tools over stdio. The server fills in `session_id` and `cwd` from
 its options when the agent leaves them out. In Pi the extension fills them in from the session.
-
-### `transcript_search`
-
-Search earlier sessions. The result lists matching events with an excerpt and the events around
-each match.
-
-| Argument       | Type    | Default                 | Meaning                                                                           |
-| -------------- | ------- | ----------------------- | --------------------------------------------------------------------------------- |
-| `query`        | string  | required                | Words to find; all words must match, and double quotes mark an exact phrase       |
-| `project`      | string  | project of `cwd`        | Project id to search; when `cwd` is in no project, the search covers all sessions |
-| `all_projects` | boolean | `false`                 | Search every project and the sessions outside projects                            |
-| `harness`      | string  |                         | `pi`, `claude`, `codex` or `antigravity`                                          |
-| `session`      | string  |                         | One session id                                                                    |
-| `since`        | string  |                         | ISO time; events at or after it                                                   |
-| `until`        | string  |                         | ISO time; events before it                                                        |
-| `limit`        | integer | `10`                    | Results, 1 to 50                                                                  |
-| `context`      | integer | `1`                     | Events before and after a match, 0 to 5                                           |
-| `cwd`          | string  | the folder of the agent | Folder that selects the project                                                   |
-
-An event line shows its flags in brackets: `untrusted`, `memory-derived`, `instruction file`,
-`user answer` and `abandoned branch`. [Import](#import) explains them.
+Full-text L4 transcript search is served by the `lune-memory search` CLI rather than an MCP tool,
+so agents check the read-only L2 wiki and L3 notes first and fall back to raw transcripts only when
+needed.
 
 ### `note_write`
 
@@ -313,8 +295,8 @@ reads, allow the views folder. Antigravity reads files outside the workspace wit
 Auto mode; when your permission rules ask or deny such reads, allow the views folder. These
 settings are not tested in a real sandbox, so check them in your harness.
 
-The Pi extension registers the five tools as Memory Search, Memory Note, Memory Note Update,
-Memory Note Retract and Memory Location. It reads the session summary at session start and again
+The Pi extension registers the four tools as Memory Note, Memory Note Update, Memory Note Retract
+and Memory Location. It reads the session summary at session start and again
 after a compaction. It sets the summary as the same system prompt section on every turn, so the
 prompt cache holds. Before an agent turn it waits up to 10 seconds for a pending read. A read that
 ends after a newer read, or after the session ends, is dropped, so an old summary never replaces a
@@ -352,10 +334,12 @@ A file that did not change is not imported again.
   thinking text, the `Reminder:` system messages and the metadata blocks that Antigravity adds
   after a request, and counts them in the filtered totals. It keeps the other system messages as
   notices. The answer of its `ask_question` tool is a user answer.
-- A tool call that reads a memory file comes from the memory itself. A relative path counts when
-  it resolves to a memory file from the working folder of the call, or from a folder after `cd`,
-  `workdir` or a similar word. An absolute path outside the memory folder does not count, also in
-  a session that runs in the memory folder.
+- A tool call that reads a memory file, or a shell command that runs a read-only `lune-memory` CLI
+  query (`lune-memory search`, `lune-memory l1`, `lune-memory location`), comes from the memory
+  itself. Historical `transcript_search` MCP calls remain marked memory-derived as well. A relative
+  path counts when it resolves to a memory file from the working folder of the call, or from a
+  folder after `cd`, `workdir` or a similar word. An absolute path outside the memory folder does
+  not count, also in a session that runs in the memory folder.
 - A tool call that reads or edits an instruction file of its session, and its result, come from
   an instruction file. The instruction files of a session are the files that its harness loads
   for the session folder, global files included. [Instruction files](#instruction-files) lists
@@ -384,9 +368,12 @@ A file that did not change is not imported again.
 
 ## Session summary (L1)
 
-L1 starts with links to the project index and Global Memory. When an active Project Index
+L1 starts with links to the project index and Global Memory, plus a general-to-specific read
+order (L1 -> L2 `index.md`/`wiki/` -> L3 `notes/` via `rg` -> L4 fallback via `lune-memory search`)
+and explicit guidance on when to check or skip memory. When an active Project Index
 exists, the project map shows its opening sentence and up to eight active wiki pages in the
-order they are linked in the index. The preview trims this map first when space is tight.
+order they are linked in the index. When space is tight, the preview trims the closing reminder
+first, then this map, before dropping memory entries.
 L1 lists up to 10 active items,
 with global preferences first, then current-project preferences, then working states. Within
 each category, entries are sorted by `updated_at` from newest to oldest. L1 includes working
@@ -411,8 +398,8 @@ Each L1 request uses the current active items. SQLite stores the memory and its 
 
 The Project Index maps topics to wiki pages and lists links to its notes. The Global Memory
 index at `views/global/index.md` includes the global notes and a directory of other projects
-and their indexes. `memory_location` also resolves those paths for a supplied `cwd`. Use
-`transcript_search` when you need details from a past session.
+and their indexes. `memory_location` also resolves those paths for a supplied `cwd`. Run
+`lune-memory search` when L2/L3 lack the detail or you need verbatim logs from a past session.
 
 ## Projects
 

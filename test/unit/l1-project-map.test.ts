@@ -61,12 +61,13 @@ function extractProjectMapSection(text: string): string {
     const marker = "## Project map";
     const start = text.indexOf(marker);
     assert.ok(start >= 0, "missing ## Project map section");
-    const nextHeading = text.indexOf("\n## ", start + marker.length);
-    const closingTag = text.indexOf("\n</lune-memory-context>", start + marker.length);
-    let end = text.length;
-    if (nextHeading >= 0 && closingTag >= 0) end = Math.min(nextHeading, closingTag);
-    else if (nextHeading >= 0) end = nextHeading;
-    else if (closingTag >= 0) end = closingTag;
+    const candidates = [
+        text.indexOf("\n## ", start + marker.length),
+        text.indexOf("\n\nWhen past project context is likely relevant", start + marker.length),
+        text.indexOf("\n\nThe full startup memory is at ", start + marker.length),
+        text.indexOf("\n</lune-memory-context>", start + marker.length),
+    ].filter((index) => index >= 0);
+    const end = candidates.length ? Math.min(...candidates) : text.length;
     return text.slice(start, end).replace(/\n+$/u, "");
 }
 
@@ -578,6 +579,61 @@ describe("L1 Project map section line and byte bounds", () => {
 });
 
 describe("L1 overall budget and drop priority with Project map", () => {
+    it("drops the closing reminder before dropping the Project map or memory entries under tight budget", () => {
+        // Use a short deterministic home so the fullView notice is shorter than the closing reminder.
+        const shortPaths = memoryPaths("/m");
+        add({
+            id: "i-index",
+            kind: "index",
+            title: "Project Index",
+            body: "Overview sentence.\n\n[[Core Architecture]]",
+        });
+        add({
+            id: "i-wiki",
+            kind: "wiki",
+            title: "Core Architecture",
+            body: "Core architecture.",
+        });
+        add({
+            id: "i-pref-0",
+            kind: "preference",
+            title: "KeepRule",
+            body: "Keep this.",
+            updatedAt: at(10),
+        });
+        const pad = add({
+            id: "i-pad",
+            kind: "preference",
+            title: "OldestPad",
+            body: "Pad.",
+            updatedAt: at(1),
+        });
+        const base = buildL1(store, shortPaths, { projectId, branch: "main" }, { sessionId: "s1" });
+        assert.equal(base.overBudget, false);
+        assert.ok(base.text.includes("When past project context is likely relevant"));
+
+        const extra = L1_MAX_BYTES - base.bytes + 1;
+        assert.ok(extra > 0);
+        putItem(store, { ...pad, title: `OldestPad${"b".repeat(extra)}` });
+
+        const tight = buildL1(
+            store,
+            shortPaths,
+            { projectId, branch: "main" },
+            { sessionId: "s1" },
+        );
+
+        assert.equal(tight.overBudget, true);
+        assert.ok(tight.bytes <= L1_MAX_BYTES);
+        assert.ok(tight.lines <= L1_MAX_LINES);
+        assert.ok(!tight.text.includes("When past project context is likely relevant"));
+        assert.ok(tight.text.includes("## Project map"));
+        assert.ok(tight.text.includes("Core Architecture"));
+        assert.ok(tight.text.includes("KeepRule"));
+        assert.ok(tight.text.includes("OldestPad"));
+        assert.ok(tight.text.includes("The full startup memory is at"));
+    });
+
     it("drops the Project map before a memory entry that fits without it", () => {
         for (let i = 0; i < 4; i++) {
             add({

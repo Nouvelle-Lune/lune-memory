@@ -68,7 +68,11 @@ type Handler = (event: any, ctx: ExtensionContext) => unknown;
 
 function fakePi() {
     const handlers = new Map<string, Handler>();
-    const tools: Array<{ name: string; execute: (...args: any[]) => Promise<any> }> = [];
+    const tools: Array<{
+        name: string;
+        label?: string;
+        execute: (...args: any[]) => Promise<any>;
+    }> = [];
     const pi = {
         on: (name: string, handler: Handler) => handlers.set(name, handler),
         registerTool: (tool: (typeof tools)[number]) => tools.push(tool),
@@ -151,15 +155,28 @@ describe("piToolSchema", () => {
 });
 
 describe("memory tools", () => {
-    it("registers one Pi tool for each MCP tool without the session arguments", (t) => {
+    it("registers the 4 memory Pi tools without transcript_search or session arguments", (t) => {
         const { host } = setup(t);
 
-        const actual = host.tools.map((tool) => tool.name);
+        const actualNames = host.tools.map((tool) => tool.name);
+        const actualLabels = host.tools.map((tool) => tool.label);
 
         assert.deepEqual(
-            actual,
+            actualNames,
             MCP_TOOLS.map((tool) => tool.name),
         );
+        assert.deepEqual(actualNames, [
+            "note_write",
+            "note_update",
+            "note_retract",
+            "memory_location",
+        ]);
+        assert.deepEqual(actualLabels, [
+            "Memory Note",
+            "Memory Note Update",
+            "Memory Note Retract",
+            "Memory Location",
+        ]);
         for (const tool of host.tools as unknown as Array<{ parameters: any }>) {
             assert.equal("cwd" in tool.parameters.properties, false);
             assert.equal("session_id" in tool.parameters.properties, false);

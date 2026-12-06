@@ -33,6 +33,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.0.
 
 ### Changed
 
+- **L2/L3-first startup read guidance and CLI L4 fallback.** Removed `transcript_search` from the MCP server and Pi tool list so agents follow the curated L2 wiki and L3 notes before falling back to L4 transcripts via `lune-memory search`. Upgraded L1 startup text with explicit general-to-specific read order, project view folder paths, when-to-read boundaries, and a closing reminder, and marked shell calls to read-only `lune-memory` CLI queries (`search`, `l1`, `location`) as memory-derived during import while preserving historical `transcript_search` provenance.
 - **Standalone repository.** Lune Memory builds and tests from its own repository and dependency lockfile. Use the new repository's issue tracker for bug reports and feature requests.
 - **L2 provenance.** New and refreshed L2 pages cite project items backed by live session events. Refreshing a page replaces its previous sources, and forgetting a session prunes links and retires pages that lose their grounding.
 - **Project memory selection.** Dreaming retains requirements, corrections and findings that help later work. Routine activity stays searchable in transcripts, and the planner proposes a wiki page when several sessions help answer a project question. An explicit empty analysis can finish without an Organizer call.

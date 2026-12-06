@@ -196,28 +196,56 @@ describe("buildL1", () => {
         // stay locatable, especially the base that resolves the relative Project map links.
         assert.equal(lines[0], `<${MEMORY_CONTEXT_TAG}>`);
         assert.equal(lines[1], "# Lune Memory");
-        const projectIndex = projectViewPaths(paths, projectId).index;
+        const projectPaths = projectViewPaths(paths, projectId);
+        const projectIndex = projectPaths.index;
         const projectGuideLines = lines.filter((line) => line.includes(projectIndex));
         assert.equal(projectGuideLines.length, 1, "startup must name the project index once");
         const projectTarget = /\]\(<([^>]+)>\)/u.exec(projectGuideLines[0]!)?.[1];
         assert.equal(projectTarget, projectIndex);
         assert.ok(isAbsolute(projectTarget!));
-        assert.equal(dirname(projectTarget!), projectViewPaths(paths, projectId).root);
+        assert.equal(dirname(projectTarget!), projectPaths.root);
+        assert.ok(actual.includes(projectPaths.root));
         assert.ok(
             lines.some((line) => line.includes(globalViewPaths(paths).index)),
             "startup must link the global memory",
         );
         assert.ok(actual.includes("session_id"));
         assert.ok(actual.includes("s1"));
+        // Numbered general-to-specific read order and session_id placement ahead of trailing guidance.
+        assert.ok(
+            actual.includes(`Read order under \`${projectPaths.root}\` (general to specific):`),
+        );
+        const orderMarkers = [
+            "1. L1:",
+            "2. L2 wiki:",
+            "3. L3 notes:",
+            `4. L4 transcripts: fallback only via \`lune-memory search "<query>" --project ${projectId}\``,
+            "Other projects: use the global project directory above (or `memory_location`) for their L2/L3 folders, or pass `--all` to `lune-memory search`.",
+            "When to read: skip",
+        ];
+        let prevPos = -1;
+        for (const marker of orderMarkers) {
+            const pos = actual.indexOf(marker);
+            assert.ok(pos > prevPos, `expected ordered guidance marker: ${marker}`);
+            prevPos = pos;
+        }
+        assert.ok(actual.indexOf("session_id") < actual.indexOf("note_retract"));
 
+        const closingReminder =
+            "When past project context is likely relevant, check the L2 wiki or `rg` `notes/` before deep repo exploration or falling back to `lune-memory search`.";
         const itemsStart = actual.indexOf("## Memory items");
         assert.notEqual(itemsStart, -1);
-        const closing = actual.indexOf(`\n</${MEMORY_CONTEXT_TAG}>`);
+        const reminderMarker = `\n\n${closingReminder}`;
+        const reminderStart = actual.indexOf(reminderMarker, itemsStart);
+        assert.notEqual(reminderStart, -1, "startup must include the closing reminder");
         assert.equal(
-            actual.slice(itemsStart, closing),
+            actual.slice(itemsStart, reminderStart),
             expectedEntries,
             "the entries block must keep its grouped order",
         );
+        const closing = actual.indexOf(`\n</${MEMORY_CONTEXT_TAG}>`);
+        assert.ok(reminderStart > itemsStart && reminderStart < closing);
+        assert.equal(actual.slice(reminderStart + 2, closing), closingReminder);
         assert.equal(result.overBudget, false);
         assert.ok(result.lines <= L1_MAX_LINES);
         assert.ok(result.bytes <= L1_MAX_BYTES);
@@ -245,7 +273,7 @@ describe("buildL1", () => {
         addItem(store, {
             projectId: other.projectId,
             kind: "preference",
-            title: "Other project",
+            title: "Other project rule",
             body: "Other.",
             updatedAt: at(50),
         });
@@ -342,7 +370,7 @@ describe("buildL1", () => {
                 ? result.text.slice(memoryItemsStart)
                 : result.text.slice(memoryItemsStart, nextHeadingOffset);
         assert.ok(!memoryItemsSection.includes("Index"), "still present in Memory items: Index");
-        assert.ok(!result.text.includes("Other project"));
+        assert.ok(!result.text.includes("Other project rule"));
         assert.equal(result.overBudget, false);
     });
 
@@ -392,6 +420,16 @@ describe("buildL1", () => {
             result.text.includes(
                 `The full startup memory is at [this location](<${result.fullView.path}>).`,
             ),
+        );
+        const reminderPos = result.text.indexOf("When past project context is likely relevant");
+        const itemsPos = result.text.indexOf("## Memory items");
+        const noticePos = result.text.indexOf("The full startup memory is at ");
+        const closePos = result.text.indexOf(`</${MEMORY_CONTEXT_TAG}>`);
+        assert.ok(
+            itemsPos >= 0 &&
+                reminderPos > itemsPos &&
+                noticePos > reminderPos &&
+                closePos > noticePos,
         );
         const expectedComplete = [...expected, "Entry 2", "Entry 0", "Main work"];
         assert.deepEqual(entryTitles(result.fullView.text), expectedComplete);
@@ -468,6 +506,11 @@ describe("buildL1", () => {
         assert.ok(!result.text.includes(projectViewPaths(paths, projectId).index));
         assert.ok(!result.text.includes("Project rule"));
         assert.ok(!result.text.includes("Working state"));
+        assert.ok(result.text.includes(globalViewPaths(paths).notes));
+        assert.ok(result.text.includes('lune-memory search "<query>" --all'));
+        assert.ok(!result.text.includes("--project"));
+        assert.ok(!result.text.includes("Other projects:"));
+        assert.ok(!result.text.includes("When past project context is likely relevant"));
     });
 
     it("announces the session id only when the caller asks for it", () => {
@@ -517,6 +560,32 @@ describe("buildL1 budget", () => {
         assert.ok(actual.text.includes("This session id is"));
         assert.ok(actual.text.includes(sessionId));
         assert.ok(actual.text.includes("`session_id`"));
+        assert.ok(!actual.text.includes("note_retract"));
+    });
+
+    it("keeps the session id in a project L1 when tight byte budget trims reminder and trailing guidance", () => {
+        const withoutSession = buildL1(store, paths, { projectId, branch: "main" });
+        const oneCharacter = buildL1(
+            store,
+            paths,
+            { projectId, branch: "main" },
+            { sessionId: "x" },
+        );
+        const sessionLine = oneCharacter.text
+            .split("\n")
+            .find((line) => line.includes("This session id is x."));
+        assert.ok(sessionLine);
+        const sessionLineBytes = Buffer.byteLength(sessionLine);
+
+        const idLength = L1_MAX_BYTES + 1 - withoutSession.bytes - sessionLineBytes;
+        const sessionId = "s".repeat(idLength);
+        const actual = buildL1(store, paths, { projectId, branch: "main" }, { sessionId });
+
+        assert.equal(actual.overBudget, true);
+        assert.ok(actual.bytes <= L1_MAX_BYTES);
+        assert.ok(actual.text.includes("This session id is"));
+        assert.ok(actual.text.includes(sessionId));
+        assert.ok(!actual.text.includes("When past project context is likely relevant"));
         assert.ok(!actual.text.includes("note_retract"));
     });
 

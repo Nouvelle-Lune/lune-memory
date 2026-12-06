@@ -78,37 +78,35 @@ describe("protocol", () => {
         assert.deepEqual(unknown.result.capabilities, { tools: { listChanged: false } });
     });
 
-    it("lists exactly the MCP_TOOLS", async () => {
+    it("lists exactly the 4 MCP_TOOLS without transcript_search", async () => {
         const answer = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-        const names = answer.result.tools.map((tool: { name: string }) => tool.name);
+        const actual = answer.result.tools.map((tool: { name: string }) => tool.name);
+        const expected = ["note_write", "note_update", "note_retract", "memory_location"];
         assert.deepEqual(
-            names,
+            actual,
             MCP_TOOLS.map((tool) => tool.name),
         );
-        assert.deepEqual(names, [
-            "transcript_search",
-            "note_write",
-            "note_update",
-            "note_retract",
-            "memory_location",
-        ]);
+        assert.deepEqual(actual, expected);
     });
 
-    it("gives memory guidance that names the search, note and location tools", async () => {
+    it("gives memory guidance for L2/L3 views, note tools, location, and shell lune-memory search", async () => {
         const initialize = await rpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
         const instructions: string = initialize.result.instructions;
 
         assert.match(instructions, /Pi, Claude Code, Codex and Antigravity/u);
-        assert.match(instructions, /transcript_search/u);
-        assert.match(instructions, /note_write/u);
+        assert.match(instructions, /L2/u);
+        assert.match(instructions, /L3/u);
         assert.match(instructions, /memory_location/u);
+        assert.match(instructions, /note_write/u);
+        assert.match(instructions, /lune-memory search/u);
         assert.match(instructions, /read-only/u);
+        assert.doesNotMatch(instructions, /transcript_search/u);
 
         const listed = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
         const search = listed.result.tools.find(
             (tool: { name: string }) => tool.name === "transcript_search",
         );
-        assert.match(search.description, /Pi, Claude Code, Codex and Antigravity/u);
+        assert.equal(search, undefined);
         const write = listed.result.tools.find(
             (tool: { name: string }) => tool.name === "note_write",
         );
@@ -151,10 +149,13 @@ describe("protocol", () => {
 });
 
 describe("tools/call", () => {
-    it("gives -32602 for an unknown tool or malformed params", async () => {
+    it("gives -32602 for an unknown tool, removed transcript_search, or malformed params", async () => {
         const unknown = await call("no_such_tool", {});
         assert.equal(unknown.error.code, -32602);
         assert.match(unknown.error.message, /Unknown tool: no_such_tool/u);
+        const removed = await call("transcript_search", { query: "needle" });
+        assert.equal(removed.error.code, -32602);
+        assert.match(removed.error.message, /Unknown tool: transcript_search/u);
         const malformed = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: [] });
         assert.equal(malformed.error.code, -32602);
         const noName = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} });
@@ -170,18 +171,6 @@ describe("tools/call", () => {
                 { title: "t", body: "b", sources: [{ harness: "pi" }] },
                 /session_id must be/u,
             ],
-            ["transcript_search", {}, /query must be a non-empty string/u],
-            [
-                "transcript_search",
-                { query: "q", limit: 99 },
-                /limit must be an integer from 1 to 50/u,
-            ],
-            [
-                "transcript_search",
-                { query: "q", since: "yesterday-ish" },
-                /since must be an ISO date/u,
-            ],
-            ["transcript_search", { query: "q", harness: "vim" }, /harness must be one of/u],
             ["note_update", { id: "n-1" }, /title must be/u],
             ["memory_location", "text", /arguments must be an object/u],
         ];
@@ -234,21 +223,21 @@ describe("tools/call", () => {
         assert.equal(answer.result.isError, true);
     });
 
-    it("searches and reports the memory location", async () => {
-        const search = await call("transcript_search", { query: "needle", all_projects: true });
-        assert.equal(search.result.isError, false);
-        assert.equal(search.result.content[0].text, "No transcript hits for: needle");
+    it("reports the memory location", async () => {
         const location = await call("memory_location", {});
+        assert.equal(location.result.isError, false);
         assert.match(location.result.content[0].text, new RegExp(`Memory home: ${env.home}`, "u"));
     });
 
-    it("callMcpTool reports an unknown tool as an error result", async () => {
-        const result = await callMcpTool(
-            { backend: backendFor(service), harness: null, sessionId: null, cwd: workdir },
-            "ghost",
-            {},
-        );
-        assert.equal(result.isError, true);
+    it("callMcpTool reports an unknown or removed tool as an error result", async () => {
+        const ctx = { backend: backendFor(service), harness: null, sessionId: null, cwd: workdir };
+        const ghost = await callMcpTool(ctx, "ghost", {});
+        assert.equal(ghost.isError, true);
+        assert.equal(ghost.content[0]?.text, "Unknown tool: ghost");
+
+        const removed = await callMcpTool(ctx, "transcript_search", { query: "needle" });
+        assert.equal(removed.isError, true);
+        assert.equal(removed.content[0]?.text, "Unknown tool: transcript_search");
     });
 });
 
@@ -277,7 +266,7 @@ describe("runMcpServer", () => {
         assert.equal(parsed.length, 3);
         assert.ok(parsed.every((message) => message.jsonrpc === "2.0"));
         assert.ok(parsed.some((message) => message.error?.code === -32700));
-        assert.ok(parsed.some((message) => message.id === 2 && message.result.tools.length === 5));
+        assert.ok(parsed.some((message) => message.id === 2 && message.result.tools.length === 4));
         assert.equal(closed, 1);
     });
 });

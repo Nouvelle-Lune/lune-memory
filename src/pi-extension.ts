@@ -20,7 +20,6 @@ const L1_WAIT_MS = 10_000;
 const SESSION_ARGUMENTS = new Set(["session_id", "cwd"]);
 
 const TOOL_LABELS: Record<McpToolName, string> = {
-    transcript_search: "Memory Search",
     note_write: "Memory Note",
     note_update: "Memory Note Update",
     note_retract: "Memory Note Retract",
@@ -28,7 +27,6 @@ const TOOL_LABELS: Record<McpToolName, string> = {
 };
 
 const TOOL_SNIPPETS: Record<McpToolName, string> = {
-    transcript_search: "Search the transcripts of earlier sessions.",
     note_write: "Record a requirement, decision or lesson that will matter in later work.",
     note_update: "Change a note that this session wrote.",
     note_retract: "Withdraw a note that this session wrote.",

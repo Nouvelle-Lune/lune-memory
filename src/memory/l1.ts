@@ -268,27 +268,50 @@ function guidance(
     const lines = [
         "# Lune Memory",
         "",
-        "The user's current request takes precedence over past memory.",
+        "The user's current request takes precedence over past memory. Memory files are read-only and can lag current code; verify consequential or fast-changing claims against the repository.",
         "Trust labels identify user statements, tool results, and agent inferences.",
-        "The memory files are read-only. The wiki and notes provide more context when the current task needs it.",
     ];
-    if (projectId)
+    if (projectId) {
+        const project = projectViewPaths(paths, projectId);
         lines.push(
-            `${markdownLink("Project wiki and notes", projectViewPaths(paths, projectId).index)}. Project map links are relative to the directory containing this index.`,
+            `${markdownLink("Project wiki and notes", project.index)}. Project map links below resolve under \`${project.root}\`.`,
         );
-    lines.push(markdownLink("Global memory and project directory", globalViewPaths(paths).index));
+    }
+    const globalViews = globalViewPaths(paths);
+    lines.push(markdownLink("Global memory and project directory", globalViews.index));
     if (sessionId) {
-        // Keep session_id ahead of verbose tool guidance so tight-budget header trimming retains it.
+        // Keep session_id ahead of verbose guidance so tight-budget header trimming retains it.
         lines.push(
             `This session id is ${sessionId}. Give it as \`session_id\` to the note tools so that only this session can change its notes.`,
         );
     }
+    if (projectId) {
+        const project = projectViewPaths(paths, projectId);
+        lines.push(
+            `Read order under \`${project.root}\` (general to specific):`,
+            "1. L1: this startup summary (already loaded).",
+            "2. L2 wiki: read `index.md` or the matching `wiki/` page first for architecture, decisions, and cross-session guides.",
+            "3. L3 notes: search `notes/` with `rg` for specific lessons, facts, and open items.",
+            `4. L4 transcripts: fallback only via \`lune-memory search "<query>" --project ${projectId}\` when L2/L3 lack the detail or you need verbatim logs, commands, or quotes.`,
+            "Other projects: use the global project directory above (or `memory_location`) for their L2/L3 folders, or pass `--all` to `lune-memory search`.",
+            "When to read: skip for self-contained edits or trivial lookups; do a quick check (at most 2-4 reads or `rg` calls) before changing modules listed in the Project map, relying on prior decisions, or after repeated errors.",
+        );
+    } else {
+        lines.push(
+            `Read order: start with global notes under \`${globalViews.notes}\` (via the index above or \`rg\`); fall back to \`lune-memory search "<query>" --all\` only when notes lack the detail or you need verbatim past conversations.`,
+        );
+    }
     lines.push(
-        "Use the project or global index to find relevant memory. Use `memory_location` when you need a path and `transcript_search` to verify details in the original conversation.",
-        "When work reveals something that should guide a later session, check for a matching note and record new knowledge with `note_write`. Before finishing a task that yielded reusable knowledge, capture what is still missing. Skip transient run logs, details obvious from current code, and one-off turn instructions.",
+        "Use `memory_location` if you need folder paths. When work reveals a durable requirement, decision, or fix for future sessions, check for a matching note and record what is missing with `note_write` (skip transient logs, details obvious from current code, and one-off turn instructions).",
         "Use `note_update` to correct a provisional note from this session. Use `note_retract` to withdraw a wrong or obsolete note this session wrote.",
     );
     return lines;
+}
+
+function closingReminder(projectId: string | null): string {
+    return projectId
+        ? "When past project context is likely relevant, check the L2 wiki or `rg` `notes/` before deep repo exploration or falling back to `lune-memory search`."
+        : "";
 }
 
 function entryBlocks(entries: readonly string[]): string[] {
@@ -318,10 +341,11 @@ export function fullL1View(
     };
 }
 
-function renderL1(blocks: readonly string[], notice = ""): string {
+function renderL1(blocks: readonly string[], reminder = "", notice = ""): string {
     return [
         `<${MEMORY_CONTEXT_TAG}>`,
         ...blocks,
+        ...(reminder ? ["", reminder] : []),
         ...(notice ? ["", notice] : []),
         `</${MEMORY_CONTEXT_TAG}>`,
         "",
@@ -385,7 +409,10 @@ function fitL1(
 ): { preview: L1Result; fullView: FullL1View | undefined; includedEntries: number } {
     const preview = entryBlocks(previewEntries(entries));
     const header = guidance(paths, projectId, sessionId);
-    const overBudget = !fits(renderL1([...header, ...projectMapBlock(projectMap), ...preview]));
+    let reminder = closingReminder(projectId);
+    const overBudget = !fits(
+        renderL1([...header, ...projectMapBlock(projectMap), ...preview], reminder),
+    );
     const fullView =
         overBudget || entries.length > RECENT_LIMIT
             ? fullL1View(paths, projectId, branch === null, entries, projectMap)
@@ -397,23 +424,27 @@ function fitL1(
     const map = [...projectMap];
     const selected = preview.slice(0, RECENT_LIMIT);
     let blocks = [...header, ...projectMapBlock(map), ...selected];
-    let text = renderL1(blocks, notice);
+    let text = renderL1(blocks, reminder, notice);
+    if (!fits(text) && reminder) {
+        reminder = "";
+        text = renderL1(blocks, reminder, notice);
+    }
     while (!fits(text) && map.length) {
         map.pop();
         while (map.length && !map[map.length - 1]) map.pop();
         if (map.length === 1) map.pop();
         blocks = [...header, ...projectMapBlock(map), ...selected];
-        text = renderL1(blocks, notice);
+        text = renderL1(blocks, reminder, notice);
     }
     while (!fits(text) && selected.length) {
         selected.pop();
         blocks = [...header, ...projectMapBlock(map), ...selected];
-        text = renderL1(blocks, notice);
+        text = renderL1(blocks, reminder, notice);
     }
     while (!fits(text) && header.length) {
         header.pop();
         blocks = [...header, ...projectMapBlock(map), ...selected];
-        text = renderL1(blocks, notice);
+        text = renderL1(blocks, reminder, notice);
     }
     if (!fits(text)) throw new Error("The full startup memory path exceeds the startup budget");
     return {

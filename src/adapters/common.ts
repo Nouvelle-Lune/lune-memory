@@ -22,6 +22,7 @@ import {
 export const PI_L1_CUSTOM_TYPE = "lune-memory-l1";
 
 const MEMORY_TOOL_NAMES = new Set([
+    // Keep historical `transcript_search` calls memory-derived after removing the MCP tool.
     "transcript_search",
     "note_write",
     "note_update",
@@ -225,9 +226,101 @@ export function containsMemoryContext(text: string | undefined): boolean {
     return text !== undefined && text.includes(`<${MEMORY_CONTEXT_TAG}`);
 }
 
+/** Read-only `lune-memory` CLI subcommands whose output is memory-derived context. */
+const MEMORY_CLI_READ_SUBCOMMANDS = new Set(["search", "l1", "location"]);
+
+/** Shell tool names across harnesses, including Antigravity's raw `run_command`. */
+const MEMORY_CLI_SHELL_TOOLS = new Set([
+    "bash",
+    "shell",
+    "shell_command",
+    "exec_command",
+    "exec",
+    "local_shell",
+    "run_command",
+]);
+
+function commandBaseName(word: string): string {
+    const slash = Math.max(word.lastIndexOf("/"), word.lastIndexOf("\\"));
+    return slash >= 0 ? word.slice(slash + 1) : word;
+}
+
+function isMemoryCliStage(words: readonly string[]): boolean {
+    let i = 0;
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[i]!)) i++;
+    if (words[i] === "env") {
+        i++;
+        while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[i]!)) i++;
+    }
+    const program = words[i];
+    if (!program) return false;
+    const base = commandBaseName(program);
+    if (base === "lune-memory" || base === "lune-memory.js") {
+        i++;
+    } else if (base === "npx") {
+        i++;
+        while (i < words.length && words[i]!.startsWith("-")) {
+            const flag = words[i]!;
+            i++;
+            if (flag === "--") break;
+        }
+        const pkg = words[i];
+        if (pkg !== "lune-memory" && pkg !== "@lune_99/lune-memory") return false;
+        i++;
+    } else if (base === "node") {
+        i++;
+        while (i < words.length && words[i]!.startsWith("-")) i++;
+        const script = words[i];
+        if (!script || commandBaseName(script) !== "lune-memory.js") return false;
+        i++;
+    } else {
+        return false;
+    }
+    while (i < words.length && words[i]!.startsWith("-")) {
+        const flag = words[i]!;
+        if (flag === "--home") {
+            i += 2;
+        } else if (flag.startsWith("--home=") || flag === "--json") {
+            i++;
+        } else {
+            break;
+        }
+    }
+    return MEMORY_CLI_READ_SUBCOMMANDS.has(words[i] ?? "");
+}
+
+function shellRunsMemoryCli(command: unknown): boolean {
+    if (typeof command === "string") {
+        const tokens = shellTokens(command, true);
+        const statements = tokens ? shellStatements(tokens) : undefined;
+        return statements?.some((stages) => stages.some(isMemoryCliStage)) ?? false;
+    }
+    if (!Array.isArray(command) || !command.every((word) => typeof word === "string")) {
+        return false;
+    }
+    const words = command as string[];
+    const [program = "", flag = "", script] = words;
+    const shell = commandBaseName(program);
+    if (SHELLS.has(shell) && /^-[a-z]*c$/u.test(flag) && words.length === 3) {
+        return shellRunsMemoryCli(script);
+    }
+    return isMemoryCliStage(words);
+}
+
+/** True when a shell tool call invokes a read-only `lune-memory` CLI command (`search`/`l1`/`location`). */
+function isMemoryCliCall(name: string | undefined, argumentsText: string): boolean {
+    if (!name || !MEMORY_CLI_SHELL_TOOLS.has(lastNameSegment(name).toLowerCase())) return false;
+    const value = parsedArguments(argumentsText);
+    if (typeof value === "string") return shellRunsMemoryCli(value);
+    const record = obj(value);
+    if (!record) return false;
+    return shellRunsMemoryCli(record.command ?? record.cmd ?? record.CommandLine);
+}
+
 /**
- * True when a tool call is memory-derived: a memory tool, or a call that reads memory files.
- * `cwd` is the working folder of the call, for relative paths.
+ * True when a tool call is memory-derived: a memory tool, a shell call that invokes a read-only
+ * `lune-memory` CLI command, or a call that reads memory files. `cwd` is the working folder of
+ * the call, for relative paths.
  */
 export function isMemoryToolCall(
     name: string | undefined,
@@ -235,7 +328,11 @@ export function isMemoryToolCall(
     test?: MemoryPathTest,
     cwd?: string,
 ): boolean {
-    return isMemoryToolName(name) || mentionsMemoryPath(argumentsText, test, cwd);
+    return (
+        isMemoryToolName(name) ||
+        isMemoryCliCall(name, argumentsText) ||
+        mentionsMemoryPath(argumentsText, test, cwd)
+    );
 }
 
 /**
@@ -499,7 +596,7 @@ type ShellToken = { word: string } | { op: "|" | "&&" | ";" };
  * redirect, or an output redirect other than `2>/dev/null` and `2>&1`. Such a script does not
  * count as print-only, so it stays evidence.
  */
-function shellTokens(script: string): ShellToken[] | undefined {
+function shellTokens(script: string, allowOr = false): ShellToken[] | undefined {
     if (/`|\$\(|<</u.test(script)) return undefined;
     const tokens: ShellToken[] = [];
     let word: string | undefined;
@@ -543,8 +640,13 @@ function shellTokens(script: string): ShellToken[] | undefined {
             const end = script.indexOf("\n", i);
             i = end < 0 ? script.length : end - 1;
         } else if (char === "|") {
-            if (next === "|") return undefined;
-            operator("|");
+            if (next === "|") {
+                if (!allowOr) return undefined;
+                operator(";");
+                i++;
+            } else {
+                operator("|");
+            }
         } else if (char === "&") {
             if (next !== "&") return undefined;
             operator("&&");

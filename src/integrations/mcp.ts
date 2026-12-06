@@ -1,7 +1,6 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
-import type { SearchRequest } from "../api/requests.ts";
 import type { MemoryBackend } from "../client/memory-client.ts";
 import {
     HARNESSES,
@@ -13,13 +12,13 @@ import {
 } from "../core/types.ts";
 import { errorMessage, packageVersion } from "../core/util.ts";
 import type { NoteInput } from "../memory/notes.ts";
-import { formatLocation, formatNote, formatSearchResult } from "./format.ts";
+import { formatLocation, formatNote } from "./format.ts";
 
 /**
  * MCP server over stdio for agents of Claude Code, Codex and Antigravity: newline-delimited
- * JSON-RPC 2.0. It serves note writes, transcript search and the memory folders. It does not
- * deliver L1: the startup hook of each harness does that. Only JSON-RPC goes to the output
- * stream.
+ * JSON-RPC 2.0. It serves note writes and the memory folders. It does not deliver L1 (the startup
+ * hook of each harness does that) and leaves L4 transcript search to `lune-memory search` so
+ * agents check L2/L3 Markdown views first. Only JSON-RPC goes to the output stream.
  */
 
 /** Protocol versions that this server speaks, newest first. */
@@ -33,8 +32,9 @@ const INTERNAL_ERROR = -32603;
 
 const INSTRUCTIONS = [
     "Lune Memory keeps the memory of earlier work across Pi, Claude Code, Codex and Antigravity sessions.",
-    "Search original conversations with transcript_search. Use note_write when a requirement, decision or lesson will matter in a later session.",
-    "The memory files are a read-only view. Use memory_location to find them.",
+    "Project memory files are read-only Markdown views: check the project index and wiki (L2) first, then notes (L3); use memory_location when you need their paths.",
+    "Use note_write when a requirement, decision or lesson will matter in a later session.",
+    "For L4 raw transcripts when L2/L3 lack the detail or verbatim logs are needed, run `lune-memory search` in the shell.",
 ].join(" ");
 
 type Json = Record<string, unknown>;
@@ -63,34 +63,10 @@ function optText(input: Json, key: string): string | undefined {
     return value;
 }
 
-function optFlag(input: Json, key: string): boolean | undefined {
-    const value = input[key];
-    if (value === undefined || value === null) return undefined;
-    if (typeof value !== "boolean") throw new ArgumentError(`${key} must be true or false`);
-    return value;
-}
-
-function optInteger(input: Json, key: string, min: number, max: number): number | undefined {
-    const value = input[key];
-    if (value === undefined || value === null) return undefined;
-    if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
-        throw new ArgumentError(`${key} must be an integer from ${min} to ${max}`);
-    }
-    return value;
-}
-
 function optHarnessArg(input: Json, key: string): Harness | undefined {
     const value = optText(input, key);
     if (value === undefined) return undefined;
     if (!isHarness(value)) throw new ArgumentError(`${key} must be one of ${HARNESSES.join(", ")}`);
-    return value;
-}
-
-function optTime(input: Json, key: string): string | undefined {
-    const value = optText(input, key);
-    if (value === undefined) return undefined;
-    if (Number.isNaN(Date.parse(value)))
-        throw new ArgumentError(`${key} must be an ISO date or time`);
     return value;
 }
 
@@ -131,57 +107,6 @@ const CWD_ARG = {
 
 export const MCP_TOOLS = [
     {
-        name: "transcript_search",
-        title: "Search earlier sessions",
-        description:
-            "Search the transcripts of earlier Pi, Claude Code, Codex and Antigravity sessions. Each hit gives the event, " +
-            "the events around it and the transcript line to read. By default the search stays in the project " +
-            "of the working folder. A folder outside every project searches all sessions.",
-        inputSchema: {
-            type: "object",
-            properties: {
-                query: {
-                    type: "string",
-                    description:
-                        'Words to find. All words must match. Put a phrase in double quotes: "exact phrase".',
-                },
-                project: {
-                    type: "string",
-                    description:
-                        "Project id to search. Default: the project of cwd, or all sessions when cwd is in no project.",
-                },
-                all_projects: {
-                    type: "boolean",
-                    description: "Search every project and the sessions outside projects.",
-                },
-                harness: {
-                    type: "string",
-                    enum: [...HARNESSES],
-                    description: "Only sessions of this harness.",
-                },
-                session: { type: "string", description: "Only events of this session id." },
-                since: { type: "string", description: "ISO time. Only events at or after it." },
-                until: { type: "string", description: "ISO time. Only events before it." },
-                limit: {
-                    type: "integer",
-                    minimum: 1,
-                    maximum: 50,
-                    description: "Most hits. Default 10.",
-                },
-                context: {
-                    type: "integer",
-                    minimum: 0,
-                    maximum: 5,
-                    description: "Events before and after each hit. Default 1.",
-                },
-                cwd: CWD_ARG,
-            },
-            required: ["query"],
-            additionalProperties: false,
-        },
-        annotations: { title: "Search earlier sessions", readOnlyHint: true, openWorldHint: false },
-    },
-    {
         name: "note_write",
         title: "Write a memory note",
         description:
@@ -204,7 +129,7 @@ export const MCP_TOOLS = [
                     type: "array",
                     maxItems: 50,
                     description:
-                        "Transcript events or items that support the note, from transcript_search citations.",
+                        "Transcript events or items that support the note, from `lune-memory search` citations or session events.",
                     items: {
                         type: "object",
                         description:
@@ -323,29 +248,6 @@ export async function callMcpTool(
         const session = optText(input, "session_id") ?? context.sessionId;
         const cwd = optText(input, "cwd") ?? context.cwd;
         switch (name) {
-            case "transcript_search": {
-                const project = optText(input, "project");
-                const harness = optHarnessArg(input, "harness");
-                const sessionFilter = optText(input, "session");
-                const since = optTime(input, "since");
-                const until = optTime(input, "until");
-                const limit = optInteger(input, "limit", 1, 50);
-                const contextEvents = optInteger(input, "context", 0, 5);
-                const allProjects = optFlag(input, "all_projects");
-                const request: SearchRequest = {
-                    query: reqText(input, "query"),
-                    cwd,
-                    ...(project ? { projectId: project } : {}),
-                    ...(allProjects ? { allProjects } : {}),
-                    ...(harness ? { harness } : {}),
-                    ...(sessionFilter ? { sessionId: sessionFilter } : {}),
-                    ...(since ? { since } : {}),
-                    ...(until ? { until } : {}),
-                    ...(limit !== undefined ? { limit } : {}),
-                    ...(contextEvents !== undefined ? { context: contextEvents } : {}),
-                };
-                return textResult(formatSearchResult(await context.backend.search(request)));
-            }
             case "note_write": {
                 const kind = optText(input, "kind");
                 if (kind && !NOTE_KINDS.includes(kind as ItemKind)) {

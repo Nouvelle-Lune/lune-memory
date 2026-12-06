@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { claudeAdapter } from "../../src/adapters/claude.ts";
 import { codexAdapter } from "../../src/adapters/codex.ts";
-import { memoryPathTest } from "../../src/adapters/common.ts";
+import { isMemoryToolCall, memoryPathTest } from "../../src/adapters/common.ts";
 import { piAdapter } from "../../src/adapters/pi.ts";
 import type { ParseContext } from "../../src/adapters/types.ts";
 import { memoryPaths } from "../../src/core/paths.ts";
@@ -268,6 +268,134 @@ describe("memory provenance in ordinary commands and shell mode", () => {
         );
 
         assert.deepEqual(actual, [false, false]);
+    });
+});
+
+describe("memory-derived read-only lune-memory CLI shell calls", () => {
+    it("isMemoryToolCall marks read-only lune-memory CLI invocations across shell formats", () => {
+        const positives: Array<[string, Record<string, unknown>]> = [
+            ["bash", { command: 'lune-memory search "auth flow"' }],
+            ["shell", { command: "lune-memory l1 --json" }],
+            ["shell_command", { command: "/usr/local/bin/lune-memory --home /tmp/m location" }],
+            ["exec_command", { cmd: "FOO=1 lune-memory --home=/tmp/m --json search needle" }],
+            ["exec", { command: "env FOO=1 npx --yes lune-memory search needle" }],
+            ["local_shell", { command: "node /opt/lune/bin/lune-memory.js l1" }],
+            ["run_command", { CommandLine: 'lune-memory search "q" | head -n 5' }],
+            ["bash", { command: "true || lune-memory location --json" }],
+            ["bash", { command: "cd /repo && lune-memory search needle; echo done" }],
+            ["shell", { command: ["bash", "-lc", "lune-memory --home /tmp/m search needle"] }],
+            ["shell", { command: ["/opt/bin/lune-memory", "--home", "/tmp/m", "location"] }],
+        ];
+        for (const [toolName, args] of positives) {
+            assert.equal(
+                isMemoryToolCall(toolName, JSON.stringify(args)),
+                true,
+                `${toolName}: ${JSON.stringify(args)}`,
+            );
+        }
+
+        const negatives: Array<[string, Record<string, unknown>]> = [
+            ["bash", { command: 'rg "lune-memory search" src/' }],
+            ["bash", { command: 'git commit -m "lune-memory search"' }],
+            ["bash", { command: "lune-memory status" }],
+            ["bash", { command: "lune-memory dream --project p1" }],
+            ["run_command", { CommandLine: "lune-memory status --json" }],
+            ["shell", { command: ["bash", "-lc", 'rg "lune-memory search" src/'] }],
+        ];
+        for (const [toolName, args] of negatives) {
+            assert.equal(
+                isMemoryToolCall(toolName, JSON.stringify(args)),
+                false,
+                `${toolName}: ${JSON.stringify(args)}`,
+            );
+        }
+    });
+
+    it("Pi: marks read-only lune-memory CLI calls and paired results without marking non-invocations", () => {
+        assert.deepEqual(
+            piFlags(work, { command: 'npx lune-memory --home=/tmp/m search "needle" | head -n 2' }),
+            [true, true],
+        );
+        assert.deepEqual(piFlags(work, { command: 'rg "lune-memory search" src/' }), [
+            false,
+            false,
+        ]);
+        assert.deepEqual(piFlags(work, { command: "lune-memory status" }), [false, false]);
+    });
+
+    it("Codex: marks read-only lune-memory CLI command vectors and cmd calls with their outputs", () => {
+        const text = jsonl([
+            codexMeta("c1", work),
+            codexMessage("user", "check"),
+            {
+                type: "response_item",
+                payload: {
+                    type: "function_call",
+                    call_id: "k1",
+                    name: "shell",
+                    arguments: JSON.stringify({
+                        command: ["bash", "-lc", "true || lune-memory search needle"],
+                    }),
+                },
+            },
+            {
+                type: "response_item",
+                payload: { type: "function_call_output", call_id: "k1", output: "hits" },
+            },
+            {
+                type: "response_item",
+                payload: {
+                    type: "function_call",
+                    call_id: "k2",
+                    name: "exec_command",
+                    arguments: JSON.stringify({ cmd: "lune-memory status" }),
+                },
+            },
+            {
+                type: "response_item",
+                payload: { type: "function_call_output", call_id: "k2", output: "ok" },
+            },
+        ]);
+
+        const events = codexAdapter.parse("/p/rollout-x.jsonl", text)?.events ?? [];
+        const actual = events
+            .filter((e) => e.role === "tool_call" || e.role === "tool_result")
+            .map((e) => e.memoryDerived);
+
+        assert.deepEqual(actual, [true, true, false, false]);
+    });
+
+    it("Claude: marks read-only lune-memory CLI in shell mode and skips non-read subcommands", () => {
+        const text = jsonl([
+            claudeRecord(
+                "s",
+                "u1",
+                null,
+                "user",
+                '<bash-input>lune-memory search "q"</bash-input>',
+            ),
+            claudeRecord(
+                "s",
+                "u2",
+                "u1",
+                "user",
+                "<local-command-stdout>hit output</local-command-stdout>",
+            ),
+            claudeRecord("s", "u3", "u2", "user", "<bash-input>lune-memory status</bash-input>"),
+            claudeRecord(
+                "s",
+                "u4",
+                "u3",
+                "user",
+                "<local-command-stdout>status output</local-command-stdout>",
+            ),
+        ]);
+
+        const actual = (claudeAdapter.parse("/p/proj/s.jsonl", text)?.events ?? []).map(
+            (event) => event.memoryDerived,
+        );
+
+        assert.deepEqual(actual, [true, true, false, false]);
     });
 });
 
